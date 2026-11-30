@@ -58,6 +58,17 @@ void blinkStartupPattern();
 void setupInterruptPriorities();
 void wrapDriverVectors();
 
+// Make a pin a LOW output without a HIGH glitch: preload the output latch,
+// then switch to OUTPUT -- the same order SpiManager::begin() uses for the CS
+// lines. The pin is a template argument so digitalWriteFast() always sees a
+// compile-time constant: with a runtime pin it falls back to digitalWrite(),
+// which on a pin still in INPUT mode sets the pull instead of the latch.
+template <uint8_t Pin>
+static inline void driveLowEarly() {
+  digitalWriteFast(Pin, LOW);
+  pinMode(Pin, OUTPUT);
+}
+
 void setup() {
   // FIRST: capture + clear the reset cause and harvest the previous boot's
   // breadcrumb before anything else runs (GET_HEALTH 0xCA, issue #50).
@@ -67,13 +78,23 @@ void setup() {
   // Health::begin() — the boot record carries the reset cause + breadcrumb.
   Telemetry::begin();
 
+  // DIO1/DIO2 direction pins (D36, D34 -> SN74LVC1T45 DIR) have no pull-down
+  // on any board (10-10 v1 and v2, 10-14, 12-18 schematics), so they float
+  // after every power-up and warm reset until CommandProcessor::begin()
+  // applies the boot roles, ~2.4 s later (after the boot blink). A shifter
+  // floating into A->B can drive into an instrument output cabled to that
+  // BNC. Hold both LOW
+  // (B->A, BNC is an input) from here on. The data pins (D37, D35) stay at
+  // their INPUT default, so nothing contends with the shifters' A-side outputs;
+  // begin() still sets the final roles (port 1 out_programmable, port 2
+  // in_trigger). Same on every variant (hardware issue #24).
+  driveLowEarly<AC::constants::do1_dir_pin>();
+  driveLowEarly<AC::constants::do2_dir_pin>();
 #ifdef ARENA_HW_DIO34_DIR_PIN
-  // Boards with an undriven DIO3/DIO4 direction pin (arena_10-14: D40, no
-  // pull-down; see hw/ArenaConfig_10_14.h): drive it LOW before the ~2.4 s
-  // boot blink so both ports come up as inputs. Preload LOW, then switch to
-  // OUTPUT, the same order SpiManager::begin() uses for the CS lines.
-  digitalWriteFast(AC::dio34_dir_pin, LOW);
-  pinMode(AC::dio34_dir_pin, OUTPUT);
+  // Boards with an undriven DIO3/DIO4 direction pin (arena_10-14 and
+  // arena_10-10 v2: D40, no pull-down; see hw/ArenaConfig_10_14.h): same
+  // treatment, so both ports come up as inputs.
+  driveLowEarly<AC::dio34_dir_pin>();
 #endif
 
 #ifdef DEBUG_SERIAL

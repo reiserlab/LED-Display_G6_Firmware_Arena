@@ -63,3 +63,16 @@ constexpr uint8_t panel_set_cs_pin_count = panel_set_count;
 // 0..3), so the AND only reaches all-HIGH (buffer Hi-Z) when none of the
 // four rows in that column is selected, and exactly one buffer per bus
 // drives at a time.
+
+// DIO3/DIO4 direction (arena_10-10 v2 only; teensy.kicad_sch / DIO.kicad_sch).
+//
+// The 10-10 v2 board adds DIO3/DIO4 the same way as the arena_10-14: data on
+// D41/D39, and D40 as the shared DIR input of both SN74LVC1T45 level shifters,
+// with no pull-down (LED-Display_G6_Hardware_Arena issue 8; net-traced at
+// commit 1e6c2aba317d2b4b267caac8b15ca6b42466035e). setup() drives D40 LOW as
+// early as it can so both BNCs come up as inputs; see hw/ArenaConfig_10_14.h.
+// This build runs on both board revisions and cannot tell them apart.
+// On the 10-10 v1 board D40 is not connected, so driving it LOW there does
+// nothing.
+#define ARENA_HW_DIO34_DIR_PIN 1
+constexpr uint8_t dio34_dir_pin = 40;

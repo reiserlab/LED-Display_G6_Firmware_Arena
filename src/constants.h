@@ -234,7 +234,9 @@ constexpr uint8_t display_mode_streaming   = 5;
 
 // Digital outputs — bidirectional 5 V via SN74LVC1T45 level translators.
 // DIR pin HIGH = A→B (Teensy drives BNC); LOW = B→A (BNC drives Teensy).
-// Firmware initialises both channels as outputs driving LOW.
+// main.cpp's setup() drives both DIR pins LOW first thing (the boards have no
+// pull-down on them); CommandProcessor::begin() then applies the boot roles:
+// port 1 out_programmable (output driving LOW), port 2 in_trigger (input).
 constexpr uint8_t do1_data_pin = 37;  // DO1 BNC J3 data  (D37, Teensy pad 29, via U2)
 constexpr uint8_t do1_dir_pin  = 36;  // DO1 U2 direction (D36, Teensy pad 28)
 constexpr uint8_t do2_data_pin = 35;  // DO2 BNC J4 data  (D35, Teensy pad 27, via U3)
