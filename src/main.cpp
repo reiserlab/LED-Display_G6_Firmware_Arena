@@ -67,6 +67,15 @@ void setup() {
   // Health::begin() — the boot record carries the reset cause + breadcrumb.
   Telemetry::begin();
 
+#ifdef ARENA_HW_DIO34_DIR_PIN
+  // Boards with an undriven DIO3/DIO4 direction pin (arena_10-14: D40, no
+  // pull-down; see hw/ArenaConfig_10_14.h): drive it LOW before the ~2.4 s
+  // boot blink so both ports come up as inputs. Preload LOW, then switch to
+  // OUTPUT, the same order SpiManager::begin() uses for the CS lines.
+  digitalWriteFast(AC::dio34_dir_pin, LOW);
+  pinMode(AC::dio34_dir_pin, OUTPUT);
+#endif
+
 #ifdef DEBUG_SERIAL
   Serial.begin(115200);
   delay(50);  // let CDC settle so this print isn't lost before the host attaches
