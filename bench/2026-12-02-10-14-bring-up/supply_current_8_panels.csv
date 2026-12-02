@@ -1,0 +1,8 @@
+step,duty,supply_V,supply_A,note
+off,127,5.10,0.44,dark before; includes Teensy and board and two idle pilot panels at P8 P9
+T0_violet,127,5.08,0.86,eight v0.5 panels (P1-P7 and P10)
+T1_blue,127,5.08,0.83,
+T2_yellow,127,5.07,0.95,
+T3_red,127,5.08,0.83,
+all,127,5.05,1.89,
+off,127,5.10,0.41,dark after
