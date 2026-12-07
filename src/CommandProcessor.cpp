@@ -2,6 +2,7 @@
 #include "Crc.h"
 #include "ErrorGlyph.h"
 #include "Health.h"
+#include "QwiicBus.h"
 #include "Version.h"
 #include "Telemetry.h"
 #include <Wire.h>
@@ -21,12 +22,7 @@ void CommandProcessor::begin() {
   Wire.begin();
   Wire.setClock(400000);
 
-  if (qwiic_present) {
-    Wire1.setSDA(qwiic_sda_pin);
-    Wire1.setSCL(qwiic_scl_pin);
-    Wire1.begin();
-    Wire1.setClock(qwiic_i2c_clock_hz);
-  }
+  if (qwiic_present) QwiicBus::begin(qwiic_i2c_clock_hz);
 
   // Digital IO boot roles (#135). Port 1 ("Digital IO 1 (5V)", J3): a driven-
   // LOW programmable output, as this firmware has always booted. Port 2
@@ -114,7 +110,8 @@ void CommandProcessor::processCommand() {
   // OTHER source is unaffected — that's the concurrency fix 2 is for.
   if (net_.hasCommand() && !(dl_active_ && dl_source_ == &net_)
                         && !(ul_active_ && ul_source_ == &net_)
-                        && !(ar_active_ && ar_source_ == &net_)) {
+                        && !(ar_active_ && ar_source_ == &net_)
+      && !(i2c_pending_ && i2c_source_ == &net_)) {
     current_source_ = &net_;
     const ParsedCommand &cmd = net_.command();
     if (cmd.is_bulk) {
@@ -133,7 +130,8 @@ void CommandProcessor::processCommand() {
   }
   if (serial_.hasCommand() && !(dl_active_ && dl_source_ == &serial_)
                            && !(ul_active_ && ul_source_ == &serial_)
-                           && !(ar_active_ && ar_source_ == &serial_)) {
+                           && !(ar_active_ && ar_source_ == &serial_)
+      && !(i2c_pending_ && i2c_source_ == &serial_)) {
     current_source_ = &serial_;
     const ParsedCommand &cmd = serial_.command();
     if (cmd.is_bulk) {
@@ -182,6 +180,10 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
     // Proceed anyway, but leave a trace: STATE(telemetry, code 0xEE, arg opcode).
     Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, command_byte);
   }
+
+  // Set by a handler that sends its reply later (0xB0/0xB1 → serviceI2c()),
+  // which then also writes the telemetry CMD record.
+  bool cmd_deferred = false;
 
   switch (command_byte) {
     case ALL_OFF_CMD:
@@ -887,42 +889,22 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
 
     case GET_I2C_SCAN_CMD: {
       // [01 B0] → [count, addr...]: every 7-bit address on the Qwiic bus
-      // (Wire1) that ACKs a zero-length write. Bench check that the jack,
-      // cable and sensor power are good before any register traffic. Blocks
-      // the loop for the scan (~12 ms at 100 kHz when the bus is empty).
-      // A bus error, or running past qwiic_i2c_scan_budget_ms, aborts with
-      // status 4 so a stuck bus cannot hold the loop past the watchdog.
+      // that ACKs a zero-length write. Bench check that the jack, cable and
+      // sensor power are good before any register traffic. The scan runs in
+      // QwiicBus (interrupt-driven); the reply is sent from serviceI2c() when
+      // it finishes (~12 ms at 100 kHz on an empty bus). A bus error, or
+      // running past qwiic_i2c_scan_budget_ms, gives status 4.
       if (!qwiic_present) {
         current_source_->sendResponse(command_byte, 1, "No Qwiic jack on this hardware variant");
         break;
       }
-      uint8_t payload[1 + (qwiic_i2c_addr_max - qwiic_i2c_addr_min + 1)];
-      uint8_t count = 0;
-      uint8_t bus_err = 0;
-      const uint32_t scan_start_ms = millis();
-      for (uint8_t addr = qwiic_i2c_addr_min; addr <= qwiic_i2c_addr_max; ++addr) {
-        Wire1.beginTransmission(addr);
-        const uint8_t err = Wire1.endTransmission();
-        if (err == 0) {
-          payload[1 + count++] = addr;
-        } else if (err != 2 && err != 3) {
-          bus_err = err;
-          break;
-        }
-        if ((uint32_t)(millis() - scan_start_ms) >= qwiic_i2c_scan_budget_ms) {
-          bus_err = 0xFF;
-          break;
-        }
-      }
-      if (bus_err != 0) {
-        current_source_->sendResponse(command_byte, 4, "I2C bus error/timeout during scan");
-        DBG_PRINTF("[cmd] i2c-scan aborted err=%u after %u device(s)\n",
-                   (unsigned)bus_err, (unsigned)count);
+      if (QwiicBus::busy()
+          || !QwiicBus::startScan(qwiic_i2c_addr_min, qwiic_i2c_addr_max, qwiic_i2c_scan_budget_ms)) {
+        current_source_->sendResponse(command_byte, 4, "I2C bus busy");
         break;
       }
-      payload[0] = count;
-      current_source_->sendResponse(command_byte, 0, payload, (size_t)1 + count);
-      DBG_PRINTF("[cmd] i2c-scan found %u device(s)\n", (unsigned)count);
+      deferI2cReply(command_byte, t_rx_us, buf + 2, (claimed_len >= 1) ? (uint8_t)(claimed_len - 1) : 0);
+      cmd_deferred = true;
       break;
     }
 
@@ -932,8 +914,10 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // repeated start with no STOP in between, which is what register-
       // pointer reads on every Qwiic sensor expect. wlen = 0 is a plain read,
       // rlen = 0 a plain write, both zero an ACK probe of the address.
-      // Status: 1 bad framing, 2 address NACK, 3 data NACK, 4 bus error /
-      // timeout, 5 short read.
+      // Status: 1 bad framing, 2 NACK (address or data), 4 bus error /
+      // timeout / bus busy, 5 short read. The transaction runs in QwiicBus
+      // (interrupt-driven) and the reply is sent from serviceI2c() when it
+      // finishes, so loop() is not held for the wire time.
       if (!qwiic_present) {
         current_source_->sendResponse(command_byte, 1, "No Qwiic jack on this hardware variant");
         break;
@@ -958,48 +942,12 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         current_source_->sendResponse(command_byte, 1, "rlen exceeds 64");
         break;
       }
-      if (wlen > 0 || rlen == 0) {
-        Wire1.beginTransmission(addr);
-        if (wlen > 0) Wire1.write(wdata, wlen);
-        uint8_t err = Wire1.endTransmission(rlen == 0);
-        if (err != 0) {
-          if (err == 2) {
-            current_source_->sendResponse(command_byte, 2, "I2C address NACK");
-          } else if (err == 3) {
-            current_source_->sendResponse(command_byte, 3, "I2C data NACK");
-          } else {
-            current_source_->sendResponse(command_byte, 4, "I2C bus error/timeout");
-          }
-          DBG_PRINTF("[cmd] i2c-transfer 0x%02X write err=%u\n", (unsigned)addr, (unsigned)err);
-          break;
-        }
-      }
-      if (rlen == 0) {
-        current_source_->sendResponse(command_byte, 0, "");
+      if (QwiicBus::busy() || !QwiicBus::startTransfer(addr, wdata, wlen, rlen)) {
+        current_source_->sendResponse(command_byte, 4, "I2C bus busy");
         break;
       }
-      // Drop anything left from an earlier read, then trust available(), not
-      // the return value: the Teensy Wire library returns the literal 4 from
-      // requestFrom() when the bus never goes idle, before it resets its
-      // receive buffer, so the return value is not always a byte count.
-      while (Wire1.available() > 0) (void)Wire1.read();
-      (void)Wire1.requestFrom(addr, rlen, (uint8_t)1);
-      const int avail = Wire1.available();
-      if (avail <= 0) {
-        current_source_->sendResponse(command_byte, 2, "I2C address NACK on read");
-        break;
-      }
-      if (avail < (int)rlen) {
-        while (Wire1.available() > 0) (void)Wire1.read();
-        current_source_->sendResponse(command_byte, 5, "I2C short read");
-        break;
-      }
-      const uint8_t n = rlen;
-      uint8_t rdata[qwiic_i2c_read_byte_count_max];
-      for (uint8_t i = 0; i < n; ++i) rdata[i] = (uint8_t)Wire1.read();
-      current_source_->sendResponse(command_byte, 0, rdata, n);
-      DBG_PRINTF("[cmd] i2c-transfer 0x%02X wrote %u read %u\n",
-                 (unsigned)addr, (unsigned)wlen, (unsigned)n);
+      deferI2cReply(command_byte, t_rx_us, buf + 2, (uint8_t)(claimed_len - 1));
+      cmd_deferred = true;
       break;
     }
 
@@ -1117,7 +1065,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
   // drain opcode itself is skipped — a 10 Hz poller looping on `more` would
   // otherwise fill the ring with records of reading the ring. 0xCA/0xCB/0xC2
   // and 0xA8 ARE recorded (they mark host connects / probes in the timeline).
-  if (command_byte != GET_TELEMETRY_BLOCK_CMD) {
+  if (command_byte != GET_TELEMETRY_BLOCK_CMD && !cmd_deferred) {
     uint8_t plen = (claimed_len >= 1) ? (uint8_t)(claimed_len - 1) : 0;
     Telemetry::cmd(t_rx_us, command_byte, current_source_->lastResponseStatus(), buf + 2, plen);
   }
@@ -1894,6 +1842,66 @@ void CommandProcessor::serviceDisconnects() {
   if (dl_active_ && !dl_source_->isConnected()) endDownload();
   if (ul_active_ && !ul_source_->isConnected()) abortUpload();
   if (ar_active_ && !ar_source_->isConnected()) abortArchive();
+  // The I2C transaction itself runs to its end; only the reply is dropped.
+  if (i2c_pending_ && i2c_source_ && !i2c_source_->isConnected()) i2c_source_ = nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// Qwiic I2C bridge (0xB0 / 0xB1), deferred reply.
+//
+// The handlers validate the request, start it in QwiicBus, and return without
+// a reply. serviceI2c() runs every loop(): it lets QwiicBus enforce its
+// timeouts and, once the transaction has a result, sends the reply through
+// the source that asked and writes the telemetry CMD record. Until then that
+// source's next command stays queued (processCommand() skips it), so replies
+// keep the order of the requests and a host may pipeline transfers.
+// ---------------------------------------------------------------------------
+
+void CommandProcessor::deferI2cReply(uint8_t cmd, uint32_t t_rx_us, const uint8_t *req, uint8_t req_len) {
+  i2c_pending_  = true;
+  i2c_source_   = current_source_;
+  i2c_cmd_      = cmd;
+  i2c_t_rx_us_  = t_rx_us;
+  i2c_req_len_  = req_len;
+  const uint8_t keep = req_len < sizeof(i2c_req_) ? req_len : (uint8_t)sizeof(i2c_req_);
+  memcpy(i2c_req_, req, keep);
+}
+
+void CommandProcessor::serviceI2c() {
+  QwiicBus::poll();
+  if (!i2c_pending_ || !QwiicBus::done()) return;
+
+  // Reply status. A scan reports every failure as 4.
+  uint8_t st = QwiicBus::status();
+  if (i2c_cmd_ == GET_I2C_SCAN_CMD && st != QwiicBus::kOk) st = QwiicBus::kBusError;
+  if (i2c_source_ != nullptr) {
+    current_source_ = i2c_source_;
+    if (st != QwiicBus::kOk) {
+      const char *msg = (i2c_cmd_ == GET_I2C_SCAN_CMD) ? "I2C bus error/timeout during scan"
+                      : (st == QwiicBus::kNack)        ? "I2C NACK"
+                      : (st == QwiicBus::kShortRead)   ? "I2C short read"
+                                                       : "I2C bus error/timeout";
+      current_source_->sendResponse(i2c_cmd_, st, msg);
+    } else if (i2c_cmd_ == GET_I2C_SCAN_CMD) {
+      uint8_t payload[1 + QwiicBus::kReadMax];
+      const uint8_t count = QwiicBus::dataLen();
+      payload[0] = count;
+      memcpy(payload + 1, QwiicBus::data(), count);
+      current_source_->sendResponse(i2c_cmd_, 0, payload, (size_t)1 + count);
+    } else if (QwiicBus::dataLen() == 0) {
+      current_source_->sendResponse(i2c_cmd_, 0, "");
+    } else {
+      current_source_->sendResponse(i2c_cmd_, 0, QwiicBus::data(), QwiicBus::dataLen());
+    }
+    current_source_ = nullptr;
+  }
+  // Recorded even when the client is gone: the bytes still went to the device.
+  Telemetry::cmd(i2c_t_rx_us_, i2c_cmd_, st, i2c_req_, i2c_req_len_);
+  DBG_PRINTF("[cmd] i2c 0x%02X done status=%u len=%u\n",
+             (unsigned)i2c_cmd_, (unsigned)st, (unsigned)QwiicBus::dataLen());
+  QwiicBus::release();
+  i2c_pending_ = false;
+  i2c_source_ = nullptr;
 }
 
 // ---------------------------------------------------------------------------

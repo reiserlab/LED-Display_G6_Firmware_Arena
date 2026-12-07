@@ -22,7 +22,7 @@ from .commands import GET_I2C_SCAN_CMD, I2C_TRANSFER_CMD
 
 I2C_STATUS_TEXT = {
     1: "bad framing",
-    2: "address NACK",
+    2: "NACK (address or data)",
     3: "data NACK",
     4: "bus error/timeout",
     5: "short read",

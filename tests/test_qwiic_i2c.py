@@ -6,13 +6,23 @@ nothing plugged in); each sensor test skips unless that part answers on the
 root bus or behind a PCA9548 channel. On an arena_10-10 build (no jack) the
 whole module skips.
 
-Run:
-    pixi run test-serial -- tests/test_qwiic_i2c.py -s
+Run this file only (NOT `pixi run test-serial -- <file>`: that task runs the
+whole suite, and the suite formats the controller's SD card):
+    pixi run pytest tests/test_qwiic_i2c.py --transport=serial -s
 """
+
+import time
 
 import pytest
 
-from .commands import FEATURE_QWIIC_I2C, GET_CONTROLLER_INFO_CMD, I2C_TRANSFER_CMD, controller_features
+from .commands import (
+    FEATURE_QWIIC_I2C,
+    GET_CONTROLLER_INFO_CMD,
+    GET_I2C_SCAN_CMD,
+    I2C_TRANSFER_CMD,
+    controller_features,
+)
+from .transport import _parse_response_ex, build_frame
 from .qwiic_sensors import (
     AS7343,
     MCP4725_ADDR,
@@ -97,6 +107,65 @@ def test_transfer_nacks_an_empty_address(transport, scan):
 def test_ack_probe_matches_scan(transport, scan):
     for addr in scan:
         assert i2c_xfer(transport, addr) == b"", f"0x{addr:02X} ACKed the scan but not a probe"
+
+
+# ── Deferred replies (non-blocking bridge) ───────────────────────────────────
+#
+# The firmware starts a transaction and replies when it finishes; until then
+# the next command from the same connection waits. These check what a host
+# can rely on: a NACK leaves the bus usable for the very next transfer, and
+# commands sent without waiting come back complete and in order.
+
+def _read_frames(transport, count, timeout=3.0):
+    """`count` reply frames as (status, echo, payload), read back to back.
+    Reads the serial port directly: the transport helpers return one frame
+    per call and drop whatever arrived behind it."""
+    ser = getattr(transport, "_ser", None)
+    if ser is None:
+        pytest.skip("pipelining check needs the serial transport")
+    buf, frames = b"", []
+    deadline = time.monotonic() + timeout
+    while len(frames) < count and time.monotonic() < deadline:
+        buf += ser.read(max(1, ser.in_waiting))
+        while buf:
+            try:
+                st, echo, payload, _, used = _parse_response_ex(buf)
+            except ValueError:
+                break
+            frames.append((st, echo, bytes(payload)))
+            buf = buf[used:]
+    return frames
+
+
+def test_nack_then_transfer_back_to_back(transport, scan):
+    if not scan:
+        pytest.skip("needs one device on the Qwiic bus")
+    empty = next(a for a in range(0x08, 0x78) if a not in scan)
+    for _ in range(50):
+        with pytest.raises(I2CError) as e:
+            i2c_xfer(transport, empty)
+        assert e.value.status == 2
+        assert i2c_xfer(transport, scan[0]) == b"", "bus not usable right after a NACK"
+
+
+def test_pipelined_commands_reply_in_order(transport, scan):
+    if not scan:
+        pytest.skip("needs one device on the Qwiic bus")
+    empty = next(a for a in range(0x08, 0x78) if a not in scan)
+    # probe present, probe absent, scan, repeated: sent in one write.
+    one_round = (build_frame(I2C_TRANSFER_CMD, bytes([scan[0], 0, 0]))
+                 + build_frame(I2C_TRANSFER_CMD, bytes([empty, 0, 0]))
+                 + build_frame(GET_I2C_SCAN_CMD))
+    rounds = 20
+    transport._send(one_round * rounds)
+    frames = _read_frames(transport, 3 * rounds)
+    assert len(frames) == 3 * rounds, f"got {len(frames)} of {3 * rounds} replies"
+    for i in range(rounds):
+        present, absent, scanned = frames[3 * i: 3 * i + 3]
+        assert (present[0], present[1]) == (0, I2C_TRANSFER_CMD), f"round {i}: {present}"
+        assert (absent[0], absent[1]) == (2, I2C_TRANSFER_CMD), f"round {i}: {absent}"
+        assert (scanned[0], scanned[1]) == (0, GET_I2C_SCAN_CMD), f"round {i}: {scanned}"
+        assert list(scanned[2][1:]) == scan, f"round {i}: scan changed under load: {scanned[2].hex()}"
 
 
 # ── PCA9548 mux ──────────────────────────────────────────────────────────────
