@@ -1878,9 +1878,16 @@ void CommandProcessor::serviceDisconnects() {
 
 void CommandProcessor::transmitOnRefresh() {
   if (spi_.refreshFlag) {
-    spi_.refreshFlag = false;
     uint32_t t0 = micros();
+#ifdef PERF_ASYNC_FRAME
+    // Non-blocking send: if the previous frame is still on the wire, leave the
+    // flag set and try again on the next loop pass.
+    if (!spi_.startFrame(frame_buf_, block_byte_count_)) return;
+    spi_.refreshFlag = false;
+#else
+    spi_.refreshFlag = false;
     spi_.transferFrame(frame_buf_, block_byte_count_);
+#endif
     buf_presented_ = true;  // presentation accounting runs on EVERY transfer, not only on recorded changes
     // Telemetry FRAME (Telemetry.h): one record per displayed frame CHANGE —
     // t_us = start of the SPI push (what the panels latch), spi_us = its
@@ -1893,7 +1900,11 @@ void CommandProcessor::transmitOnRefresh() {
       const uint8_t superseded = superseded_pending_;  // buffers replaced before any transfer since the last record
       superseded_pending_ = 0;
       Telemetry::frame(t0, cur_frame_index_, pattern_id_,
+#ifdef PERF_ASYNC_FRAME
+                       Health::stats.last_sd_read_us, spi_.lastAsyncFrameUs(),   // the previous frame's wire time
+#else
                        Health::stats.last_sd_read_us, micros() - t0,
+#endif
                        t0 - frame_req_us_,                       // dispatch/decision → SPI start
                        superseded, frame_src_flags_);
     }

@@ -18,6 +18,20 @@ class SpiManager {
   // duty_cycle. block_byte_count selects GS2 (53) vs GS16 (203).
   void transferFrame(const uint8_t *frame_buf, uint16_t block_byte_count);
 
+  // Non-blocking frame send (perf/frame-path experiment). Copies the frame
+  // into the SPI manager's own buffer and returns at once; the panel sets are
+  // then chained from the DMA-complete interrupts of the two buses, so the
+  // main loop is free (SD read of the next frame, commands) while the frame
+  // goes out. Returns false, and sends nothing, while the previous frame is
+  // still on the wire or the block size is unknown. The caller may reuse or
+  // overwrite `frame_buf` as soon as this returns.
+  // Every blocking transfer (transferFrame, transferSinglePanel) and every
+  // clock change first waits for a frame in flight to finish.
+  bool startFrame(const uint8_t *frame_buf, uint16_t block_byte_count);
+  bool frameInFlight() const { return async_busy_; }
+  void waitFrameDone() const { while (async_busy_) { /* <= one frame time */ } }
+  uint32_t lastAsyncFrameUs() const { return async_last_us_; }
+
   // Single-panel ISP transaction (g6-program-panel / 0xC8). Asserts ONLY the
   // target panel's CS, clocks `len` bytes full-duplex on that panel's bus, and
   // captures the CIPO return into `cipo` (may be nullptr to ignore the reply).
@@ -96,6 +110,21 @@ class SpiManager {
   EventResponder dmaEvent_;
   static volatile bool dmaComplete_;
   static void dmaISR(EventResponderRef event);
+
+  // Non-blocking frame send state (startFrame). Written by startFrame() only
+  // while !async_busy_, then by the DMA-complete interrupts until the frame ends.
+  EventResponder asyncEvent_[AC::constants::region_count_per_frame];
+  static void asyncBusISR(EventResponderRef event);
+  void asyncStartNextSet();   // from startFrame() and from the interrupt
+  uint8_t  async_buf_[AC::constants::frame_buf_byte_count_max];
+  volatile bool    async_busy_    = false;
+  volatile uint8_t async_pending_ = 0;     // buses still clocking the current set
+  uint8_t  async_set_      = 0;            // panel-set index being sent / next to try
+  uint8_t  async_cs_       = 0;            // chip select of the set on the wire
+  uint8_t  async_panels_   = 0;            // active panels, latched at frame start
+  uint16_t async_blk_      = 0;
+  uint32_t async_t0_       = 0;
+  volatile uint32_t async_last_us_ = 0;    // duration of the last completed frame
 
   void beginPanelSetTransaction();
   void endPanelSetTransaction();

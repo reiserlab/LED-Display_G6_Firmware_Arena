@@ -26,6 +26,65 @@ void SpiManager::dmaISR(EventResponderRef) {
   Health::isrExit(p);
 }
 
+// --- Non-blocking frame send (see SpiManager.h) ------------------------------
+bool SpiManager::startFrame(const uint8_t *frame_buf, uint16_t block_byte_count) {
+  if (frame_buf == nullptr || async_busy_) return false;
+  if (block_byte_count != G6::block_byte_count_gs2 &&
+      block_byte_count != G6::block_byte_count_gs16 &&
+      block_byte_count != G6::block_byte_count_psram &&
+      block_byte_count != G6::block_byte_count_psram_duty) {
+    return false;
+  }
+  async_panels_ = ArenaRows::panels();
+  async_blk_    = block_byte_count;
+  memcpy(async_buf_, frame_buf + stream_frame_prefix_byte_count,
+         (size_t)async_panels_ * block_byte_count);
+  ++frames_sent_;
+  if (framescan_pin_a_ >= 0) digitalWrite((uint8_t)framescan_pin_a_, HIGH);
+  if (framescan_pin_b_ >= 0) digitalWrite((uint8_t)framescan_pin_b_, HIGH);
+  async_t0_   = micros();
+  async_set_  = 0;
+  async_busy_ = true;
+  // The chain runs in the DMA interrupts from here on; start the first set
+  // with those masked so its completion cannot race this call.
+  __disable_irq();
+  asyncStartNextSet();
+  __enable_irq();
+  return true;
+}
+
+void SpiManager::asyncStartNextSet() {
+  while (async_set_ < panel_set_count && panel_sets[async_set_].panel_b0 >= async_panels_) ++async_set_;
+  if (async_set_ >= panel_set_count) {
+    if (framescan_pin_a_ >= 0) digitalWrite((uint8_t)framescan_pin_a_, LOW);
+    if (framescan_pin_b_ >= 0) digitalWrite((uint8_t)framescan_pin_b_, LOW);
+    async_last_us_ = micros() - async_t0_;
+    async_busy_ = false;
+    return;
+  }
+  const PanelSet &ps = panel_sets[async_set_];
+  async_cs_ = ps.cs_pin;
+  beginPanelSetTransaction();
+  digitalWriteFast(async_cs_, LOW);
+  delayNanoseconds(cs_setup_delay_ns_);
+  async_pending_ = region_count_per_frame;
+  region_spi_[0]->transfer(async_buf_ + (uint32_t)ps.panel_b0 * async_blk_, nullptr, async_blk_, asyncEvent_[0]);
+  region_spi_[1]->transfer(async_buf_ + (uint32_t)ps.panel_b1 * async_blk_, nullptr, async_blk_, asyncEvent_[1]);
+}
+
+void SpiManager::asyncBusISR(EventResponderRef) {
+  uint8_t p = Health::isrEnter(Health::ISR_DMA);
+  SpiManager *m = instance_;
+  if (m && m->async_busy_ && m->async_pending_ > 0 && --m->async_pending_ == 0) {
+    delayNanoseconds(m->cs_hold_delay_ns_);
+    digitalWriteFast(m->async_cs_, HIGH);
+    m->endPanelSetTransaction();
+    ++m->async_set_;
+    m->asyncStartNextSet();
+  }
+  Health::isrExit(p);
+}
+
 void SpiManager::refreshISR() {
   uint8_t p = Health::isrEnter(Health::ISR_REFRESH);  // restores the PIT trampoline's marker on exit
   if (instance_) {
@@ -47,6 +106,7 @@ void SpiManager::begin() {
   instance_ = this;
 
   dmaEvent_.attachImmediate(dmaISR);
+  for (uint8_t r = 0; r < region_count_per_frame; ++r) asyncEvent_[r].attachImmediate(asyncBusISR);
 
   // Bring up both SPI buses. Explicitly route each region's CIPO pin to the
   // peripheral's SDI (MISO) input *before* begin() — otherwise the LPSPI
@@ -145,6 +205,7 @@ void SpiManager::disarmRefreshTimer() {
 }
 
 void SpiManager::setSpiClockMhz(uint16_t mhz) {
+  waitFrameDone();  // never retime a frame that is on the wire
   if (mhz < 1)  mhz = 1;
   if (mhz > 30) mhz = 30;
   spi_clock_hz_      = (uint32_t)mhz * 1'000'000UL;
@@ -242,6 +303,7 @@ bool SpiManager::transferSinglePanel(uint8_t panel_index, const uint8_t *copi,
   // (it sees CS low but no SCK on its own bus, so it ingests nothing).
   // A row above the active-rows setting is never addressed (ArenaRows.h).
   if (panel_index >= ArenaRows::panels()) return false;
+  waitFrameDone();  // a non-blocking frame may still be on the wire
   int set = -1;
   uint8_t bus = 0;
   for (uint8_t i = 0; i < panel_set_count; ++i) {
@@ -276,6 +338,7 @@ void SpiManager::transferFrame(const uint8_t *frame_buf,
       block_byte_count != G6::block_byte_count_psram_duty) {
     return;
   }
+  waitFrameDone();  // a non-blocking frame may still be on the wire
   ++frames_sent_;
   Health::mark(Health::OP_SPI_FRAME);  // #50 breadcrumb; cleared at function end
 
