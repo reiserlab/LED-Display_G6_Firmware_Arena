@@ -3,8 +3,19 @@
 #include "Health.h"
 #include "Telemetry.h"
 
+#include "ArenaRows.h"
+
 using namespace AC;
 using namespace AC::constants;
+
+namespace {
+constexpr bool panelSetsShareRow() {
+  for (uint8_t i = 0; i < panel_set_count; ++i) {
+    if (panel_sets[i].panel_b0 / panel_count_per_frame_col != panel_sets[i].panel_b1 / panel_count_per_frame_col) return false;
+  }
+  return true;
+}
+}  // namespace
 
 SpiManager   *SpiManager::instance_     = nullptr;
 volatile bool SpiManager::dmaComplete_  = false;
@@ -229,6 +240,8 @@ bool SpiManager::transferSinglePanel(uint8_t panel_index, const uint8_t *copi,
   // Map panel_index -> (panel set, bus). Each CS gates one panel on each bus;
   // clocking only the target panel's bus leaves the bus-paired panel idle
   // (it sees CS low but no SCK on its own bus, so it ingests nothing).
+  // A row above the active-rows setting is never addressed (ArenaRows.h).
+  if (panel_index >= ArenaRows::panels()) return false;
   int set = -1;
   uint8_t bus = 0;
   for (uint8_t i = 0; i < panel_set_count; ++i) {
@@ -292,8 +305,13 @@ void SpiManager::transferFrame(const uint8_t *frame_buf,
   const bool capture = g_dbg_on && (tf_count % 300) == 0;
 #endif
 
+  static_assert(panelSetsShareRow(), "both panels of a panel set must be in the same row: the active-rows skip tests panel_b0 only");
+  const uint8_t active_panels = ArenaRows::panels();
   for (uint8_t i = 0; i < panel_set_count; ++i) {
     const PanelSet &ps = panel_sets[i];
+    // Rows above the active-rows setting have no block in the frame and are
+    // never addressed (ArenaRows.h). Both panels of a set share a row.
+    if (ps.panel_b0 >= active_panels) continue;
     const uint8_t *block_b0 = blocks_base + (uint32_t)ps.panel_b0 * block_byte_count;
     const uint8_t *block_b1 = blocks_base + (uint32_t)ps.panel_b1 * block_byte_count;
 

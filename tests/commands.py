@@ -48,5 +48,7 @@ GET_HEALTH_CMD              = 0xCA   # [01 CA] read-only health telemetry + rese
 GET_CRASHREPORT_CMD         = 0xCC   # [01 CC] raw 128 B PJRC CrashReport region (0x2027FF80..); gate on 0xCB flags bit 3 (crash report)
 GET_FIRMWARE_VERSION_CMD    = 0xCB   # [01 CB] build identity {ver, rows, cols, flags, sha[8], date[10], branch[24]} = 46 bytes; see test_firmware_version.py
 GET_SD_INFO_CMD             = 0xCD   # [01 CD] SD card identity + geometry {ver, flags, card_type, fat_type, sectors u32, bytes_per_cluster u32, cid[16], maint, sd_diag} = 30 bytes; gate on 0xCB flags bit 5
+GET_ACTIVE_ROWS_CMD         = 0xD0   # [01 D0] returns [active rows, rows of this build, cols, source (0 default, 1 stored, 2 damaged record)]; gate on 0xCB ver >= 2
+SET_ACTIVE_ROWS_CMD         = 0xD1   # [02 D1 rows] store + apply the active panel rows (EEPROM), 0 = erase the setting; display must be stopped; reply as 0xD0
 SET_SD_DIAG_CMD             = 0xCE   # [02 CE flags] bench A/B: bit0 legacy seek (next open), bit1 no same-index skip; echoes flags; readback 0xCD byte 29
 ALL_ON_CMD                  = 0xFF

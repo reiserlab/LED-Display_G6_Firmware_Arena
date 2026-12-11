@@ -1,4 +1,5 @@
 #include "CommandProcessor.h"
+#include "ArenaRows.h"
 #include "Crc.h"
 #include "ErrorGlyph.h"
 #include "Health.h"
@@ -663,6 +664,48 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       break;
     }
 
+    case GET_ACTIVE_ROWS_CMD: {
+      // [01 D0] -> [active rows, rows of this build, cols, source (0 default, 1 stored, 2 damaged record)]
+      uint8_t payload[4] = { ArenaRows::rows(), ArenaRows::kMaxRows, ArenaRows::kCols, ArenaRows::source() };
+      current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
+      break;
+    }
+
+    case SET_ACTIVE_ROWS_CMD: {
+      // [02 D1 rows] — store how many panel rows this controller drives; 0 =
+      // erase the setting
+      // (ArenaRows.h). Geometry changes under a running display or an SD
+      // transfer are refused; the EEPROM write can block for milliseconds.
+      if (claimed_len != 2) {
+        current_source_->sendResponse(command_byte, 1, "Expected [02 D1 rows]");
+        break;
+      }
+      if (state_ != ArenaState::ALL_OFF) {
+        current_source_->sendResponse(command_byte, CE_DISPLAY_ACTIVE,
+                                      "Stop display before changing the active rows");
+        break;
+      }
+      if (dl_active_ || ul_active_ || ar_active_) {
+        current_source_->sendResponse(command_byte, 1, "SD transfer in progress");
+        break;
+      }
+      // rows = 0 erases the stored setting (back to all rows of the build).
+      const char *err = buf[pos] == 0 ? ArenaRows::clear() : ArenaRows::store(buf[pos]);
+      if (err) {
+        current_source_->sendResponse(command_byte, 1, err);
+        break;
+      }
+      // Nothing validated or buffered under the old geometry may be reused:
+      // openPattern() would otherwise hand back a pattern whose header was
+      // checked against the previous row count.
+      sd_.closePattern();
+      invalidateFrameBuf();
+      uint8_t payload[4] = { ArenaRows::rows(), ArenaRows::kMaxRows, ArenaRows::kCols, ArenaRows::source() };
+      current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
+      DBG_PRINTF("[cmd] set-active-rows %u of %u\n", (unsigned)ArenaRows::rows(), (unsigned)ArenaRows::kMaxRows);
+      break;
+    }
+
     case SET_PATTERN_ID_CMD: {
       // [03, 0x03, id_lo, id_hi] — load a 1-based pattern ID into SHOW_FRAME
       // (Mode 3) parked at frame 0, without starting auto-advance.
@@ -1006,15 +1049,17 @@ void CommandProcessor::handleStreamCommand(const ParsedCommand &cmd) {
   uint32_t frame_byte_count = cmd.data_len - stream_header_byte_count;
 
   uint16_t block_size;
-  if (frame_byte_count == stream_frame_byte_count_gs2) {
+  // A streamed frame carries the ACTIVE rows only (ArenaRows.h).
+  const uint32_t len_gs2  = stream_frame_prefix_byte_count + (uint32_t)ArenaRows::panels() * panel_block_byte_count_gs2;
+  const uint32_t len_gs16 = stream_frame_prefix_byte_count + (uint32_t)ArenaRows::panels() * panel_block_byte_count_gs16;
+  if (frame_byte_count == len_gs2) {
     block_size = G6::block_byte_count_gs2;
-  } else if (frame_byte_count == stream_frame_byte_count_gs16) {
+  } else if (frame_byte_count == len_gs16) {
     block_size = G6::block_byte_count_gs16;
   } else {
     DBG_PRINTF("[stream] bad frame size %lu (expected gs2=%u gs16=%u)\n",
                (unsigned long)frame_byte_count,
-               (unsigned)stream_frame_byte_count_gs2,
-               (unsigned)stream_frame_byte_count_gs16);
+               (unsigned)len_gs2, (unsigned)len_gs16);
     enterAllOff();
     current_source_->sendResponse(STREAM_FRAME_CMD, 1, "Bad stream-frame size");
     return;
@@ -1232,7 +1277,7 @@ void CommandProcessor::handleGetCrashReport() {
 // right-padded with spaces (never NUL-terminated on the wire):
 //
 //   off  0  u8   ver         = 1 (schema version of this payload)
-//   off  1  u8   rows        panel_count_per_frame_row (this build's arena)
+//   off  1  u8   rows        ACTIVE panel rows (ArenaRows.h; the build's row count is GET_ACTIVE_ROWS byte 1)
 //   off  2  u8   cols        panel_count_per_frame_col
 //   off  3  u8   flags       bit0 dirty working tree at build, bit1 DEBUG_SERIAL build,
 //                            bit2 telemetry ring compiled in (0xA8/0xA9 present),
@@ -1270,7 +1315,7 @@ void CommandProcessor::handleGetFirmwareVersion() {
   uint8_t payload[fw_version_payload_len];
   uint8_t *p = payload;
   p = put8(p, fw_version_payload_version);
-  p = put8(p, panel_count_per_frame_row);
+  p = put8(p, ArenaRows::rows());  // ACTIVE rows (ArenaRows.h); the build's maximum is GET_ACTIVE_ROWS byte 1
   p = put8(p, panel_count_per_frame_col);
   p = put8(p, flags);
   p = putField(p, fw_git_sha,    fw_sha_field_len);
@@ -1282,7 +1327,7 @@ void CommandProcessor::handleGetFirmwareVersion() {
   current_source_->sendResponse(GET_FIRMWARE_VERSION_CMD, 0, payload, (size_t)(p - payload));
   DBG_PRINTF("[cmd] firmware-version %s%s (%s) built %s, %ux%u%s\n",
              fw_git_sha, fw_git_dirty ? "-dirty" : "", fw_git_branch, fw_build_date,
-             (unsigned)panel_count_per_frame_row, (unsigned)panel_count_per_frame_col,
+             (unsigned)ArenaRows::rows(), (unsigned)panel_count_per_frame_col,
              fw_debug_build ? " DEBUG_SERIAL" : "");
 }
 
@@ -1676,14 +1721,14 @@ void CommandProcessor::buildPsramFrame(uint16_t index) {
   uint8_t cmd_id = G6::disp_opcode_with_mode(G6::cmd_disp_psram_oneshot,
                                              panel_disp_mode_);
   uint16_t blk = G6::block_byte_count_psram;
-  for (uint8_t p = 0; p < panel_count_per_frame; ++p) {
+  for (uint8_t p = 0; p < ArenaRows::panels(); ++p) {
     uint8_t *block = frame_buf_ + stream_frame_prefix_byte_count
                      + (uint32_t)p * G6::block_byte_count_psram;
     blk = G6::build_psram_index_block(block, index, cmd_id, 0);
   }
   block_byte_count_ = blk;
   frame_byte_count_ = (uint16_t)(stream_frame_prefix_byte_count
-                                 + panel_count_per_frame * block_byte_count_);
+                                 + ArenaRows::panels() * block_byte_count_);
 }
 
 void CommandProcessor::handleDisplayPsramIndex(const ParsedCommand &cmd) {
@@ -2348,7 +2393,7 @@ void CommandProcessor::showError(uint8_t code) {
   spi_.disarmRefreshTimer();
   block_byte_count_ = G6::block_byte_count_gs16;
   invalidateFrameBuf();
-  frame_byte_count_ = G6Error::buildErrorFrame(frame_buf_, code, panel_count_per_frame);
+  frame_byte_count_ = G6Error::buildErrorFrame(frame_buf_, code, ArenaRows::panels());
   state_ = ArenaState::ERROR_DISPLAY;
   error_until_ms_ = millis() + error_display_hold_ms;
   Telemetry::state(Telemetry::ST_ERROR_GLYPH, code, 0);  // implies state_change -> ERROR_DISPLAY
@@ -2445,7 +2490,7 @@ void CommandProcessor::fillFrameBufferAllOn(uint16_t block_byte_count) {
 
   uint8_t cmd = dispOpcodeFor(block_byte_count == G6::block_byte_count_gs16);
 
-  for (uint8_t p = 0; p < panel_count_per_frame; ++p) {
+  for (uint8_t p = 0; p < ArenaRows::panels(); ++p) {
     uint8_t *block = frame_buf_ + stream_frame_prefix_byte_count
                      + (uint32_t)p * block_byte_count;
     block[0] = G6::header_version_v1;  // parity stamped below
@@ -2458,7 +2503,7 @@ void CommandProcessor::fillFrameBufferAllOn(uint16_t block_byte_count) {
   }
 
   frame_byte_count_ = (uint16_t)(stream_frame_prefix_byte_count
-                                 + panel_count_per_frame * block_byte_count);
+                                 + ArenaRows::panels() * block_byte_count);
 }
 
 void CommandProcessor::fillFrameBufferDark() {
@@ -2472,7 +2517,7 @@ void CommandProcessor::fillFrameBufferDark() {
   frame_buf_[1] = 'R';
 
   const uint16_t blk = G6::block_byte_count_gs2;
-  for (uint8_t p = 0; p < panel_count_per_frame; ++p) {
+  for (uint8_t p = 0; p < ArenaRows::panels(); ++p) {
     uint8_t *block = frame_buf_ + stream_frame_prefix_byte_count
                      + (uint32_t)p * blk;
     block[0] = G6::header_version_v1;          // parity stamped below
@@ -2482,7 +2527,7 @@ void CommandProcessor::fillFrameBufferDark() {
   }
   block_byte_count_ = blk;
   frame_byte_count_ = (uint16_t)(stream_frame_prefix_byte_count
-                                 + panel_count_per_frame * blk);
+                                 + ArenaRows::panels() * blk);
 }
 
 // ---------------------------------------------------------------------------
