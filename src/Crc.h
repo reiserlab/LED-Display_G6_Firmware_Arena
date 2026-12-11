@@ -25,13 +25,26 @@ inline uint8_t crc8_autosar(const uint8_t *data, size_t len) {
 // CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, refin=false, refout=false,
 // xorout 0x0000. Universal check value 0x29B1 over the ASCII string
 // "123456789".
+namespace crc_detail {
+struct Crc16Table {
+  uint16_t t[256];
+  constexpr Crc16Table() : t() {
+    for (int i = 0; i < 256; ++i) {
+      uint16_t c = (uint16_t)(i << 8);
+      for (int bit = 0; bit < 8; ++bit) c = (c & 0x8000) ? (uint16_t)((c << 1) ^ 0x1021) : (uint16_t)(c << 1);
+      t[i] = c;
+    }
+  }
+};
+constexpr Crc16Table crc16_table{};
+}  // namespace crc_detail
+
+// Byte-at-a-time table lookup (512 B table): about 8x faster than the bitwise
+// loop, which cost roughly a third of a 16-level frame's SD load time.
 inline uint16_t crc16_ccitt_false(const uint8_t *data, size_t len) {
   uint16_t crc = 0xFFFF;
   for (size_t i = 0; i < len; ++i) {
-    crc ^= (uint16_t)data[i] << 8;
-    for (uint8_t bit = 0; bit < 8; ++bit) {
-      crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
-    }
+    crc = (uint16_t)((crc << 8) ^ crc_detail::crc16_table.t[(uint8_t)(crc >> 8) ^ data[i]]);
   }
   return crc;
 }
