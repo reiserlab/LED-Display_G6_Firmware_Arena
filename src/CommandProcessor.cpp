@@ -665,19 +665,19 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
     }
 
     case GET_ACTIVE_ROWS_CMD: {
-      // [01 D0] -> [active rows, rows of this build, cols, source (0 default, 1 stored, 2 damaged record)]
+      // [01 D2] -> [active rows, rows of this build, cols, source (0 default, 1 stored, 2 damaged record)]
       uint8_t payload[4] = { ArenaRows::rows(), ArenaRows::kMaxRows, ArenaRows::kCols, ArenaRows::source() };
       current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
       break;
     }
 
     case SET_ACTIVE_ROWS_CMD: {
-      // [02 D1 rows] — store how many panel rows this controller drives; 0 =
+      // [02 D3 rows] — store how many panel rows this controller drives; 0 =
       // erase the setting
       // (ArenaRows.h). Geometry changes under a running display or an SD
       // transfer are refused; the EEPROM write can block for milliseconds.
       if (claimed_len != 2) {
-        current_source_->sendResponse(command_byte, 1, "Expected [02 D1 rows]");
+        current_source_->sendResponse(command_byte, 1, "Expected [02 D3 rows]");
         break;
       }
       if (state_ != ArenaState::ALL_OFF) {

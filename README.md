@@ -516,7 +516,7 @@ the *panel* image on the SD card, not the controller). Request `[01 CB]`; framed
 
 | Off | Type | Field | Meaning |
 |---|---|---|---|
-| 0 | u8 | `ver` | payload schema version, `2` (2: `rows` is the active row count and `GET/SET_ACTIVE_ROWS` 0xD0/0xD1 answer — **hosts gate 0xD0/0xD1 on `ver` ≥ 2**) |
+| 0 | u8 | `ver` | payload schema version, `2` (2: `rows` is the active row count and `GET/SET_ACTIVE_ROWS` 0xD2/0xD3 answer — **hosts gate 0xD2/0xD3 on `ver` ≥ 2**) |
 | 1 | u8 | `rows` | the **active** panel rows (see Active panel rows); the row count the build was compiled for is `GET_ACTIVE_ROWS` byte 1. Re-read after `SET_ACTIVE_ROWS` |
 | 2 | u8 | `cols` | `panel_count_per_frame_col` |
 | 3 | u8 | `flags` | bit0 `dirty` (tracked files modified at build time), bit1 `debug` (`DEBUG_SERIAL` build), bit2 `telemetry` (telemetry ring compiled in — `SET_TELEMETRY` 0xA8 / `GET_TELEMETRY_BLOCK` 0xA9 answer; **hosts gate 0xA8 on this bit**, not on 0xC2 bit 7), bit3 `crashreport` (`GET_CRASHREPORT` 0xCC + `GET_HEALTH` ver ≥ 2 present; **hosts gate 0xCC on this bit** — a rollback to c47ee68 has bit2 but not bit3), bit4 `freerun_refresh` (free-running refresh timer: a valid steady-state `SET_FRAME_POSITION` never disarms/re-arms the PIT; transitions/glyph/rate changes use the guarded disarm — variant marker so run logs can tell which build ran), bit5 `sd_fastpath` (contiguous-file O(1) seeks, same-index `SET_FRAME_POSITION` skips the SD read, FRAME records 26 B = ring v2, STATE kinds 11–13, `GET_SD_INFO` 0xCD answers — **hosts gate 0xCD on this bit**), bit6 `sd_diag` (`SET_SD_DIAG` 0xCE + STATE kind 14 — **hosts gate 0xCE on this bit**) |
@@ -540,7 +540,7 @@ Hosts: Arena Studio reads 0xCB at connect and records it in every run log as
 `GET_HEALTH` — both shipped in the same build, and older firmware flashes a `CE 01` error glyph
 on any unknown opcode, so a host must check the bit before asking.
 
-### Active panel rows (`GET_ACTIVE_ROWS` 0xD0 / `SET_ACTIVE_ROWS` 0xD1)
+### Active panel rows (`GET_ACTIVE_ROWS` 0xD2 / `SET_ACTIVE_ROWS` 0xD3)
 
 One build serves an arena that is populated with fewer panel rows than the
 board has positions for, for example 3 of the 4 rows on arena_10-14. The row
@@ -548,8 +548,8 @@ count is a stored setting, not a build variant (`src/ArenaRows.h`).
 
 | Command | Request | Reply payload |
 |---|---|---|
-| `GET_ACTIVE_ROWS` | `[01 D0]` | `[active rows, rows of this build, cols, source]` |
-| `SET_ACTIVE_ROWS` | `[02 D1 rows]` | same four bytes, after the change |
+| `GET_ACTIVE_ROWS` | `[01 D2]` | `[active rows, rows of this build, cols, source]` |
+| `SET_ACTIVE_ROWS` | `[02 D3 rows]` | same four bytes, after the change |
 
 - `rows` is 1 to the row count of the build; `rows` = 0 erases the setting.
   `source` is 0 when no setting is stored (all rows of the build, the behavior
@@ -572,7 +572,7 @@ count is a stored setting, not a build variant (`src/ArenaRows.h`).
   Their chip selects stay driven HIGH. The setting describes which rows are
   populated; it is not a way to switch off panels that are present.
 - Hosts gate both commands on `GET_FIRMWARE_VERSION` `ver` ≥ 2. Do not probe
-  with 0xD0: an older firmware answers an unknown command with the error
+  with 0xD2: an older firmware answers an unknown command with the error
   display.
 
 Fewer rows cost less: on arena_10-14 at 25 MHz a 16-level frame takes about

@@ -1,4 +1,4 @@
-"""Active panel rows (GET_ACTIVE_ROWS 0xD0 / SET_ACTIVE_ROWS 0xD1, src/ArenaRows.h).
+"""Active panel rows (GET_ACTIVE_ROWS 0xD2 / SET_ACTIVE_ROWS 0xD3, src/ArenaRows.h).
 
 The setting is stored in the controller's EEPROM. Every test that changes it
 restores the value it found, so the controller is left as it was.

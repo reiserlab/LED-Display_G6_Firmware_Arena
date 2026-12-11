@@ -27,8 +27,8 @@
 // intact, so the controller boots with either the old or the new value, never
 // with a different one. No record means "all rows of this build", which is
 // what every controller did before this setting existed. A firmware without
-// this setting ignores the record. Host commands: GET_ACTIVE_ROWS 0xD0,
-// SET_ACTIVE_ROWS 0xD1 (CommandProcessor).
+// this setting ignores the record. Host commands: GET_ACTIVE_ROWS 0xD2,
+// SET_ACTIVE_ROWS 0xD3 (CommandProcessor).
 namespace ArenaRows {
 
 constexpr uint8_t kMaxRows = AC::constants::panel_count_per_frame_row;
