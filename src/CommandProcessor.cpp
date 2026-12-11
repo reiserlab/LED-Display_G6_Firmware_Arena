@@ -4,6 +4,7 @@
 #include "Health.h"
 #include "Version.h"
 #include "Telemetry.h"
+#include "DioPair.h"
 #include <Wire.h>
 
 using namespace AC;
@@ -33,6 +34,8 @@ void CommandProcessor::begin() {
   // else drives the EINT net.
   applyDioRole(1, DioRole::kOutProgrammable);
   applyDioRole(2, DioRole::kInTrigger);
+  // Digital IO 3/4 (boards that have them): both inputs, no edge logging.
+  DioPair::begin();
 }
 
 // Apply a DIO role with contention-safe pin-transition ordering. The
@@ -730,8 +733,16 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       }
       uint8_t channel = buf[pos++];
       uint8_t state   = buf[pos];
+      if (channel == 3 || channel == 4) {
+        // Digital IO 3/4: outputs only as a pair (SET_DIO34 mode 1). No
+        // auto-promote: flipping the shared direction line would also turn
+        // the other port, which may be a logged input, into an output.
+        const char *err = DioPair::setOutput(channel, state != 0);
+        current_source_->sendResponse(command_byte, err ? 1 : 0, err ? err : "");
+        break;
+      }
       if (channel != 1 && channel != 2) {
-        current_source_->sendResponse(command_byte, 1, "channel must be 1 or 2");
+        current_source_->sendResponse(command_byte, 1, "channel must be 1 to 4");
         break;
       }
       // Role gate (#135): an `off` (unconfigured) port auto-promotes to
@@ -780,6 +791,35 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       }
       applyDioRole(port, (DioRole)role);
       current_source_->sendResponse(command_byte, 0, "");
+      break;
+    }
+
+    case SET_DIO34_CMD: {
+      // [03 AE mode edges] — see src/DioPair.h.
+      if (claimed_len != 3) {
+        current_source_->sendResponse(command_byte, 1, "Expected [03 AE mode edges]");
+        break;
+      }
+      uint8_t mode  = buf[pos++];
+      uint8_t edges = buf[pos];
+      const char *err = DioPair::configure(mode, edges);
+      current_source_->sendResponse(command_byte, err ? 1 : 0, err ? err : "");
+      DBG_PRINTF("[cmd] set-dio34 mode=%u edges=0x%02X %s\n",
+                 (unsigned)mode, (unsigned)edges, err ? err : "ok");
+      break;
+    }
+
+    case GET_DIO34_CMD: {
+      // [01 AF] → [flags, mode, edges, level3, level4, overflow_episodes u16 LE]
+      // flags: bit0 present, bit1 edges are being recorded (telemetry events on)
+      uint16_t ov = DioPair::overflowEpisodes();
+      uint8_t flags = (uint8_t)((DioPair::present() ? DioPair::kFlagPresent : 0) |
+                                (DioPair::present() && Telemetry::enabled() ? DioPair::kFlagRecording : 0));
+      uint8_t payload[7] = {
+          flags, DioPair::mode(), DioPair::edges(),
+          DioPair::level(3), DioPair::level(4), (uint8_t)ov, (uint8_t)(ov >> 8),
+      };
+      current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
       break;
     }
 
@@ -1265,6 +1305,7 @@ void CommandProcessor::handleGetFirmwareVersion() {
   if (fw_has_crashreport) flags |= fw_flag_crashreport;  // hosts gate GET_CRASHREPORT 0xCC (+ HEALTH v2) on this
   if (fw_freerun_refresh) flags |= fw_flag_freerun_refresh;  // variant marker for run logs: 0x70 no longer touches the PIT
   if (fw_sd_fastpath)     flags |= fw_flag_sd_fastpath;      // O(1) seeks + same-index skip + FRAME 26 B + GET_SD_INFO 0xCD
+  if (fw_has_dio34)       flags |= fw_flag_dio34;            // SET_DIO34 0xAE / GET_DIO34 0xAF + STATE kind 15
   if (fw_sd_diag)         flags |= fw_flag_sd_diag;          // SET_SD_DIAG 0xCE + STATE kind 14 present — hosts gate 0xCE on THIS bit
 
   uint8_t payload[fw_version_payload_len];

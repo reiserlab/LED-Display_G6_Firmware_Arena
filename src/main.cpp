@@ -7,6 +7,7 @@
 #include "Health.h"
 #include "Version.h"
 #include "Telemetry.h"
+#include "DioPair.h"
 
 NetworkManager   net;
 SerialManager    serial;
@@ -209,6 +210,7 @@ void loop() {
   serial.serviceUsb();        // 1b. Read and parse commands from USB CDC
   cmdProc.processCommand();   // 2.  Handle one parsed command per source
   cmdProc.serviceDisplay();   // 3.  Re-transmit current frame at refresh rate
+  DioPair::service();         // 3.  Digital IO 3/4 input edges -> telemetry ring; one compare when idle
   Telemetry::service();       // 3a. Telemetry ring: heap guard + synthetic producer (T1); one compare when idle
   cmdProc.serviceDownload();  // 3b. Stream one 0x84 download chunk, if one is in flight
   cmdProc.serviceUpload();    // 3c. Stream one 0x85 upload chunk, if one is in flight
