@@ -32,10 +32,11 @@
 //
 // Limits (this is event logging, not waveform capture):
 //   - Rate budget: at most kWindowBudget edges, both ports together, in any
-//     kThrottleMs window (3200 per second). A floating or chattering input
+//     kThrottleMs window (1000 per second). A floating or chattering input
 //     must not starve the display loop, and edge records share the telemetry
-//     ring with the crash history (14 B each: 3200 per second fills the 64 KiB
-//     ring in about 1.5 s).
+//     ring with the frame and crash history (14 B each: 1000 per second fills
+//     the 64 KiB ring in about 4.7 s if the host does not drain it). Enough
+//     for a limit switch or a camera sync up to 500 Hz with both edges logged.
 //   - Over budget, or the main loop has not drained kQueueLen - 1 queued edges
 //     (a long SD read can do that): both pin interrupts are switched off for
 //     at least kThrottleMs, the episode is counted at once, and one overflow
@@ -66,7 +67,7 @@ constexpr uint8_t kEdgesMask   = 0x0F;
 constexpr uint8_t  kEdgeCodeLevel    = 0x80;
 constexpr uint8_t  kEdgeCodeOverflow = 0x40;
 constexpr uint8_t  kQueueLen         = 64;   // power of two; holds kQueueLen - 1 edges
-constexpr uint8_t  kWindowBudget     = 32;   // edges accepted per kThrottleMs window; also the drain budget per service()
+constexpr uint8_t  kWindowBudget     = 10;   // edges accepted per kThrottleMs window (1000 per second); also the drain budget per service()
 constexpr uint32_t kThrottleMs       = 10;
 
 // GET_DIO34 (0xAF) reply byte 0.
