@@ -26,6 +26,7 @@ class CommandProcessor {
       : net_(net), serial_(serial), spi_(spi), sd_(sd) {}
 
   void begin();
+  void initAnalogOut();  // call first in setup(): Analog Out to 0 V now, and 0 V stored as the DAC's power-on default
   void processCommand();
   void serviceDisconnects();  // PR #27 review point 5: abort a transfer whose source went away
   void serviceDisplay();
@@ -346,6 +347,7 @@ class CommandProcessor {
   void buildPsramFrame(uint16_t index);  // fill frame_buf_ with V2 index blocks
   uint32_t defaultRefreshFor(uint16_t block_byte_count) const;
   bool writeDacMv(uint16_t mv);           // MCP4725 write, 0-5000 mV; false = I²C error
+  bool readDac(uint8_t r[5]);             // MCP4725 5-byte read (status, DAC register, EEPROM); false = short read
   bool applyAoLut(uint16_t idx);          // write ao_lut_[idx % ao_lut_len_] to DAC; false = I²C error
   void applyDioRole(uint8_t port, DioRole role);  // 1-based port; safe pin-transition ordering
   const char *dioRoleName(DioRole role) const;    // for error payloads / debug prints
