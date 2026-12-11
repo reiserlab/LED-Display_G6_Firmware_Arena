@@ -207,6 +207,7 @@ class CommandProcessor {
 
   // Analog output — last commanded level (mV). 0 = DAC code 0 (power-up default).
   uint16_t ao_mv_ = 0;
+  uint8_t  ao_boot_status_ = 0;  // ao_boot_* bits from initAnalogOut(); 0xA1 reply byte 2
 
   // AO mode (#135, SET_AO_MODE 0xA3). 0 = programmable (0xA0 levels + 0xA2
   // LUT — today's behavior); 1 = frame_number: the DAC tracks the SD-pattern

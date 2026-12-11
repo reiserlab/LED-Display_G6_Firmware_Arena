@@ -880,23 +880,33 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
     }
 
     case GET_AO_VOLTAGE_CMD: {
-      // Read back directly from MCP4725 DAC register (3-byte read response):
-      //   byte 0: [RDY, POR, x, x, PD1, PD0, x, x]
-      //   byte 1: [D11..D4]
-      //   byte 2: [D3..D0, x, x, x, x]
-      uint8_t n = Wire.requestFrom((uint8_t)mcp4725_i2c_addr, (uint8_t)3);
-      if (n < 3) {
-        current_source_->sendResponse(command_byte, 1, "I2C read failed");
+      // Read the MCP4725 (5 bytes, layout at readDac()). Reply, 6 bytes:
+      //   [0..1] live DAC register as uint16 LE mV (the original 2-byte reply)
+      //   [2]    boot status, ao_boot_* bits in constants.h (set once by
+      //          initAnalogOut(); not changed by this command)
+      //   [3..4] EEPROM power-on default as uint16 LE mV, read now
+      //   [5]    power-down bits: live in bits 1:0, EEPROM in bits 5:4 (0 = normal)
+      // If the DAC does not answer now, the error text still carries the boot
+      // status, so "never answered" and "worked at boot, failed later" differ.
+      uint8_t r[5];
+      if (!readDac(r)) {
+        char msg[40];
+        snprintf(msg, sizeof(msg), "I2C read failed (boot status 0x%02X)",
+                 (unsigned)ao_boot_status_);
+        current_source_->sendResponse(command_byte, 1, msg);
         break;
       }
-      uint8_t status = Wire.read();     // [RDY, POR, x, x, PD1, PD0, x, x]
-      uint8_t hi = Wire.read();         // D11..D4
-      uint8_t lo = Wire.read();         // D3..D0 in upper nibble
-      uint16_t dac_code = ((uint16_t)hi << 4) | (lo >> 4);
+      uint8_t status = r[0];
+      uint16_t dac_code = ((uint16_t)r[1] << 4) | (r[2] >> 4);
       uint16_t mv = (uint16_t)((uint32_t)dac_code * 5000 / 4095);
-      uint8_t pd = (status >> 2) & 0x03;  // PD1:PD0 from bits 3:2
+      uint8_t pd = (status >> 1) & 0x03;  // PD1:PD0 are bits 2:1
+      uint16_t ee_code = ((uint16_t)(r[3] & 0x0F) << 8) | r[4];
+      uint16_t ee_mv = (uint16_t)((uint32_t)ee_code * 5000 / 4095);
+      uint8_t ee_pd = (r[3] >> 5) & 0x03;
       ao_mv_ = mv;
-      uint8_t payload[2] = { (uint8_t)(mv), (uint8_t)(mv >> 8) };
+      uint8_t payload[6] = { (uint8_t)(mv), (uint8_t)(mv >> 8), ao_boot_status_,
+                             (uint8_t)(ee_mv), (uint8_t)(ee_mv >> 8),
+                             (uint8_t)(pd | (ee_pd << 4)) };
       current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
       DBG_PRINTF("[cmd] get-ao-voltage hw_dac=%u hw_mv=%u status=0x%02X pd=%u%s\n",
                  (unsigned)dac_code, (unsigned)mv, (unsigned)status, (unsigned)pd,
@@ -2444,11 +2454,14 @@ void CommandProcessor::initAnalogOut() {
     return ((b[0] & 0x06) == 0) && (b[1] == 0) && ((b[2] & 0xF0) == 0);
   };
   uint8_t r[5];
+  ao_boot_status_ = ao_boot_ran;
   bool answered = false, zeroed = false;
   for (uint8_t attempt = 0; attempt < mcp4725_boot_zero_attempts && !zeroed; ++attempt) {
     if (attempt) delay(2);
     bool wrote = writeDacMv(0);
-    if (!readDac(r)) continue;
+    uint8_t t[5];
+    if (!readDac(t)) continue;   // keep the last complete read in r
+    memcpy(r, t, sizeof(t));
     answered = true;
     zeroed = wrote && liveIsZero(r);
   }
@@ -2456,10 +2469,16 @@ void CommandProcessor::initAnalogOut() {
     DBG_PRINTF("[dac] boot: no MCP4725 at 0x%02X\n", (unsigned)mcp4725_i2c_addr);
     return;
   }
-  if (!zeroed) DBG_PRINTF("[dac] boot: live register NOT verified at 0 V\n");
+  ao_boot_status_ |= ao_boot_dac_answered;
+  if (zeroed) ao_boot_status_ |= ao_boot_live_zero_verified;
+  else DBG_PRINTF("[dac] boot: live register NOT verified at 0 V\n");
 
   auto eepromIsZero = [](const uint8_t *b) { return ((b[3] & 0x6F) == 0) && (b[4] == 0); };
-  if (eepromIsZero(r)) return;
+  if (eepromIsZero(r)) {
+    ao_boot_status_ |= ao_boot_eeprom_was_zero;
+    return;
+  }
+  ao_boot_status_ |= ao_boot_eeprom_write_tried;
 
   const unsigned old_code = (unsigned)(((uint16_t)(r[3] & 0x0F) << 8) | r[4]);
   const unsigned old_pd   = (unsigned)((r[3] >> 5) & 0x03);
@@ -2482,7 +2501,8 @@ void CommandProcessor::initAnalogOut() {
   }
   DBG_PRINTF("[dac] boot: EEPROM default was code %u pd %u; store 0 V %s (i2c err %u)\n",
              old_code, old_pd, stored ? "verified" : "NOT verified", (unsigned)err);
-  (void)old_code; (void)old_pd; (void)stored;
+  (void)old_code; (void)old_pd;
+  if (stored) ao_boot_status_ |= ao_boot_eeprom_write_verified;
 }
 
 // Write a 0-5000 mV level to the MCP4725 (fast-mode 2-byte write). Shared by

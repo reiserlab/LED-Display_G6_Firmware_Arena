@@ -27,7 +27,7 @@ GET_SD_ARCHIVE_CMD          = 0x8A
 PURGE_MEMORY_CMD            = 0x8F   # formats the SD card (wipes everything, not just /patterns)
 SET_FIRMWARE_FILE_CMD       = 0xE0   # [0xE0, len_b0..b7, data...] upload image -> /firmware/panel.bin; reply u32 LE CRC-32
 SET_AO_VOLTAGE_CMD          = 0xA0   # [03 A0 mv_lo mv_hi] set the "Analog Out" BNC (MCP4725) 0-5000 mV
-GET_AO_VOLTAGE_CMD          = 0xA1   # [01 A1] returns hardware DAC readback as uint16 LE mV
+GET_AO_VOLTAGE_CMD          = 0xA1   # [01 A1] returns [mv u16 LE (DAC register), boot status, EEPROM default mv u16 LE, power-down bits]
 SET_AO_LUT_CMD              = 0xA2   # [len A2 mode step_hz_lo step_hz_hi count_lo count_hi mv...] upload+start AO LUT
 SET_AO_MODE_CMD             = 0xA3   # [02 A3 mode] 0=programmable | 1=frame_number (DAC tracks frame index, 0-5V)
 GET_ANALOG_IN_CMD           = 0xA4   # [01 A4] returns Analog In 1+2 as two int16 LE mV (±10V front-end)

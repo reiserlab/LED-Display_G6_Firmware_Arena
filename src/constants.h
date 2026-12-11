@@ -251,6 +251,14 @@ constexpr uint8_t  mcp4725_i2c_addr     = 0x60;   // "Analog Out" DAC on Wire (A
 constexpr uint8_t  mcp4725_cmd_write_dac_eeprom = 0x60;  // C2:C0 = 011, PD1:PD0 = 00 (same value as the address, different meaning)
 constexpr uint32_t mcp4725_eeprom_write_timeout_ms = 100;  // datasheet: 25 ms typical, 50 ms maximum
 constexpr uint8_t  mcp4725_boot_zero_attempts = 3;         // write 0 + read back, at boot
+// Boot status byte, reported in the GET_AO_VOLTAGE (0xA1) reply (byte 2).
+// A healthy board reads 0x87 (default was already 0 V) or 0x9B (stored on this boot).
+constexpr uint8_t  ao_boot_dac_answered          = 0x01;  // the MCP4725 answered a read
+constexpr uint8_t  ao_boot_live_zero_verified    = 0x02;  // output register read back as 0 V, normal mode
+constexpr uint8_t  ao_boot_eeprom_was_zero       = 0x04;  // power-on default already 0 V; nothing stored
+constexpr uint8_t  ao_boot_eeprom_write_tried    = 0x08;  // default was not 0 V; a store was started
+constexpr uint8_t  ao_boot_eeprom_write_verified = 0x10;  // the store finished and read back as 0 V
+constexpr uint8_t  ao_boot_ran                   = 0x80;  // initAnalogOut() ran. Older firmware sends a 2-byte reply with no status byte.
 constexpr uint8_t  mode4_ain_pin        = 14;     // AIN0 / Teensy D14 — BNC "Analog In 1 (±10V)"
 constexpr uint8_t  ain2_pin             = 15;     // AIN1 / Teensy D15 — BNC "Analog In 2 (±10V)" (g6_03: experimenter-available)
 constexpr uint32_t mode4_sample_rate_hz = 500;
