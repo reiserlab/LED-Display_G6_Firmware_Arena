@@ -66,6 +66,9 @@ enum ArenaCommands : uint8_t {
   GET_ACTIVE_ROWS_CMD         = 0xD2,  // [01 D2] returns [active rows, rows of this build, cols, source (0 = default: all rows, 1 = stored in EEPROM, 2 = damaged record: all rows)] (src/ArenaRows.h); gate on 0xCB ver >= 2
   SET_ACTIVE_ROWS_CMD         = 0xD3,  // [02 D3 rows] store how many panel rows this controller drives (1..rows of this build) in EEPROM and apply it, 0 = erase the setting; only with the display stopped; reply as 0xD2. Frames, SD patterns and 0xCB rows follow it; rows above it are never addressed
   SET_SD_DIAG_CMD             = 0xCE,  // [02 CE flags] bench A/B switches for the SD fast path: bit0 legacy seek (skip contiguousRange at the NEXT pattern open → FAT-chain walk), bit1 no same-index skip (every 0x70 reads); reply echoes the flags; readback = GET_SD_INFO byte 29 (bit2 = applied); gate on 0xCB flags bit 6
+  // 0xD0-0xDF: panel fleet (commands addressing the installed panels as a fleet).
+  PANEL_INVENTORY_SCAN_CMD    = 0xD0,  // [02 D0 action] re-probe the fleet: 0 presence (keeps fingerprints of panels still present), 1 presence + fresh fingerprint sweep; replies with page 0 of 0xD1 (feature bit 0)
+  GET_PANEL_INVENTORY_CMD     = 0xD1,  // [01 D1] | [02 D1 first] per-panel presence + firmware fingerprint, 32-panel pages (PanelInventory.h); no panel traffic (feature bit 0)
   // Panel firmware image transfer to the controller SD (g6_03 § Panel firmware update).
   SET_FIRMWARE_FILE_CMD       = 0xE0,  // [0xE0, len_b0..b7, data…] upload image → /firmware/panel.bin; reply u32 LE CRC-32
   GET_FIRMWARE_INFO_CMD       = 0xE3,  // [01 E3] reply: 32-byte footer {magic[8], version[16], crc32 LE, size LE}
