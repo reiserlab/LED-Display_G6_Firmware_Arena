@@ -65,6 +65,8 @@ enum ArenaCommands : uint8_t {
   // 0xD0/0xD1 are taken by the panel inventory (PANEL_INVENTORY_SCAN / GET_PANEL_INVENTORY, PR 59).
   GET_ACTIVE_ROWS_CMD         = 0xD2,  // [01 D2] returns [active rows, rows of this build, cols, source (0 = default: all rows, 1 = stored in EEPROM, 2 = damaged record: all rows)] (src/ArenaRows.h); gate on 0xCB ver >= 2
   SET_ACTIVE_ROWS_CMD         = 0xD3,  // [02 D3 rows] store how many panel rows this controller drives (1..rows of this build) in EEPROM and apply it, 0 = erase the setting; only with the display stopped; reply as 0xD2. Frames, SD patterns and 0xCB rows follow it; rows above it are never addressed
+  GET_PANEL_REPLY_STATS_CMD   = 0xD4,  // [01 D4] panel reply check summary (totals, bit-shift histogram, last bad reply, bad count per panel); [02 D4 panel] one panel's counters (panel 1-based). src/PanelReply.h (feature bit 3)
+  SET_PANEL_REPLY_CHECK_CMD   = 0xD5,  // [02 D5 flags] bit0 = check panel replies (default on at boot), bit1 = clear the counters; reply as [01 D4]
   SET_SD_DIAG_CMD             = 0xCE,  // [02 CE flags] bench A/B switches for the SD fast path: bit0 legacy seek (skip contiguousRange at the NEXT pattern open → FAT-chain walk), bit1 no same-index skip (every 0x70 reads); reply echoes the flags; readback = GET_SD_INFO byte 29 (bit2 = applied); gate on 0xCB flags bit 6
   // 0xD0-0xDF: panel fleet (commands addressing the installed panels as a fleet).
   PANEL_INVENTORY_SCAN_CMD    = 0xD0,  // [02 D0 action] re-probe the fleet: 0 presence (keeps fingerprints of panels still present), 1 presence + fresh fingerprint sweep; replies with page 0 of 0xD1 (feature bit 0)

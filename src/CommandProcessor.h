@@ -301,6 +301,7 @@ class CommandProcessor {
   void handleTrialParams(const ParsedCommand &cmd);
   void handleSetFramePosition(const ParsedCommand &cmd);
   void handleGetControllerInfo();
+  void handleGetPanelReplyStats(uint8_t command_byte, bool one_panel, uint8_t panel_number);  // 0xD4 / reply of 0xD5 (src/PanelReply.h)
   void handleGetHealth();                                // get-health (0xCA) — O(1), no SD I/O (issue #50)
   void handleGetFirmwareVersion();                       // get-firmware-version (0xCB) — compiled-in git identity (src/Version.h)
   void handleSetTelemetry(const ParsedCommand &cmd);     // set-telemetry (0xA8) — events on/off (src/Telemetry.h); bits 5/6 = watchdog starve/off (Health.h)

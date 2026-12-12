@@ -8,6 +8,7 @@
 #include "ArenaRows.h"
 #include "Version.h"
 #include "Telemetry.h"
+#include "PanelReply.h"
 #include "BootDiag.h"
 #include "DioPair.h"
 
@@ -193,6 +194,7 @@ void loop() {
   cmdProc.serviceDisplay();   // 3.  Re-transmit current frame at refresh rate
   Health::loadMark(Health::LOAD_DISPLAY);
   DioPair::service();         // 3.  Digital IO 3/4 input edges -> telemetry ring; one compare when idle
+  PanelReply::service();      // 3.  Panel reply check: at most one telemetry record pair per second
   Telemetry::service();       // 3a. Telemetry ring: heap guard + synthetic producer (T1); one compare when idle
   cmdProc.serviceDownload();  // 3b. Stream one 0x84 download chunk, if one is in flight
   cmdProc.serviceUpload();    // 3c. Stream one 0x85 upload chunk, if one is in flight
