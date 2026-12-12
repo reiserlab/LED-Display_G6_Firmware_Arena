@@ -91,6 +91,8 @@ constexpr uint8_t fw_flag_sd_fastpath = 0x20;  // contiguous O(1) seeks + same-i
 constexpr bool    fw_sd_fastpath      = true;
 constexpr uint8_t fw_flag_sd_diag     = 0x40;  // SET_SD_DIAG 0xCE (bench A/B switches) + STATE kind 14 sd_reads_ckpt; hosts gate 0xCE on this
 constexpr bool    fw_sd_diag          = true;
+constexpr uint8_t fw_flag_dio34       = 0x80;  // SET_DIO34 0xAE / GET_DIO34 0xAF + STATE kind 15 dio_edge compiled in (GET_DIO34 byte 0 says whether THIS board has the ports). Last free bit of this byte.
+constexpr bool    fw_has_dio34        = true;
 
 }  // namespace version
 }  // namespace AC
