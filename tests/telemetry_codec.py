@@ -47,7 +47,9 @@ REC_NAMES = {REC_CMD: "cmd", REC_FRAME: "frame", REC_STATE: "state"}
 
 (ST_BOOT, ST_STATE_CHANGE, ST_ERROR_GLYPH, ST_SD_SLOW, ST_RING_OVERRUN, ST_TELEMETRY, ST_SD_OPEN,
  ST_WDOG_CONTEXT, ST_PREV_ISR_COUNT, ST_TIMER_FAIL, ST_SD_LAYOUT, ST_SD_SLOW_CTX, ST_SD_READS,
- ST_SD_READS_CKPT, ST_DIO_EDGE) = range(1, 16)
+ ST_SD_READS_CKPT, ST_DIO_EDGE, ST_PANEL_REPLY, ST_PANEL_REPLY_RAW) = range(1, 18)
+PANEL_REPLY_CLASS_NAMES = {0: "match", 1: "empty", 2: "none", 3: "mismatch",             # src/PanelReply.h
+                           5: "psram_empty", 6: "psram_none", 7: "psram_mismatch"}       # the same after a PSRAM block
 SD_SLOW_PHASE_NAMES = {0: "unknown", 1: "seek", 2: "body", 3: "tail"}   # sd_slow code bits 0-1 (ring v2)
 SD_SLOW_ERROR_FLAG = 0x80
 FRAME_FLAG_SD_READ = 0x01
@@ -68,6 +70,8 @@ STATE_KIND_NAMES = {
     ST_SD_READS: "sd_reads",
     ST_SD_READS_CKPT: "sd_reads_ckpt",
     ST_DIO_EDGE: "dio_edge",
+    ST_PANEL_REPLY: "panel_reply",
+    ST_PANEL_REPLY_RAW: "panel_reply_raw",
 }
 
 
@@ -238,11 +242,24 @@ def _decode_payload(rtype: int, body: bytes) -> dict[str, Any]:
                 d["port"] = code & 0x07
                 d["level"] = 1 if code & 0x80 else 0
                 d["edge_count"] = arg
+        if kind == ST_PANEL_REPLY:
+            # Rate-limited (src/PanelReply.h): the first reply since the last record that was not a match.
+            cls = arg >> 12
+            d["panel"] = code                       # 0-based
+            d["reply_class"] = cls
+            d["reply_class_name"] = PANEL_REPLY_CLASS_NAMES.get(cls, f"class{cls}")
+            d["after_psram"] = bool(cls & 4)
+            d["count"] = arg & 0x0FFF               # such replies since the last record, all panels; 4095 = that many or more
+            d["count_saturated"] = (arg & 0x0FFF) == 0x0FFF
+        if kind == ST_PANEL_REPLY_RAW:
+            d["raw"] = bytes([code, arg & 0xFF, arg >> 8]).hex()   # first 3 bytes as received, not realigned
         if kind == ST_SD_READS_CKPT:
             d["reads"] = arg << code            # cumulative so far (lower bound if the run dies before sd_reads)
             d["checkpoint"] = True
         if kind == ST_TELEMETRY and code == 0xCE:
             d["sd_diag_flags"] = arg                 # timeline marker: SET_SD_DIAG arm switch
+        elif kind == ST_TELEMETRY and code == 0xED:
+            d["usb_resync_first_byte"] = arg         # USB serial input dropped to resynchronize
         elif kind == ST_TELEMETRY:
             d["events"] = bool(code & SET_FLAG_EVENTS)
             d["synthetic"] = bool(code & SET_FLAG_SYNTHETIC)

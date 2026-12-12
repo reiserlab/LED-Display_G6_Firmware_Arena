@@ -1,6 +1,7 @@
 #include "SpiManager.h"
 #include "G6PanelProtocol.h"
 #include "Health.h"
+#include "PanelReply.h"
 #include "Telemetry.h"
 
 #include "ArenaRows.h"
@@ -26,6 +27,127 @@ void SpiManager::dmaISR(EventResponderRef) {
   Health::isrExit(p);
 }
 
+// --- Non-blocking frame send (see SpiManager.h) ------------------------------
+#ifdef PERF_ASYNC_FRAME
+bool SpiManager::startFrame(const uint8_t *frame_buf, uint16_t block_byte_count) {
+  if (frame_buf == nullptr) return false;
+  if (async_busy_) {
+    if ((uint32_t)(millis() - async_t0_ms_) <= async_stall_ms) return false;
+    waitFrameDone();   // stalled: stop here until the watchdog resets the controller
+  }
+  if (block_byte_count != G6::block_byte_count_gs2 &&
+      block_byte_count != G6::block_byte_count_gs16 &&
+      block_byte_count != G6::block_byte_count_psram &&
+      block_byte_count != G6::block_byte_count_psram_duty) {
+    return false;
+  }
+  async_panels_ = ArenaRows::panels();
+  async_blk_    = block_byte_count;
+  memcpy(async_buf_, frame_buf + stream_frame_prefix_byte_count,
+         (size_t)async_panels_ * block_byte_count);
+  // Panel reply check (PanelReply.h): latched for the whole frame.
+  async_check_ = PanelReply::enabled();
+  if (async_check_) PanelReply::expectFrame(async_buf_, async_panels_, block_byte_count);
+  ++frames_sent_;
+  if (framescan_pin_a_ >= 0) digitalWrite((uint8_t)framescan_pin_a_, HIGH);
+  if (framescan_pin_b_ >= 0) digitalWrite((uint8_t)framescan_pin_b_, HIGH);
+  async_t0_    = micros();
+  async_t0_ms_ = millis();
+  async_set_   = 0;
+  async_fault_ = false;
+  async_busy_  = true;
+  // The chain runs in the DMA interrupts from here on. Start the first set
+  // with interrupts masked: the SPI library enables the DMA channels before it
+  // records the transfer as active, so a completion that runs in between (a
+  // 4-byte block takes about 1 us) would leave the bus marked active for good.
+  // Later sets start inside the DMA interrupt, where no completion can run.
+  __disable_irq();
+  asyncStartNextSet();
+  __enable_irq();
+  return true;
+}
+
+void SpiManager::asyncEndSet() {
+  delayNanoseconds(cs_hold_delay_ns_);
+  digitalWriteFast(async_cs_, HIGH);
+  endPanelSetTransaction();
+}
+
+// Runs with the DMA interrupts unable to run: from startFrame() with
+// interrupts masked, or inside a DMA interrupt.
+void SpiManager::asyncStartNextSet() {
+  while (async_set_ < panel_set_count && panel_sets[async_set_].panel_b0 >= async_panels_) ++async_set_;
+  if (async_set_ >= panel_set_count) {
+    if (framescan_pin_a_ >= 0) digitalWrite((uint8_t)framescan_pin_a_, LOW);
+    if (framescan_pin_b_ >= 0) digitalWrite((uint8_t)framescan_pin_b_, LOW);
+    async_last_us_ = micros() - async_t0_;
+    async_busy_ = false;
+    return;
+  }
+  const PanelSet &ps = panel_sets[async_set_];
+  async_cs_ = ps.cs_pin;
+  beginPanelSetTransaction();
+  digitalWriteFast(async_cs_, LOW);
+  delayNanoseconds(cs_setup_delay_ns_);
+  async_pending_ = region_count_per_frame;
+  // transfer() returns false, and no completion follows, when the bus has no
+  // DMA channels or still has a transfer marked active. That is a fault: the
+  // chip select is released (after bus 0 finishes, if it started) and the
+  // frame stays in flight, so the next startFrame() or waitFrameDone() stops
+  // the main loop and the watchdog resets the controller.
+  // With the reply check on, each bus receives into its own buffer; the
+  // receive DMA channel runs either way, so this costs no bus time.
+  uint8_t *rx0 = async_check_ ? PanelReply::rxBuffer(0) : nullptr;
+  uint8_t *rx1 = async_check_ ? PanelReply::rxBuffer(1) : nullptr;
+  if (!region_spi_[0]->transfer(async_buf_ + (uint32_t)ps.panel_b0 * async_blk_, rx0, async_blk_, asyncEvent_[0])) {
+    async_fault_   = true;
+    async_pending_ = 0;   // nothing is clocking
+    asyncEndSet();
+    PanelReply::forgetAll();
+    return;
+  }
+  if (!region_spi_[1]->transfer(async_buf_ + (uint32_t)ps.panel_b1 * async_blk_, rx1, async_blk_, asyncEvent_[1])) {
+    async_fault_   = true;
+    async_pending_ = 1;   // bus 0 only
+    PanelReply::forgetAll();
+  }
+}
+
+void SpiManager::asyncBusISR(EventResponderRef) {
+  uint8_t p = Health::isrEnter(Health::ISR_DMA);
+  SpiManager *m = instance_;
+  if (m && m->async_busy_ && m->async_pending_ > 0 && --m->async_pending_ == 0) {
+    m->asyncEndSet();
+    if (!m->async_fault_) {
+      if (m->async_check_) {
+        // Both buses are done and the chip select is released: judge the two
+        // replies before the next set overwrites the receive buffers.
+        const PanelSet &ps = panel_sets[m->async_set_];
+        PanelReply::check(ps.panel_b0, PanelReply::rxBuffer(0));
+        PanelReply::check(ps.panel_b1, PanelReply::rxBuffer(1));
+      }
+      ++m->async_set_;
+      m->asyncStartNextSet();
+    }
+  }
+  Health::isrExit(p);
+}
+
+// A frame that never finishes (a bus refused a transfer, or a completion never
+// came) holds the main loop here, as a blocking transfer that never completes
+// does, and the watchdog resets the controller.
+void SpiManager::waitFrameDone() {
+  const uint32_t t0 = millis();
+  bool marked = false;
+  while (async_busy_) {   // normally <= one frame time
+    if (!marked && (uint32_t)(millis() - t0) > async_stall_ms) {
+      Health::mark(Health::OP_SPI_FRAME);   // breadcrumb for the watchdog report
+      marked = true;
+    }
+  }
+}
+#endif  // PERF_ASYNC_FRAME
+
 void SpiManager::refreshISR() {
   uint8_t p = Health::isrEnter(Health::ISR_REFRESH);  // restores the PIT trampoline's marker on exit
   if (instance_) {
@@ -46,7 +168,18 @@ static constexpr uint32_t cs_pad_config =
 void SpiManager::begin() {
   instance_ = this;
 
+  // Let panel-side supplies settle before this controller drives ANYTHING
+  // onto the shared bus -- SPI peripheral bring-up (below) configures SCK/
+  // COPI/CIPO pin modes, and the CS-HIGH loop after it starts driving logic
+  // levels into every panel. Doing either before a panel's own rail has come
+  // up can inject current through its input protection diodes and leave it
+  // in an undefined state (see panel_power_settle_ms in constants.h).
+  delay(AC::constants::panel_power_settle_ms);
+
   dmaEvent_.attachImmediate(dmaISR);
+#ifdef PERF_ASYNC_FRAME
+  for (uint8_t r = 0; r < region_count_per_frame; ++r) asyncEvent_[r].attachImmediate(asyncBusISR);
+#endif
 
   // Bring up both SPI buses. Explicitly route each region's CIPO pin to the
   // peripheral's SDI (MISO) input *before* begin() — otherwise the LPSPI
@@ -81,6 +214,24 @@ void SpiManager::begin() {
     digitalWriteFast(cs_decode_tie_high_pins[i], HIGH);
     *(digital_pin_to_info_PGM[cs_decode_tie_high_pins[i]].pad) = cs_pad_config;
   }
+
+#ifdef PERF_ASYNC_FRAME
+  // Allocate both buses' DMA channels now, with a 2-byte transfer and no chip
+  // select asserted. The SPI library allocates them on a bus's first DMA
+  // transfer, and that allocation re-enables interrupts, which would open the
+  // masked section in startFrame().
+  {
+    static uint8_t zeros[2] = {0, 0};
+    beginPanelSetTransaction();
+    for (uint8_t r = 0; r < region_count_per_frame; ++r) {
+      dmaComplete_ = false;
+      if (region_spi_[r]->transfer(zeros, nullptr, sizeof(zeros), dmaEvent_)) {
+        while (!dmaComplete_) { /* two bytes */ }
+      }
+    }
+    endPanelSetTransaction();
+  }
+#endif
 }
 
 bool SpiManager::armRefreshTimer(uint32_t frequency_hz) {
@@ -145,6 +296,7 @@ void SpiManager::disarmRefreshTimer() {
 }
 
 void SpiManager::setSpiClockMhz(uint16_t mhz) {
+  waitFrameDone();  // never retime a frame that is on the wire
   if (mhz < 1)  mhz = 1;
   if (mhz > 30) mhz = 30;
   spi_clock_hz_      = (uint32_t)mhz * 1'000'000UL;
@@ -187,25 +339,11 @@ void SpiManager::transferPanelSet(const uint8_t *block_b0,
                                   uint16_t block_byte_count,
                                   uint8_t *miso_b0,
                                   uint8_t *miso_b1) {
-#ifdef DEBUG_SERIAL
-  // Debug CIPO capture: when a MISO buffer is requested, use blocking
-  // full-duplex transfers so the received bytes are read into the buffers by
-  // the CPU. The async-DMA path (below) does NOT reliably populate a regular
-  // RAM buffer on Teensy 4 — an eDMA write into a cached/TCM buffer is not
-  // coherent with the CPU read, so the readback returns the stale memset
-  // zeros. Sequential transfers inside the shared CS window are fine for a
-  // 1-in-300-frames diagnostic. Production passes nullptr and never hits this.
-  if (miso_b0 != nullptr || miso_b1 != nullptr) {
-    region_spi_[0]->transfer(const_cast<uint8_t *>(block_b0),
-                             miso_b0, block_byte_count);
-    region_spi_[1]->transfer(const_cast<uint8_t *>(block_b1),
-                             miso_b1, block_byte_count);
-    return;
-  }
-#endif
-
+  // Receive buffers, when given, must be in the DMAMEM area and aligned to
+  // the cache line (PanelReply::rxBuffer): bus 0 receives by DMA, and the SPI
+  // library discards the cached copy of a receive buffer only there.
   // Async DMA on region 0 (SPI) — non-const cast is safe; SPI driver only
-  // reads the buffer when retbuf is nullptr.
+  // reads the buffer.
   dmaComplete_ = false;
   region_spi_[0]->transfer(const_cast<uint8_t *>(block_b0),
                            miso_b0, block_byte_count, dmaEvent_);
@@ -242,6 +380,7 @@ bool SpiManager::transferSinglePanel(uint8_t panel_index, const uint8_t *copi,
   // (it sees CS low but no SCK on its own bus, so it ingests nothing).
   // A row above the active-rows setting is never addressed (ArenaRows.h).
   if (panel_index >= ArenaRows::panels()) return false;
+  waitFrameDone();  // a non-blocking frame may still be on the wire
   int set = -1;
   uint8_t bus = 0;
   for (uint8_t i = 0; i < panel_set_count; ++i) {
@@ -264,6 +403,11 @@ bool SpiManager::transferSinglePanel(uint8_t panel_index, const uint8_t *copi,
   delayNanoseconds(cs_hold_delay_ns_);
   digitalWriteFast(cs, HIGH);
   region->endTransaction();
+  // The next frame's reply from this panel confirms this message, not a frame
+  // block; the panel on the other bus saw the chip select without a clock.
+  // Neither is judged on its next reply (PanelReply.h).
+  PanelReply::forget(panel_sets[set].panel_b0);
+  PanelReply::forget(panel_sets[set].panel_b1);
   return true;
 }
 
@@ -276,6 +420,7 @@ void SpiManager::transferFrame(const uint8_t *frame_buf,
       block_byte_count != G6::block_byte_count_psram_duty) {
     return;
   }
+  waitFrameDone();  // a non-blocking frame may still be on the wire
   ++frames_sent_;
   Health::mark(Health::OP_SPI_FRAME);  // #50 breadcrumb; cleared at function end
 
@@ -293,20 +438,23 @@ void SpiManager::transferFrame(const uint8_t *frame_buf,
   const uint8_t *blocks_base = frame_buf + stream_frame_prefix_byte_count;
 
 #ifdef DEBUG_SERIAL
-  // Capture every panel set's CIPO on the frames we print (every 300th); other
-  // frames use the fast async path. Capturing ALL sets — not just set 0 — is
-  // what makes an edge/reworked port visible: e.g. silk P3 is panel set 4
+  // Print every panel's reply on every 300th frame while diagnostics are
+  // unmuted. The bytes come from the panel reply check (PanelReply.h), which
+  // captures every panel on every frame; printing ALL sets — not just set 0 —
+  // is what makes an edge/reworked port visible: e.g. silk P3 is panel set 4
   // (CS pin 9), not set 0 (P1, CS pin 0).
-  // Gate the blocking full-duplex capture on the runtime diag flag: when
-  // diagnostics are muted, every frame takes the fast async-DMA path, so a
-  // DEBUG_SERIAL build idles at the same timing as a production build.
   static uint32_t tf_count = 0;
   ++tf_count;
   const bool capture = g_dbg_on && (tf_count % 300) == 0;
 #endif
 
+  // Panel reply check (PanelReply.h): store what every panel must answer next
+  // time, then judge each set's replies once its chip select is released.
+  const bool check = PanelReply::enabled();
+
   static_assert(panelSetsShareRow(), "both panels of a panel set must be in the same row: the active-rows skip tests panel_b0 only");
   const uint8_t active_panels = ArenaRows::panels();
+  if (check) PanelReply::expectFrame(blocks_base, active_panels, block_byte_count);
   for (uint8_t i = 0; i < panel_set_count; ++i) {
     const PanelSet &ps = panel_sets[i];
     // Rows above the active-rows setting have no block in the frame and are
@@ -322,20 +470,12 @@ void SpiManager::transferFrame(const uint8_t *frame_buf,
     // PL022 peripheral's TX shift register load bit 0 before the first edge,
     // preventing the off-by-one-bit corruption we hit early in bring-up.
     delayNanoseconds(cs_setup_delay_ns_);
-#ifdef DEBUG_SERIAL
-    if (capture) {
+    if (check) {
       transferPanelSet(block_b0, block_b1, block_byte_count,
-                       miso_scratch_b0_, miso_scratch_b1_);
-      // Recover the 3-byte confirmation from the (possibly bit-delayed) return
-      // path. Reads scratch[0..3] — valid for both GS2 (53 B) and GS16 (203 B).
-      realignCipo(miso_scratch_b0_, cipo_b0_[i], 3, cipo_realign_bits_);
-      realignCipo(miso_scratch_b1_, cipo_b1_[i], 3, cipo_realign_bits_);
+                       PanelReply::rxBuffer(0), PanelReply::rxBuffer(1));
     } else {
       transferPanelSet(block_b0, block_b1, block_byte_count);
     }
-#else
-    transferPanelSet(block_b0, block_b1, block_byte_count);
-#endif
     // SCK-to-CS hold time. Sized as ~cs_hold_sck_periods of SCK at the
     // currently configured spi_clock_speed (see constants.h). Covers both
     // the PL022 shift-register-to-FIFO transfer for the final byte AND a
@@ -344,6 +484,10 @@ void SpiManager::transferFrame(const uint8_t *frame_buf,
     delayNanoseconds(cs_hold_delay_ns_);
     digitalWriteFast(ps.cs_pin, HIGH);
     endPanelSetTransaction();
+    if (check) {
+      PanelReply::check(ps.panel_b0, PanelReply::rxBuffer(0));
+      PanelReply::check(ps.panel_b1, PanelReply::rxBuffer(1));
+    }
   }
 
   // Frame-scan gate LOW: last panel set clocked out — envelope closes here,
@@ -355,16 +499,21 @@ void SpiManager::transferFrame(const uint8_t *frame_buf,
 
 #ifdef DEBUG_SERIAL
   if (capture) {
-    DBG_PRINTF("[spi] transferFrame count=%lu us=%lu refresh_ticks=%lu cipo_realign=%u\n",
+    DBG_PRINTF("[spi] transferFrame count=%lu us=%lu refresh_ticks=%lu cipo_realign=%u reply_check=%u\n",
                (unsigned long)tf_count,
                (unsigned long)(micros() - t0),
                (unsigned long)isr_count_,
-               (unsigned)cipo_realign_bits_);
-    for (uint8_t i = 0; i < panel_set_count; ++i) {
+               (unsigned)cipo_realign_bits_,
+               (unsigned)check);
+    for (uint8_t i = 0; check && i < panel_set_count; ++i) {
+      if (panel_sets[i].panel_b0 >= active_panels) continue;
+      // Recover the 3-byte confirmation from the (possibly bit-delayed) return path.
+      uint8_t b0[3], b1[3];
+      realignCipo(PanelReply::lastRaw(panel_sets[i].panel_b0), b0, 3, cipo_realign_bits_);
+      realignCipo(PanelReply::lastRaw(panel_sets[i].panel_b1), b1, 3, cipo_realign_bits_);
       DBG_PRINTF("[spi] CIPO set%-2u cs=%-2u B0=%02X %02X %02X  B1=%02X %02X %02X\n",
                  (unsigned)i, (unsigned)panel_sets[i].cs_pin,
-                 cipo_b0_[i][0], cipo_b0_[i][1], cipo_b0_[i][2],
-                 cipo_b1_[i][0], cipo_b1_[i][1], cipo_b1_[i][2]);
+                 b0[0], b0[1], b0[2], b1[0], b1[1], b1[2]);
     }
   }
 #endif

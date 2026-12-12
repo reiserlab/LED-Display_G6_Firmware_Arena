@@ -6,18 +6,74 @@
 #include "QwiicBus.h"
 #include "Version.h"
 #include "Telemetry.h"
+#include "PanelReply.h"
+#include "BootDiag.h"
 #include "DioPair.h"
 #include <Wire.h>
 
 using namespace AC;
 using namespace AC::constants;
 
+// Late boot step: once panel_late_boot_blank_ms after reset, and only while the
+// display is idle, blank again (reaches panels that dropped the setup() blanks
+// during a PE window), then run the boot presence scan + fingerprint sweep. A
+// display the host started before then cancels the step: the host owns the
+// inventory from here (0xD0 when idle), because a deferred scan would land in
+// the display's first inter-trial ALL_OFF and delay the next trial. An SD
+// transfer in flight only postpones it. If panels are still absent, blank and
+// rescan once more, panel_boot_inventory_retry_ms later (same cancel rule). A
+// host 0xD0 in the meantime replaces the boot scan.
 void CommandProcessor::serviceLateBootBlank() {
   if (!late_boot_blank_pending_) return;
-  if ((int32_t)(millis() - panel_late_boot_blank_ms) < 0) return;
-  late_boot_blank_pending_ = false;
-  // A display the host started before then is left alone.
-  if (state_ == ArenaState::ALL_OFF && !dl_active_ && !ul_active_ && !ar_active_) enterAllOff();
+  if ((int32_t)(millis() - late_boot_due_ms_) < 0) return;
+  if (state_ != ArenaState::ALL_OFF) {
+    late_boot_blank_pending_ = false;
+    DBG_PRINTF("[boot] panel scan skipped: display started before it (rescan with 0xD0)\n");
+    return;
+  }
+  if (dl_active_ || ul_active_ || ar_active_) return;
+  ++late_boot_tries_;
+  enterAllOff();
+  if (late_boot_tries_ == 1 && inventory_.presenceValid()) {
+    late_boot_blank_pending_ = false;
+    return;
+  }
+  // Presence scan: ~2.4 s with 48 panels absent, past the 2 s watchdog.
+  if (!Health::watchdogSuspend()) Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, PANEL_INVENTORY_SCAN_CMD);
+  beginPanelInventory();
+  if (!Health::watchdogResume()) Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, PANEL_INVENTORY_SCAN_CMD);
+  if (inventory_.anyAbsent() && late_boot_tries_ < 2) {
+    late_boot_due_ms_ = millis() + panel_boot_inventory_retry_ms;
+  } else {
+    late_boot_blank_pending_ = false;
+  }
+}
+
+FLASHMEM void CommandProcessor::beginPanelInventory() {
+  inventory_.scanPresence();
+  inventory_.startFingerprints(/*log_when_done=*/true);
+#ifdef DEBUG_SERIAL
+  SentinelPrint diag;
+  inventory_.printPresence(diag);
+#endif
+}
+
+void CommandProcessor::serviceInventory() {
+  if (!inventory_.fingerprintActive()) return;
+  // Same gate as 0xC8/0xC9: ISP traffic only while the display is stopped and
+  // no SD transfer is in flight. A running display pauses the sweep.
+  if (state_ != ArenaState::ALL_OFF || dl_active_ || ul_active_ || ar_active_) return;
+  // One step on an unresponsive panel can take ~3.4 s (400 ms ENTER retry +
+  // 3 s VERIFY_CRC poll), past the 2 s watchdog: run it in the long-op window.
+  if (!Health::watchdogSuspend()) Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, PANEL_INVENTORY_SCAN_CMD);
+  const bool done = inventory_.fingerprintStep();
+  if (!Health::watchdogResume()) Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, PANEL_INVENTORY_SCAN_CMD);
+  if (done && inventory_.logWhenDone()) {
+#ifdef DEBUG_SERIAL
+    SentinelPrint diag;
+    inventory_.printFingerprints(diag);
+#endif
+  }
 }
 
 void CommandProcessor::begin() {
@@ -178,7 +234,8 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
   // (SD format, panel ISP program/verify, ZIP entry collection over 258 files)
   // pause it for the dispatch; everything else must finish in well under 2 s.
   const bool long_op = command_byte == PURGE_MEMORY_CMD || command_byte == G6_PROGRAM_PANEL_CMD
-                    || command_byte == G6_VERIFY_PANEL_CMD || command_byte == GET_SD_ARCHIVE_CMD;
+                    || command_byte == G6_VERIFY_PANEL_CMD || command_byte == GET_SD_ARCHIVE_CMD
+                    || command_byte == PANEL_INVENTORY_SCAN_CMD;  // presence rescan: ~2.4 s with 48 panels absent
   if (long_op && !Health::watchdogSuspend()) {
     // The RTWDOG refused the 30 s window (unlock/RCS timeout; state unknown).
     // Proceed anyway, but leave a trace: STATE(telemetry, code 0xEE, arg opcode).
@@ -647,6 +704,18 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       handleVerifyPanel(cmd);
       break;
 
+    case PANEL_INVENTORY_SCAN_CMD:
+      if (claimed_len != 2) {
+        current_source_->sendResponse(command_byte, 1, "Expected [02 D0 action]");
+        break;
+      }
+      handlePanelInventoryScan(buf[pos]);
+      break;
+
+    case GET_PANEL_INVENTORY_CMD:
+      handleGetPanelInventory((claimed_len >= 2) ? buf[pos] : 0);
+      break;
+
     case GET_DIAG_OUTPUT_CMD: {
       uint8_t val = g_dbg_on ? 1 : 0;
       current_source_->sendResponse(command_byte, 0, &val, 1);
@@ -683,6 +752,36 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       break;
     }
 
+    case GET_PANEL_REPLY_STATS_CMD: {
+      // [01 D4] summary, [02 D4 panel] one panel (1-based). Layout at handleGetPanelReplyStats.
+      if (claimed_len != 1 && claimed_len != 2) {
+        current_source_->sendResponse(command_byte, 1, "Expected [01 D4] or [02 D4 panel]");
+        break;
+      }
+      if (claimed_len == 2 && (buf[pos] < 1 || buf[pos] > PanelReply::kPanels)) {
+        current_source_->sendResponse(command_byte, 1, "Panel number out of range");
+        break;
+      }
+      handleGetPanelReplyStats(command_byte, claimed_len == 2, claimed_len == 2 ? buf[pos] : 0);
+      break;
+    }
+
+    case SET_PANEL_REPLY_CHECK_CMD: {
+      // [02 D5 flags] bit0 = check panel replies, bit1 = clear the counters.
+      // Allowed while the display runs: it changes no frame, only whether the
+      // replies are received and counted.
+      if (claimed_len != 2 || (buf[pos] & ~0x03) != 0) {
+        current_source_->sendResponse(command_byte, 1, "Expected [02 D5 flags], flags bit0 check, bit1 clear");
+        break;
+      }
+      spi_.waitFrameDone();  // the check runs in the DMA interrupts while a frame is on the wire
+      const bool on = (buf[pos] & 0x01) != 0;
+      if (on != PanelReply::enabled()) PanelReply::setEnabled(on);
+      if (buf[pos] & 0x02) PanelReply::clearCounters();
+      handleGetPanelReplyStats(command_byte, false, 0);
+      break;
+    }
+
     case SET_ACTIVE_ROWS_CMD: {
       // [02 D3 rows] — store how many panel rows this controller drives; 0 =
       // erase the setting
@@ -702,6 +801,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         break;
       }
       // rows = 0 erases the stored setting (back to all rows of the build).
+      const uint8_t panels_before = ArenaRows::panels();
       const char *err = buf[pos] == 0 ? ArenaRows::clear() : ArenaRows::store(buf[pos]);
       if (err) {
         current_source_->sendResponse(command_byte, 1, err);
@@ -712,6 +812,13 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // checked against the previous row count.
       sd_.closePattern();
       invalidateFrameBuf();
+      // A row that comes back into use was last addressed an unknown time ago:
+      // its panels' first replies are not judged (PanelReply.h).
+      spi_.waitFrameDone();
+      PanelReply::forgetAll();
+      // A different panel set: the inventory is void until a host rescans
+      // (0xD0). A command that leaves the rows as they were keeps it.
+      if (ArenaRows::panels() != panels_before) inventory_.invalidate();
       uint8_t payload[4] = { ArenaRows::rows(), ArenaRows::kMaxRows, ArenaRows::kCols, ArenaRows::source() };
       current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
       DBG_PRINTF("[cmd] set-active-rows %u of %u\n", (unsigned)ArenaRows::rows(), (unsigned)ArenaRows::kMaxRows);
@@ -756,6 +863,9 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // after the write, long enough for loop() to start the next frame, which
       // the reset then truncated on panel set 0 (PE03 on those two panels).
       spi_.disarmRefreshTimer();
+      // A non-blocking frame may still be on the wire: let it finish (the
+      // longest frame takes about 35 ms), but reset in any case.
+      for (uint32_t t0 = millis(); spi_.frameInFlight() && (uint32_t)(millis() - t0) < 100; ) {}
       SCB_AIRCR = 0x05FA0004;  // ARM AIRCR SYSRESETREQ
       __asm__ volatile("dsb" ::: "memory");
       for (;;) {}
@@ -1320,6 +1430,107 @@ inline uint8_t *put32(uint8_t *p, uint32_t v) {
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// get-panel-reply-stats (0xD4) — counters of the panel reply check
+// (src/PanelReply.h: what is compared, and the classes). Read-only, O(1), not
+// clear-on-read: a poller diffs successive samples (the counters are 32-bit
+// and wrap); SET_PANEL_REPLY_CHECK (0xD5) bit1 clears. While the display runs,
+// the totals, the last bad reply and the per-panel list of one reply are three
+// snapshots taken one after the other, each consistent in itself. All
+// little-endian.
+//
+// Summary, request [01 D4], and the reply of 0xD5: 69 + 2 * panels_max bytes
+//   off  0  u8  ver            = 1
+//   off  1  u8  flags          bit0 the check is on
+//   off  2  u8  panels         panels the controller addresses (active rows x cols)
+//   off  3  u8  panels_max     panels of this build (length of the per-panel list)
+//   off  4  u32 checked        replies judged = the sum of the eight counters that follow
+//   off  8  u32 match
+//   off 12  u32 empty          reply 81 00 00: the panel rejected the previous block, restarted, or was still handling it
+//   off 16  u32 none           all 00 or all FF: nothing drove the return line
+//   off 20  u32 mismatch       the panel confirmed something else than was sent
+//   off 24  u32 psram_empty    the same three classes when the previous block was a 4- or 5-byte
+//   off 28  u32 psram_none     PSRAM index block (kept apart, not error counts yet)
+//   off 32  u32 psram_mismatch
+//   off 36  u32 absent         "none" from a panel the inventory's presence scan found absent (not an error)
+//   off 40  u32 unchecked      replies not judged (previous transaction unknown)
+//   off 44  u32 shift[3]       matches by return-path bit shift 0, 1, 2
+//   off 56  u8  last_bad_panel 0-based panel of the last empty/none/mismatch reply; 0xFF = none
+//   off 57  u8  last_bad_class 1 empty, 2 none, 3 mismatch; 0xFF = none
+//   off 58  u8  last_bad_raw[4]  its first 4 bytes as received (not realigned)
+//   off 62  u8  last_bad_exp[3]  the 3 bytes that were expected
+//   off 65  u32 last_bad_ms    millis() of that reply
+//   off 69  u16 bad[panels_max]  empty + none + mismatch per panel, row-major panel order, saturating
+//
+// One panel, request [02 D4 panel] (panel 1-based): 43 bytes
+//   off  0  u8  ver            = 1
+//   off  1  u8  panel          as requested
+//   off  2  u8  flags          bit0 the controller addresses this panel, bit1 its expected reply is known,
+//                              bit2 the inventory found it absent
+//   off  3  u8  last_class     class of its last reply that was not a match (1 empty, 2 none, 3 mismatch;
+//                              5, 6, 7 = the same after a PSRAM block); 0xFF = none
+//   off  4  u32 match, off 8 empty, off 12 none, off 16 mismatch,
+//           off 20 psram_empty, off 24 psram_none, off 28 psram_mismatch, off 32 absent
+//   off 36  u8  last_raw[4]    first 4 bytes of that reply as received
+//   off 40  u8  last_exp[3]    the 3 bytes that were expected
+// ---------------------------------------------------------------------------
+
+void CommandProcessor::handleGetPanelReplyStats(uint8_t command_byte, bool one_panel, uint8_t panel_number) {
+  constexpr uint8_t kVer = 1;
+  constexpr size_t  kSummaryLen = 69 + 2 * (size_t)PanelReply::kPanels;
+  static_assert(kSummaryLen <= byte_count_per_response_max - 3, "panel reply summary must fit one framed reply");
+  uint8_t payload[kSummaryLen];
+  uint8_t *p = payload;
+  p = put8(p, kVer);
+  if (one_panel) {
+    const uint8_t idx = (uint8_t)(panel_number - 1);
+    const PanelReply::PanelStats ps = PanelReply::panel(idx);
+    uint8_t flags = 0;
+    if (idx < ArenaRows::panels()) flags |= 0x01;
+    if (PanelReply::known(idx))    flags |= 0x02;
+    if (PanelReply::absent(idx))   flags |= 0x04;
+    p = put8 (p, panel_number);
+    p = put8 (p, flags);
+    p = put8 (p, ps.last_class);
+    p = put32(p, ps.match);
+    p = put32(p, ps.empty);
+    p = put32(p, ps.none);
+    p = put32(p, ps.mismatch);
+    p = put32(p, ps.psram_empty);
+    p = put32(p, ps.psram_none);
+    p = put32(p, ps.psram_mismatch);
+    p = put32(p, ps.absent);
+    for (uint8_t i = 0; i < PanelReply::kRawBytes; ++i)   p = put8(p, ps.last_raw[i]);
+    for (uint8_t i = 0; i < PanelReply::kReplyBytes; ++i) p = put8(p, ps.last_exp[i]);
+  } else {
+    const PanelReply::Totals  t  = PanelReply::totals();
+    const PanelReply::LastBad lb = PanelReply::lastBad();
+    uint16_t bad[PanelReply::kPanels];
+    PanelReply::badPerPanel(bad);
+    p = put8 (p, PanelReply::enabled() ? 0x01 : 0x00);
+    p = put8 (p, ArenaRows::panels());
+    p = put8 (p, PanelReply::kPanels);
+    p = put32(p, t.checked);
+    p = put32(p, t.match);
+    p = put32(p, t.empty);
+    p = put32(p, t.none);
+    p = put32(p, t.mismatch);
+    p = put32(p, t.psram_empty);
+    p = put32(p, t.psram_none);
+    p = put32(p, t.psram_mismatch);
+    p = put32(p, t.absent);
+    p = put32(p, t.unchecked);
+    for (uint8_t i = 0; i < 3; ++i) p = put32(p, t.shift[i]);
+    p = put8 (p, lb.panel);
+    p = put8 (p, lb.cls);
+    for (uint8_t i = 0; i < PanelReply::kRawBytes; ++i)   p = put8(p, lb.raw[i]);
+    for (uint8_t i = 0; i < PanelReply::kReplyBytes; ++i) p = put8(p, lb.exp[i]);
+    p = put32(p, lb.ms);
+    for (uint8_t i = 0; i < PanelReply::kPanels; ++i) p = put16(p, bad[i]);
+  }
+  current_source_->sendResponse(command_byte, 0, payload, (size_t)(p - payload));
+}
 
 void CommandProcessor::handleGetHealth() {
   constexpr uint8_t kHealthVersion    = 6;   // v2 +23 B watchdog/ISR; v3 +8 B raw CS; v4 +9 B timing; v5 +8 B kick CNT; v6 +26 B CPU load (offsets never move)
@@ -2018,9 +2229,20 @@ void CommandProcessor::serviceI2c() {
 
 void CommandProcessor::transmitOnRefresh() {
   if (spi_.refreshFlag) {
-    spi_.refreshFlag = false;
     uint32_t t0 = micros();
+#ifdef PERF_ASYNC_FRAME
+    // Non-blocking send: if the previous frame is still on the wire, keep the
+    // flag set and try again on the next loop pass. The flag is cleared before
+    // the start so that a refresh tick arriving during it is not lost.
+    spi_.refreshFlag = false;
+    if (!spi_.startFrame(frame_buf_, block_byte_count_)) {
+      spi_.refreshFlag = true;
+      return;
+    }
+#else
+    spi_.refreshFlag = false;
     spi_.transferFrame(frame_buf_, block_byte_count_);
+#endif
     buf_presented_ = true;  // presentation accounting runs on EVERY transfer, not only on recorded changes
     // Telemetry FRAME (Telemetry.h): one record per displayed frame CHANGE —
     // t_us = start of the SPI push (what the panels latch), spi_us = its
@@ -2033,7 +2255,11 @@ void CommandProcessor::transmitOnRefresh() {
       const uint8_t superseded = superseded_pending_;  // buffers replaced before any transfer since the last record
       superseded_pending_ = 0;
       Telemetry::frame(t0, cur_frame_index_, pattern_id_,
+#ifdef PERF_ASYNC_FRAME
+                       Health::stats.last_sd_read_us, spi_.lastAsyncFrameUs(),   // the previous frame's wire time
+#else
                        Health::stats.last_sd_read_us, micros() - t0,
+#endif
                        t0 - frame_req_us_,                       // dispatch/decision → SPI start
                        superseded, frame_src_flags_);
     }
@@ -2288,6 +2514,13 @@ void CommandProcessor::serviceOpenLoop() {
   uint32_t period_us = microseconds_per_second / rate_hz;
   uint32_t now = micros();
   if ((now - last_advance_us_) < period_us) return;
+  // The loaded frame has not reached the panels yet: hold the advance until a
+  // refresh sends it. Without the hold, a frame clock that falls just after a
+  // refresh tick lets the next frame replace this one unseen (bench, 400 fps
+  // at 400 Hz: about 3 % of frames in the affected runs). The hold ends after
+  // two frame periods, so a refresh rate below the frame rate cannot stall
+  // playback; the catch-up loop below then steps over the missed frames.
+  if (frame_buf_is_frame_ && !buf_presented_ && (now - frame_req_us_) < 2 * period_us) return;
 
   // Advance by however many whole periods have elapsed (catch up if the loop
   // was busy), then load the new frame once.
@@ -3117,6 +3350,42 @@ void CommandProcessor::handleVerifyPanel(const ParsedCommand &cmd) {
   DBG_PRINTF("[cmd] g6-verify-panel panel=%u %s: %s\n",
              (unsigned)panel_number, ok ? "MATCH" : "NOMATCH", msg);
   current_source_->sendResponse(G6_VERIFY_PANEL_CMD, ok ? 0 : 1, msg);
+}
+
+// ---------------------------------------------------------------------------
+// Panel inventory — per-panel presence + firmware fingerprint, one 32-panel
+// page per reply (wire format: PanelInventory.h). 0xD0 rescans (COMM_CHECK /
+// ISP traffic on the panel bus, so the same gate as 0xC8/0xC9) and replies
+// with page 0; 0xD1 is a pure read.
+// ---------------------------------------------------------------------------
+FLASHMEM void CommandProcessor::sendInventoryPage(uint8_t echo_cmd, uint8_t first) {
+  uint8_t payload[PanelInventory::kPageBytesMax];
+  size_t len = inventory_.buildPage(first, payload);
+  current_source_->sendResponse(echo_cmd, 0, payload, len);
+}
+
+FLASHMEM void CommandProcessor::handlePanelInventoryScan(uint8_t action) {
+  if (action > 1) {
+    current_source_->sendResponse(PANEL_INVENTORY_SCAN_CMD, 1,
+                                  "action must be 0 presence, 1 presence+fingerprint");
+    return;
+  }
+  if (state_ != ArenaState::ALL_OFF) {
+    current_source_->sendResponse(PANEL_INVENTORY_SCAN_CMD, CE_DISPLAY_ACTIVE,
+                                  "Stop display before rescanning panels");
+    return;
+  }
+  if (dl_active_ || ul_active_ || ar_active_) {
+    current_source_->sendResponse(PANEL_INVENTORY_SCAN_CMD, 1, "SD transfer in progress");
+    return;
+  }
+  inventory_.scanPresence();
+  if (action == 1) inventory_.startFingerprints(/*log_when_done=*/false);
+  sendInventoryPage(PANEL_INVENTORY_SCAN_CMD, 0);
+}
+
+FLASHMEM void CommandProcessor::handleGetPanelInventory(uint8_t first) {
+  sendInventoryPage(GET_PANEL_INVENTORY_CMD, first);
 }
 
 // Reads and discards a rejected/undelivered bulk payload so the host's

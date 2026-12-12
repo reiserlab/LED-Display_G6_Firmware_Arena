@@ -12,6 +12,8 @@ SET_PANEL_DISPLAY_MODE_CMD  = 0x1B   # [02 1B mode] 0=oneshot 1=persist 2=trigge
 GET_PANEL_DISPLAY_MODE_CMD  = 0x1C   # [01 1C] returns current panel display mode as single byte
 STOP_DISPLAY_CMD            = 0x30
 STREAM_FRAME_CMD            = 0x32
+DISPLAY_PSRAM_INDEX_CMD     = 0x3A   # payload: uint16 LE index: show one PSRAM frame
+PSRAM_PLAY_CMD              = 0x3B   # payload: start(2) count(2) fps(2) LE: auto-advance
 GET_FRAMES_SENT_CMD         = 0x33   # returns uint32 LE
 RESET_FRAMES_SENT_CMD       = 0x34
 SET_FRAME_POSITION_CMD      = 0x70
@@ -54,7 +56,13 @@ GET_FIRMWARE_VERSION_CMD    = 0xCB   # [01 CB] build identity {ver, rows, cols, 
 GET_SD_INFO_CMD             = 0xCD   # [01 CD] SD card identity + geometry {ver, flags, card_type, fat_type, sectors u32, bytes_per_cluster u32, cid[16], maint, sd_diag} = 30 bytes; gate on 0xCB flags bit 5
 GET_ACTIVE_ROWS_CMD         = 0xD2   # [01 D2] returns [active rows, rows of this build, cols, source (0 default, 1 stored, 2 damaged record)]; gate on 0xCB ver >= 2
 SET_ACTIVE_ROWS_CMD         = 0xD3   # [02 D3 rows] store + apply the active panel rows (EEPROM), 0 = erase the setting; display must be stopped; reply as 0xD2
+GET_PANEL_REPLY_STATS_CMD   = 0xD4   # [01 D4] panel reply check summary; [02 D4 panel] one panel's counters (panel 1-based) (feature bit 3)
+SET_PANEL_REPLY_CHECK_CMD   = 0xD5   # [02 D5 flags] bit0 = check panel replies (default on), bit1 = clear the counters; reply as [01 D4]
 SET_SD_DIAG_CMD             = 0xCE   # [02 CE flags] bench A/B: bit0 legacy seek (next open), bit1 no same-index skip; echoes flags; readback 0xCD byte 29
+G6_VERIFY_PANEL_CMD         = 0xC9   # [02 C9 panel_number] CRC running app vs /firmware/panel.bin
+PANEL_INVENTORY_SCAN_CMD    = 0xD0   # [02 D0 action] 0 presence (keeps fingerprints), 1 presence + fresh fingerprints; replies with page 0 (src/PanelInventory.h)
+GET_PANEL_INVENTORY_CMD     = 0xD1   # [01 D1] | [02 D1 first] presence + fingerprint pages (src/PanelInventory.h)
+GET_FIRMWARE_INFO_CMD       = 0xE3   # 32-byte panel.bin footer {magic[8], version[16], crc32, size}
 ALL_ON_CMD                  = 0xFF
 
 
@@ -62,6 +70,7 @@ ALL_ON_CMD                  = 0xFF
 FEATURE_PANEL_INVENTORY = 0
 FEATURE_QWIIC_I2C       = 1
 FEATURE_AI_STREAM       = 2
+FEATURE_PANEL_REPLY_CHECK = 3
 
 
 def controller_features(payload) -> int:
