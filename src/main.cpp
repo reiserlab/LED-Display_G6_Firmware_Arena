@@ -146,6 +146,10 @@ void setup() {
   }
 #endif
 
+  // Analog Out to 0 V before anything slow: after a warm reset the DAC still
+  // holds the last commanded level, and the blink below takes ~2.5 s.
+  cmdProc.initAnalogOut();
+
   // LED_BUILTIN is shared with SCK on SPI bus B0 (D13). Drive the boot blink
   // BEFORE SPI.begin() takes over the pin — never digitalWrite(LED_BUILTIN, ...)
   // after the SPI bus is up, or the SCK will glitch during traffic.
