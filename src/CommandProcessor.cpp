@@ -1197,8 +1197,9 @@ inline uint8_t *put32(uint8_t *p, uint32_t v) {
 }  // namespace
 
 void CommandProcessor::handleGetHealth() {
-  constexpr uint8_t kHealthVersion    = 5;   // v2 +23 B watchdog/ISR; v3 +8 B raw CS; v4 +9 B timing; v5 +8 B kick CNT (offsets never move)
-  constexpr size_t  kHealthPayloadLen = 114;
+  constexpr uint8_t kHealthVersion    = 6;   // v2 +23 B watchdog/ISR; v3 +8 B raw CS; v4 +9 B timing; v5 +8 B kick CNT; v6 +26 B CPU load (offsets never move)
+  static_assert(Health::LOAD_SECTION_COUNT == 5, "GET_HEALTH v6 carries exactly 5 load sections; a different count needs a new version");
+  constexpr size_t  kHealthPayloadLen = 114 + 6 + 2 * Health::LOAD_SECTION_COUNT + 4 + 6;  // 140
   const Health::Stats &hs = Health::stats;
 
   uint8_t flags = 0;
@@ -1249,6 +1250,16 @@ void CommandProcessor::handleGetHealth() {
   p = put16(p, Health::watchdogCntAfterMin());
   p = put16(p, Health::watchdogCntAfterMax());
   p = put16(p, Health::watchdogCntNow());
+  // v6: CPU load, last completed ~1 s window (Health.h "CPU load").
+  const Health::Load &ld = Health::load;
+  p = put16(p, ld.busy_permille);
+  p = put16(p, ld.busy_permille_max);
+  p = put16(p, ld.isr_permille);
+  for (uint8_t s = 0; s < Health::LOAD_SECTION_COUNT; ++s) p = put16(p, ld.section_permille[s]);
+  p = put32(p, ld.loops_per_s);
+  p = put16(p, ld.window_ms);
+  p = put16(p, ld.windows);
+  p = put16(p, ld.windows_dropped);
   static_assert(kHealthPayloadLen <= byte_count_per_response_max - 3,
                 "GET_HEALTH payload must fit one framed reply");
   current_source_->sendResponse(GET_HEALTH_CMD, 0, payload, (size_t)(p - payload));

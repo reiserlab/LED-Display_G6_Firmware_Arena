@@ -33,9 +33,9 @@ from .commands import (
 )
 
 # Payload layout — mirrors CommandProcessor::handleGetHealth() (all LE).
-HEALTH_FMT = "<BBIIIIIIBIIIIBHIBIBBIBI" + "BIIIBBII" + "II" + "IIB" + "HHHH"  # v1 66 + v2 23 + v3 8 + v4 9 + v5 8 B
-HEALTH_LEN = struct.calcsize(HEALTH_FMT)  # 114
-HEALTH_VER = 5
+HEALTH_FMT = "<BBIIIIIIBIIIIBHIBIBBIBI" + "BIIIBBII" + "II" + "IIB" + "HHHH" + "HHHHHHHHIHHH"  # v1 66 + v2 23 + v3 8 + v4 9 + v5 8 + v6 26 B
+HEALTH_LEN = struct.calcsize(HEALTH_FMT)  # 140
+HEALTH_VER = 6
 
 Health = namedtuple(
     "Health",
@@ -49,6 +49,9 @@ Health = namedtuple(
         "wdog_flags", "breadcrumb_isr_last", "breadcrumb_isr_count", "wdog_kicks",
         "wdog_cs_boot", "wdog_cs_now", "wdog_tick_hz", "wdog_toval_now", "wdog_verify",
         "wdog_cnt_before_max", "wdog_cnt_after_min", "wdog_cnt_after_max", "wdog_cnt_now",
+        "busy_permille", "busy_permille_max", "isr_permille",
+        "load_input", "load_commands", "load_display", "load_background", "load_output",
+        "loops_per_s", "load_window_ms", "load_windows", "load_windows_dropped",
     ],
 )
 
@@ -131,6 +134,59 @@ def test_loop_max_1s_window_is_populated(transport):
         h = read_health(transport)
     assert h.loop_max_1s_us > 0
     assert h.loop_max_1s_us <= h.loop_max_us
+
+
+def test_cpu_load_is_populated_and_consistent(transport):
+    """v6 CPU load: an idle controller (display stopped) is mostly idle."""
+    st, _, _, _ = transport.command(STOP_DISPLAY_CMD)
+    assert st == 0
+    time.sleep(2.2)  # two completed ~1 s windows with nothing but this poll
+    h = read_health(transport)
+    sections = (h.load_input, h.load_commands, h.load_display, h.load_background, h.load_output)
+    assert h.loops_per_s > 1000, f"loop() must spin freely when idle, got {h.loops_per_s}/s"
+    assert 0 <= h.busy_permille <= 1000 and h.busy_permille <= h.busy_permille_max <= 1000
+    assert abs(sum(sections) - h.busy_permille) <= len(sections), "sections must add up to the total"
+    assert h.isr_permille <= 1000
+    assert h.load_windows >= 2, "two windows must have completed"
+    assert 900 <= h.load_window_ms <= 1200, f"idle window should be about 1 s, got {h.load_window_ms} ms"
+    assert h.busy_permille < 300, f"idle controller reports {h.busy_permille / 10:.1f} % busy"
+    print(f"\nidle: busy {h.busy_permille / 10:.1f} % (max {h.busy_permille_max / 10:.1f} %), "
+          f"isr {h.isr_permille / 10:.1f} %, sections {sections}, {h.loops_per_s} loops/s")
+
+
+def test_cpu_load_rises_with_streamed_frames(transport, pat):
+    """Known work must show up: host-streamed frames (SD read + SPI per frame)
+    raise the busy share above the idle value, in the commands and display sections."""
+    st, _, payload, _ = transport.command(GET_PATTERN_INFO_CMD, struct.pack("<H", pat))
+    assert st == 0
+    frame_count = struct.unpack_from("<H", bytes(payload))[0]
+    if frame_count < 2:
+        pytest.skip(f"--pat has only {frame_count} frame(s); need >= 2")
+    transport.command(STOP_DISPLAY_CMD)
+    time.sleep(2.2)
+    idle = read_health(transport)
+
+    tp = (bytes([3]) + struct.pack("<H", pat) + struct.pack("<h", 0)
+          + struct.pack("<H", 0) + struct.pack("<h", 0) + struct.pack("<H", 0))
+    st, _, _, _ = transport.command(TRIAL_PARAMS_CMD, tp, timeout=10.0)
+    assert st == 0, "TRIAL_PARAMS (mode 3) failed"
+    try:
+        t_end, i = time.monotonic() + 2.5, 0
+        while time.monotonic() < t_end:   # as fast as the link allows
+            i += 1
+            st, _, _, _ = transport.command(SET_FRAME_POSITION_CMD, struct.pack("<H", i % frame_count))
+            assert st == 0
+        busy = read_health(transport)
+    finally:
+        transport.command(STOP_DISPLAY_CMD)
+    print(f"\nidle {idle.busy_permille / 10:.1f} % -> streaming {i / 2.5:.0f} frames/s: "
+          f"{busy.busy_permille / 10:.1f} % (commands {busy.load_commands / 10:.1f} %, "
+          f"display {busy.load_display / 10:.1f} %, isr {busy.isr_permille / 10:.1f} %), "
+          f"{busy.loops_per_s} loops/s, window {busy.load_window_ms} ms")
+    assert busy.load_windows > idle.load_windows, "a window must have completed while streaming"
+    assert busy.busy_permille > idle.busy_permille, "streamed frames must raise the busy share"
+    assert busy.load_commands + busy.load_display > idle.load_commands + idle.load_display
+    assert busy.loops_per_s < idle.loops_per_s, "work must slow the loop down"
 
 
 def test_frames_sent_matches_get_frames_sent(transport):

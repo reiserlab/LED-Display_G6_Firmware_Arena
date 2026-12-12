@@ -212,14 +212,18 @@ void loop() {
   cmdProc.serviceDisconnects();
   // net.serviceTcp();           // 1a. Accept TCP client, read and parse commands
   serial.serviceUsb();        // 1b. Read and parse commands from USB CDC
+  Health::loadMark(Health::LOAD_INPUT);      // CPU load sections (Health.h): a mark ENDS its section
   cmdProc.processCommand();   // 2.  Handle one parsed command per source
+  Health::loadMark(Health::LOAD_COMMANDS);
   cmdProc.serviceDisplay();   // 3.  Re-transmit current frame at refresh rate
+  Health::loadMark(Health::LOAD_DISPLAY);
   DioPair::service();         // 3.  Digital IO 3/4 input edges -> telemetry ring; one compare when idle
   Telemetry::service();       // 3a. Telemetry ring: heap guard + synthetic producer (T1); one compare when idle
   cmdProc.serviceDownload();  // 3b. Stream one 0x84 download chunk, if one is in flight
   cmdProc.serviceUpload();    // 3c. Stream one 0x85 upload chunk, if one is in flight
   cmdProc.serviceArchive();   // 3d. Stream one 0x8A archive step, if one is in flight
   cmdProc.serviceLateBootBlank(); // 3e. Repeat the boot blank once, after the panels' PE window
+  Health::loadMark(Health::LOAD_BACKGROUND);
   // net.flushResponses();       // 4a. Send queued responses over TCP
   serial.flushResponses();    // 4b. Send queued responses over USB CDC
 
@@ -229,6 +233,7 @@ void loop() {
     ipPrinted = true;
   }
 #endif
+  Health::loadMark(Health::LOAD_OUTPUT);     // closes the loop pass (must stay the last statement)
 }
 
 void blinkStartupPattern() {

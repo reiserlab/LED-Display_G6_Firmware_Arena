@@ -291,7 +291,28 @@ from interrupt context (under a brief IRQ mask so nested ISRs cannot leave a sta
 harvested at boot independently of the breadcrumb: a main loop caught mid-`mark()` (checksummed
 fields dirty) can no longer invalidate the PC capture, and vice versa. SdFat/USB ISRs live in the
 core and are not hooked.
-`GET_HEALTH` is now **ver 5, 114 B** — offsets never move; tails appended (ver 2: 66–88, ver 3: 89–96, ver 4: 97–105, ver 5: 106–113):
+`GET_HEALTH` is now **ver 6, 140 B** — offsets never move; tails appended (ver 2: 66–88, ver 3: 89–96, ver 4: 97–105, ver 5: 106–113, ver 6: 114–139).
+
+**CPU load estimate (ver 6, always on).** `loop()` never sleeps, so the load is the share of each
+window spent above the idle floor: per section, cycles minus passes × the shortest pass seen this
+boot. It includes time spent waiting inside a section (SPI transfer, slow SD read) and interrupt
+time. It shows how much of the loop is still free and where the rest goes; it is not a deadline
+check. Limits (no idle floor after a boot straight into streaming, sections follow `loop()` not
+subsystems, long operations drop a window) are in `src/Health.h`, "CPU load ESTIMATE". Values are
+for the last completed window.
+
+| Off | Type | Field | Meaning |
+|---|---|---|---|
+| 114 | u16 | `busy_permille` | all sections together, permille of the window; 1000 = no time at the idle floor |
+| 116 | u16 | `busy_permille_max` | highest window since boot |
+| 118 | u16 | `isr_permille` | time inside wrapped interrupts (already included in `busy`) |
+| 120 | u16 ×5 | `section_permille` | busy share of: input, commands, display (SD + SPI), background, output |
+| 130 | u32 | `loops_per_s` | loop passes per second |
+| 134 | u16 | `window_ms` | length of that window; 1000 when the loop is healthy, longer under heavy load |
+| 136 | u16 | `windows` | completed windows since boot (saturates); 0 = nothing published yet |
+| 138 | u16 | `windows_dropped` | windows dropped because one section ran over 6 s (cycle counter wrap) |
+
+Ver 2–5 tails:
 
 | Off | Type | Field | Meaning |
 |---|---|---|---|
