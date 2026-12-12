@@ -747,6 +747,9 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // after the write, long enough for loop() to start the next frame, which
       // the reset then truncated on panel set 0 (PE03 on those two panels).
       spi_.disarmRefreshTimer();
+      // A non-blocking frame may still be on the wire: let it finish (the
+      // longest frame takes about 35 ms), but reset in any case.
+      for (uint32_t t0 = millis(); spi_.frameInFlight() && (uint32_t)(millis() - t0) < 100; ) {}
       SCB_AIRCR = 0x05FA0004;  // ARM AIRCR SYSRESETREQ
       __asm__ volatile("dsb" ::: "memory");
       for (;;) {}
@@ -1880,10 +1883,14 @@ void CommandProcessor::transmitOnRefresh() {
   if (spi_.refreshFlag) {
     uint32_t t0 = micros();
 #ifdef PERF_ASYNC_FRAME
-    // Non-blocking send: if the previous frame is still on the wire, leave the
-    // flag set and try again on the next loop pass.
-    if (!spi_.startFrame(frame_buf_, block_byte_count_)) return;
+    // Non-blocking send: if the previous frame is still on the wire, keep the
+    // flag set and try again on the next loop pass. The flag is cleared before
+    // the start so that a refresh tick arriving during it is not lost.
     spi_.refreshFlag = false;
+    if (!spi_.startFrame(frame_buf_, block_byte_count_)) {
+      spi_.refreshFlag = true;
+      return;
+    }
 #else
     spi_.refreshFlag = false;
     spi_.transferFrame(frame_buf_, block_byte_count_);
