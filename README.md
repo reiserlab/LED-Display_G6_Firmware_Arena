@@ -671,9 +671,9 @@ before the boot scan, or the active rows changed) no panel is marked absent;
 position from a fitted panel without power or with a broken return line, so
 check `absent` and the inventory page against the arena you expect.
 
-**Known limits** (arena 10-14, 20 panels, 2026-12-12; measured with the
-check in the non-blocking send of the performance branch, 100 to 500 frames
-per second):
+**Known limits** (arena 10-14, 20 panels, 2026-12-12, 100 to 500 frames per
+second; the same results with this blocking send and with the non-blocking
+send of the performance branch):
 
 - **SPI clock.** The check reads replies correctly at 20 and 25 MHz (every
   reply a match, at a 1-bit shift). At 10 MHz about a third of the replies
