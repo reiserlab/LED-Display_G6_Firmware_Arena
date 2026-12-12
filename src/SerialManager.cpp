@@ -1,6 +1,7 @@
 #include "SerialManager.h"
 #include "commands.h"
 #include "Health.h"
+#include "Telemetry.h"
 
 void SerialManager::begin() {
   // Teensy 4's USB CDC port. The baud rate is informational on USB CDC
@@ -55,19 +56,60 @@ static int usbRead(uint8_t *p, size_t n) {
 }
 
 void SerialManager::serviceUsb() {
-  if (cmd_ready_) return;  // previous command not consumed yet
+  if (cmd_ready_) {  // previous command not consumed yet
+    rx_held_ = true;
+    return;
+  }
+  const uint32_t now = millis();
+  if (rx_held_) {    // no bytes were read while the command was pending: restart the clock
+    rx_held_ = false;
+    last_rx_ms_ = now;
+  }
 
   int avail = Serial.available();
+  if (resync_) {
+    // Alignment is lost: discard input until the host has been quiet for
+    // resync_quiet_ms, so the rest of a broken command is not parsed as
+    // new commands.
+    if (avail > 0) {
+      usbRead(rx_buf_, min((size_t)avail, RX_BUF_SIZE));
+      last_rx_ms_ = now;
+    } else if ((uint32_t)(now - last_rx_ms_) >= resync_quiet_ms) {
+      resync_ = false;
+    }
+    return;
+  }
   if (avail > 0) {
     size_t to_read = min((size_t)avail, RX_BUF_SIZE - rx_len_);
     if (to_read > 0) {
       int n = usbRead(rx_buf_ + rx_len_, to_read);
-      if (n > 0) rx_len_ += n;
+      if (n > 0) {
+        rx_len_ += n;
+        last_rx_ms_ = now;
+      }
     }
   }
 
   if (rx_len_ == 0) return;
   parseIncoming();
+
+  // A command that stays incomplete (the host stopped mid-command, or bytes
+  // were lost) would otherwise hold the parser, and swallow every later
+  // command as its payload, for good.
+  if (!cmd_ready_ && !resync_ && rx_len_ > 0
+      && (uint32_t)(now - last_rx_ms_) > partial_cmd_timeout_ms) {
+    // No reply is sent: this source may own a raw download whose body a
+    // framed reply would corrupt. The host sees its own reply timeout.
+    startResync(rx_buf_[0]);
+  }
+}
+
+void SerialManager::startResync(uint8_t first_byte) {
+  rx_len_     = 0;
+  resync_     = true;
+  last_rx_ms_ = millis();
+  ++resync_count_;
+  Telemetry::state(Telemetry::ST_TELEMETRY, 0xED, first_byte);
 }
 
 void SerialManager::parseIncoming() {
@@ -84,7 +126,7 @@ void SerialManager::parseIncoming() {
     uint32_t total_needed
         = (uint32_t)AC::constants::stream_header_byte_count + claimed_len;
     if (total_needed > RX_BUF_SIZE) {
-      rx_len_ = 0;  // oversized — resync
+      startResync(first_byte);  // oversized
       return;
     }
     if (rx_len_ < total_needed) return;
@@ -170,7 +212,7 @@ void SerialManager::parseIncoming() {
 
     uint8_t name_len = rx_buf_[3];
     if (name_len == 0 || name_len >= AC::constants::pattern_name_byte_count) {
-      rx_len_ = 0;  // bad name_len — resync
+      startResync(first_byte);  // bad name_len
       return;
     }
     uint16_t total_needed = LONG_HDR + name_len;
@@ -192,8 +234,8 @@ void SerialManager::parseIncoming() {
     }
     rx_len_ -= total_needed;
   } else {
-    // Unknown leading byte — discard rx buffer to resync.
-    rx_len_ = 0;
+    // Unknown leading byte — discard input until the host goes quiet.
+    startResync(first_byte);
   }
 }
 
@@ -221,7 +263,10 @@ size_t SerialManager::readBulkBytes(uint8_t* buf, size_t max_len) {
     size_t to_read = min((size_t)avail, space);
     if (to_read > 0) {
       int n = usbRead(rx_buf_ + rx_len_, to_read);
-      if (n > 0) rx_len_ += (size_t)n;
+      if (n > 0) {
+        rx_len_ += (size_t)n;
+        last_rx_ms_ = millis();
+      }
     }
   }
   size_t n = min(rx_len_, max_len);
