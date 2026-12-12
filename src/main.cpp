@@ -199,6 +199,7 @@ void loop() {
   cmdProc.serviceDownload();  // 3b. Stream one 0x84 download chunk, if one is in flight
   cmdProc.serviceUpload();    // 3c. Stream one 0x85 upload chunk, if one is in flight
   cmdProc.serviceArchive();   // 3d. Stream one 0x8A archive step, if one is in flight
+  cmdProc.serviceI2c();       // 3d2. Qwiic I2C bridge: timeouts, deferred 0xB0/0xB1 reply
   cmdProc.serviceLateBootBlank(); // 3e. Late boot blank + presence scan (once, retried once), after the panels' PE window
   cmdProc.serviceInventory(); // 3f. Fingerprint one panel, if a sweep is pending and the display is idle
   Health::loadMark(Health::LOAD_BACKGROUND);
