@@ -11,6 +11,49 @@ void SerialManager::begin() {
   Serial.begin(115200);
 }
 
+// Reads USB serial input without the core's multi-packet race.
+//
+// Serial.readBytes() calls usb_serial_read() for the whole length (and waits
+// up to the stream timeout for the rest; this helper returns what is there,
+// and its callers accumulate). That function
+// masks the USB interrupt while it walks the receive packets, but re-arming a
+// consumed packet (rx_queue_transfer) unmasks it again, so from the second
+// packet on the USB interrupt can run between the steps of the walk. The
+// interrupt appends new data to the packet being read and adds to the byte
+// count the walk is updating, and the two then disagree: input ends up
+// delayed by a fixed number of bytes, a stream frame never completes, and
+// later commands are answered with replies to older data. Bench 2026-12-12
+// (10-14 arena, 400 fps, non-blocking send, 6 kB stream frames): a stall
+// within a few 8 s streaming trials, the controller's input 256 bytes behind
+// the host; none in 440 trials with reads that cannot be interrupted.
+//
+// BASEPRI holds off the USB interrupt (priority 128, the core default) and
+// everything at that priority or lower for one packet's worth of copying;
+// unlike the NVIC enable bit and PRIMASK, nothing inside usb_serial_read()
+// clears it. The mask must cover the USB interrupt's priority: main.cpp
+// leaves IRQ_USB1 at the core default. Remove this helper when the pinned
+// Teensy core (platformio.ini) keeps the interrupt masked for the whole walk.
+// Cost: SPI/DMA, refresh-timer and DIO interrupts at priority 128 or lower
+// wait for up to one such read.
+static constexpr uint32_t usb_irq_priority = 128;
+extern "C" int usb_serial_read(void *buffer, uint32_t size);
+static int usbRead(uint8_t *p, size_t n) {
+  size_t c = 0;
+  while (c < n) {
+    const size_t k = min(n - c, (size_t)512);
+    uint32_t saved;
+    __asm__ volatile("mrs %0, basepri" : "=r"(saved));
+    // BASEPRI_MAX only ever tightens the mask: a caller's stricter mask stays.
+    const uint32_t mask = usb_irq_priority;
+    __asm__ volatile("msr basepri_max, %0\n isb" : : "r"(mask) : "memory");
+    const int r = usb_serial_read(p + c, k);
+    __asm__ volatile("msr basepri, %0\n isb" : : "r"(saved) : "memory");
+    if (r <= 0) break;
+    c += (size_t)r;
+  }
+  return (int)c;
+}
+
 void SerialManager::serviceUsb() {
   if (cmd_ready_) return;  // previous command not consumed yet
 
@@ -18,7 +61,7 @@ void SerialManager::serviceUsb() {
   if (avail > 0) {
     size_t to_read = min((size_t)avail, RX_BUF_SIZE - rx_len_);
     if (to_read > 0) {
-      int n = Serial.readBytes(reinterpret_cast<char *>(rx_buf_ + rx_len_), to_read);
+      int n = usbRead(rx_buf_ + rx_len_, to_read);
       if (n > 0) rx_len_ += n;
     }
   }
@@ -177,7 +220,7 @@ size_t SerialManager::readBulkBytes(uint8_t* buf, size_t max_len) {
     size_t space = RX_BUF_SIZE - rx_len_;
     size_t to_read = min((size_t)avail, space);
     if (to_read > 0) {
-      int n = Serial.readBytes(reinterpret_cast<char *>(rx_buf_ + rx_len_), to_read);
+      int n = usbRead(rx_buf_ + rx_len_, to_read);
       if (n > 0) rx_len_ += (size_t)n;
     }
   }
