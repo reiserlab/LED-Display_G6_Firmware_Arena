@@ -18,6 +18,30 @@ class SpiManager {
   // duty_cycle. block_byte_count selects GS2 (53) vs GS16 (203).
   void transferFrame(const uint8_t *frame_buf, uint16_t block_byte_count);
 
+  // Non-blocking frame send (perf/frame-path experiment). Copies the frame
+  // into the SPI manager's own buffer and returns at once; the panel sets are
+  // then chained from the DMA-complete interrupts of the two buses, so the
+  // main loop is free (SD read of the next frame, commands) while the frame
+  // goes out. Returns false, and sends nothing, while the previous frame is
+  // still on the wire or the block size is unknown. The caller may reuse or
+  // overwrite `frame_buf` as soon as this returns.
+  // Every blocking transfer (transferFrame, transferSinglePanel) and every
+  // clock change first waits for a frame in flight to finish.
+  // A frame that cannot finish (a bus refuses a transfer, or a completion
+  // never arrives) is a fault: the frame stays in flight, the next
+  // startFrame() after async_stall_ms or the next waitFrameDone() stops the
+  // main loop, and the watchdog resets the controller. A blocking transfer
+  // that never completes ends the same way.
+#ifdef PERF_ASYNC_FRAME
+  bool startFrame(const uint8_t *frame_buf, uint16_t block_byte_count);
+  bool frameInFlight() const { return async_busy_; }
+  void waitFrameDone();
+  uint32_t lastAsyncFrameUs() const { return async_last_us_; }
+#else
+  bool frameInFlight() const { return false; }
+  void waitFrameDone() {}
+#endif
+
   // Single-panel ISP transaction (g6-program-panel / 0xC8). Asserts ONLY the
   // target panel's CS, clocks `len` bytes full-duplex on that panel's bus, and
   // captures the CIPO return into `cipo` (may be nullptr to ignore the reply).
@@ -96,6 +120,29 @@ class SpiManager {
   EventResponder dmaEvent_;
   static volatile bool dmaComplete_;
   static void dmaISR(EventResponderRef event);
+
+  // Non-blocking frame send state (startFrame). Written by startFrame() only
+  // while !async_busy_, then by the DMA-complete interrupts until the frame ends.
+  // The two DMA-complete interrupts have the same priority (the core's
+  // default), so one never interrupts the other; the count below relies on it.
+#ifdef PERF_ASYNC_FRAME
+  static constexpr uint32_t async_stall_ms = 250;   // longest frame (40 panels, 1 MHz) is about 35 ms
+  EventResponder asyncEvent_[AC::constants::region_count_per_frame];
+  static void asyncBusISR(EventResponderRef event);
+  void asyncStartNextSet();   // from startFrame() and from the interrupt
+  void asyncEndSet();         // release the chip select, end the bus transactions
+  uint8_t  async_buf_[AC::constants::frame_buf_byte_count_max];
+  volatile bool    async_busy_    = false;
+  volatile bool    async_fault_   = false; // a bus refused its transfer: the frame never completes
+  volatile uint8_t async_pending_ = 0;     // buses still clocking the current set
+  uint8_t  async_set_      = 0;            // panel-set index being sent / next to try
+  uint8_t  async_cs_       = 0;            // chip select of the set on the wire
+  uint8_t  async_panels_   = 0;            // active panels, latched at frame start
+  uint16_t async_blk_      = 0;
+  uint32_t async_t0_       = 0;            // micros() at frame start
+  uint32_t async_t0_ms_    = 0;            // millis() at frame start, for the stall check
+  volatile uint32_t async_last_us_ = 0;    // duration of the last completed frame
+#endif
 
   void beginPanelSetTransaction();
   void endPanelSetTransaction();
