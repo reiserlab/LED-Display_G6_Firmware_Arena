@@ -45,6 +45,9 @@ bool SpiManager::startFrame(const uint8_t *frame_buf, uint16_t block_byte_count)
   async_blk_    = block_byte_count;
   memcpy(async_buf_, frame_buf + stream_frame_prefix_byte_count,
          (size_t)async_panels_ * block_byte_count);
+  // Panel reply check (PanelReply.h): latched for the whole frame.
+  async_check_ = PanelReply::enabled();
+  if (async_check_) PanelReply::expectFrame(async_buf_, async_panels_, block_byte_count);
   ++frames_sent_;
   if (framescan_pin_a_ >= 0) digitalWrite((uint8_t)framescan_pin_a_, HIGH);
   if (framescan_pin_b_ >= 0) digitalWrite((uint8_t)framescan_pin_b_, HIGH);
@@ -92,15 +95,21 @@ void SpiManager::asyncStartNextSet() {
   // chip select is released (after bus 0 finishes, if it started) and the
   // frame stays in flight, so the next startFrame() or waitFrameDone() stops
   // the main loop and the watchdog resets the controller.
-  if (!region_spi_[0]->transfer(async_buf_ + (uint32_t)ps.panel_b0 * async_blk_, nullptr, async_blk_, asyncEvent_[0])) {
+  // With the reply check on, each bus receives into its own buffer; the
+  // receive DMA channel runs either way, so this costs no bus time.
+  uint8_t *rx0 = async_check_ ? PanelReply::rxBuffer(0) : nullptr;
+  uint8_t *rx1 = async_check_ ? PanelReply::rxBuffer(1) : nullptr;
+  if (!region_spi_[0]->transfer(async_buf_ + (uint32_t)ps.panel_b0 * async_blk_, rx0, async_blk_, asyncEvent_[0])) {
     async_fault_   = true;
     async_pending_ = 0;   // nothing is clocking
     asyncEndSet();
+    PanelReply::forgetAll();
     return;
   }
-  if (!region_spi_[1]->transfer(async_buf_ + (uint32_t)ps.panel_b1 * async_blk_, nullptr, async_blk_, asyncEvent_[1])) {
+  if (!region_spi_[1]->transfer(async_buf_ + (uint32_t)ps.panel_b1 * async_blk_, rx1, async_blk_, asyncEvent_[1])) {
     async_fault_   = true;
     async_pending_ = 1;   // bus 0 only
+    PanelReply::forgetAll();
   }
 }
 
@@ -110,6 +119,13 @@ void SpiManager::asyncBusISR(EventResponderRef) {
   if (m && m->async_busy_ && m->async_pending_ > 0 && --m->async_pending_ == 0) {
     m->asyncEndSet();
     if (!m->async_fault_) {
+      if (m->async_check_) {
+        // Both buses are done and the chip select is released: judge the two
+        // replies before the next set overwrites the receive buffers.
+        const PanelSet &ps = panel_sets[m->async_set_];
+        PanelReply::check(ps.panel_b0, PanelReply::rxBuffer(0));
+        PanelReply::check(ps.panel_b1, PanelReply::rxBuffer(1));
+      }
       ++m->async_set_;
       m->asyncStartNextSet();
     }

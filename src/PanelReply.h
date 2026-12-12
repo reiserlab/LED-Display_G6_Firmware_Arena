@@ -65,6 +65,7 @@
 //   * the first frame after a single-panel transaction (ISP, COMM_CHECK,
 //     verify): both panels of that chip select are forgotten, because the one
 //     on the other bus saw a chip-select pulse without a clock;
+//   * after a non-blocking frame that ended in a fault;
 //   * after the active-rows setting changed.
 // A panel in a row above the active-rows setting is never addressed, so it is
 // never checked and never counted.
@@ -83,12 +84,11 @@
 // need no special case: the expected bytes always come from the block that
 // was sent, whatever it was.
 //
-// CONTEXT. check() runs in the main loop, after each panel set of a frame
-// (SpiManager::transferFrame). It is written so that it can also run in an
-// interrupt (a frame send chained from the DMA-complete interrupts): the
-// counters are plain 32-bit words (a read is atomic), records of several
-// fields are read through the snapshot functions below, and setEnabled() and
-// clearCounters() must then be called with no frame in flight.
+// CONTEXT. With the non-blocking send (PERF_ASYNC_FRAME) check() runs in the
+// DMA-complete interrupts; otherwise in the main loop. The counters are plain
+// 32-bit words (a read is atomic); setEnabled() and clearCounters() must be
+// called with no frame in flight (SpiManager::waitFrameDone()). Records of
+// several fields are read through the snapshot functions below.
 //
 // HOST. GET_PANEL_REPLY_STATS 0xD4, SET_PANEL_REPLY_CHECK 0xD5
 // (CommandProcessor); hosts gate both on GET_CONTROLLER_INFO (0xC2) feature

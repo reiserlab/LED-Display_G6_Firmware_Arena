@@ -765,6 +765,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         current_source_->sendResponse(command_byte, 1, "Expected [02 D5 flags], flags bit0 check, bit1 clear");
         break;
       }
+      spi_.waitFrameDone();  // the check runs in the DMA interrupts while a frame is on the wire
       const bool on = (buf[pos] & 0x01) != 0;
       if (on != PanelReply::enabled()) PanelReply::setEnabled(on);
       if (buf[pos] & 0x02) PanelReply::clearCounters();
@@ -804,6 +805,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       invalidateFrameBuf();
       // A row that comes back into use was last addressed an unknown time ago:
       // its panels' first replies are not judged (PanelReply.h).
+      spi_.waitFrameDone();
       PanelReply::forgetAll();
       // A different panel set: the inventory is void until a host rescans
       // (0xD0). A command that leaves the rows as they were keeps it.

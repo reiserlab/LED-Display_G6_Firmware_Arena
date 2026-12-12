@@ -135,6 +135,7 @@ class SpiManager {
   uint8_t  async_buf_[AC::constants::frame_buf_byte_count_max];
   volatile bool    async_busy_    = false;
   volatile bool    async_fault_   = false; // a bus refused its transfer: the frame never completes
+  bool     async_check_    = false;        // panel reply check on for the frame in flight (PanelReply.h)
   volatile uint8_t async_pending_ = 0;     // buses still clocking the current set
   uint8_t  async_set_      = 0;            // panel-set index being sent / next to try
   uint8_t  async_cs_       = 0;            // chip select of the set on the wire
