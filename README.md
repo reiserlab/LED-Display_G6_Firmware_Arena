@@ -531,14 +531,14 @@ Every build embeds the git identity of the checkout it was compiled from, so a c
 field can be pinned to an exact build (issue #50 could not be: `GET_CONTROLLER_INFO` 0xC2 carries
 only a protocol version byte — always `1` — plus the capability bitmap and MAC, and 0xE3 describes
 the *panel* image on the SD card, not the controller). Request `[01 CB]`; framed reply `status 0`
-+ a **46-byte** payload. Read-only, O(1), no SD I/O — every field is a compile-time constant
++ a **46-byte** payload. Read-only, O(1), no SD I/O — every field except `rows` is a compile-time constant
 (`src/Version.h`, `CommandProcessor::handleGetFirmwareVersion`; Python decoder in
 `tests/test_firmware_version.py`). ASCII fields are right-padded with spaces, never NUL-terminated:
 
 | Off | Type | Field | Meaning |
 |---|---|---|---|
-| 0 | u8 | `ver` | payload schema version, `1` |
-| 1 | u8 | `rows` | `panel_count_per_frame_row` this build was compiled for |
+| 0 | u8 | `ver` | payload schema version, `2` (2: `rows` is the active row count and `GET/SET_ACTIVE_ROWS` 0xD2/0xD3 answer — **hosts gate 0xD2/0xD3 on `ver` ≥ 2**) |
+| 1 | u8 | `rows` | the **active** panel rows (see Active panel rows); the row count the build was compiled for is `GET_ACTIVE_ROWS` byte 1. Re-read after `SET_ACTIVE_ROWS` |
 | 2 | u8 | `cols` | `panel_count_per_frame_col` |
 | 3 | u8 | `flags` | bit0 `dirty` (tracked files modified at build time), bit1 `debug` (`DEBUG_SERIAL` build), bit2 `telemetry` (telemetry ring compiled in — `SET_TELEMETRY` 0xA8 / `GET_TELEMETRY_BLOCK` 0xA9 answer; **hosts gate 0xA8 on this bit**, not on 0xC2 bit 7), bit3 `crashreport` (`GET_CRASHREPORT` 0xCC + `GET_HEALTH` ver ≥ 2 present; **hosts gate 0xCC on this bit** — a rollback to c47ee68 has bit2 but not bit3), bit4 `freerun_refresh` (free-running refresh timer: a valid steady-state `SET_FRAME_POSITION` never disarms/re-arms the PIT; transitions/glyph/rate changes use the guarded disarm — variant marker so run logs can tell which build ran), bit5 `sd_fastpath` (contiguous-file O(1) seeks, same-index `SET_FRAME_POSITION` skips the SD read, FRAME records 26 B = ring v2, STATE kinds 11–13, `GET_SD_INFO` 0xCD answers — **hosts gate 0xCD on this bit**), bit6 `sd_diag` (`SET_SD_DIAG` 0xCE + STATE kind 14 — **hosts gate 0xCE on this bit**) |
 | 4 | char[8] | `sha` | short git SHA, lowercase hex (`git rev-parse --short=8`); `unknown ` when git was unavailable |
@@ -560,6 +560,44 @@ Hosts: Arena Studio reads 0xCB at connect and records it in every run log as
 `run_metadata.firmware`. 0xCB is gated by the same **capability bit 7 (`health`)** in 0xC2 as
 `GET_HEALTH` — both shipped in the same build, and older firmware flashes a `CE 01` error glyph
 on any unknown opcode, so a host must check the bit before asking.
+
+### Active panel rows (`GET_ACTIVE_ROWS` 0xD2 / `SET_ACTIVE_ROWS` 0xD3)
+
+One build serves an arena that is populated with fewer panel rows than the
+board has positions for, for example 3 of the 4 rows on arena_10-14. The row
+count is a stored setting, not a build variant (`src/ArenaRows.h`).
+
+| Command | Request | Reply payload |
+|---|---|---|
+| `GET_ACTIVE_ROWS` | `[01 D2]` | `[active rows, rows of this build, cols, source]` |
+| `SET_ACTIVE_ROWS` | `[02 D3 rows]` | same four bytes, after the change |
+
+- `rows` is 1 to the row count of the build; `rows` = 0 erases the setting.
+  `source` is 0 when no setting is stored (all rows of the build, the behavior
+  before this setting existed), 1 when the value comes from the EEPROM, and 2
+  when a record was found but is damaged (all rows of the build).
+- The setting lives in the Teensy's EEPROM. It survives power cycles and
+  firmware uploads and stays with the controller, not with the SD card. It is
+  written as two copies, so a reset in the middle of a write leaves the old or
+  the new value, never a different one. A firmware without the setting
+  ignores the record; flashing this firmware again brings it back.
+- `SET_ACTIVE_ROWS` is refused while the display runs (`CE_DISPLAY_ACTIVE`) or
+  an SD transfer is in flight. Send `STOP_DISPLAY` first.
+- Everything follows the setting: a frame carries `active rows x cols` panel
+  blocks (row-major, so it is the first rows of the full frame); a streamed
+  frame (0x32) must have exactly that size; an SD pattern must declare exactly
+  that geometry or it is refused (`CE_ARENA_MISMATCH`); `GET_FIRMWARE_VERSION`
+  (0xCB) reports the active rows.
+- Rows above the setting are never addressed: no frames, no blanking, no
+  single-panel transfer (so no panel programming or verify there either).
+  Their chip selects stay driven HIGH. The setting describes which rows are
+  populated; it is not a way to switch off panels that are present.
+- Hosts gate both commands on `GET_FIRMWARE_VERSION` `ver` ≥ 2. Do not probe
+  with 0xD2: an older firmware answers an unknown command with the error
+  display.
+
+Fewer rows cost less: on arena_10-14 at 25 MHz a 16-level frame takes about
+1.17 ms to send to 3 rows against 1.55 ms to 4.
 
 ### Telemetry ring (`SET_TELEMETRY` 0xA8 / `GET_TELEMETRY_BLOCK` 0xA9)
 

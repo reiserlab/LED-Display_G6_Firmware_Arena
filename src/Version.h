@@ -52,7 +52,7 @@ constexpr bool fw_debug_build  = false;
 
 // GET_FIRMWARE_VERSION (0xCB) payload layout, 46 bytes:
 //   off  0  u8   ver    = fw_version_payload_version
-//   off  1  u8   rows   = constants::panel_count_per_frame_row
+//   off  1  u8   rows   = ArenaRows::rows(): the ACTIVE panel rows (src/ArenaRows.h)
 //   off  2  u8   cols   = constants::panel_count_per_frame_col
 //   off  3  u8   flags  bit0 dirty working tree at build, bit1 DEBUG_SERIAL build,
 //                       bit2 telemetry ring compiled in (SET_TELEMETRY 0xA8 /
@@ -73,7 +73,7 @@ constexpr bool fw_debug_build  = false;
 //   off  4  char sha[8]      short git SHA, lowercase hex, right-padded with spaces
 //   off 12  char date[10]    build date UTC "YYYY-MM-DD"
 //   off 22  char branch[24]  git branch, right-padded with spaces, truncated to 24
-constexpr uint8_t fw_version_payload_version = 1;
+constexpr uint8_t fw_version_payload_version = 2;  // 2: `rows` is the ACTIVE row count and GET/SET_ACTIVE_ROWS (0xD2/0xD3) answer; hosts gate 0xD2/0xD3 on ver >= 2
 constexpr uint8_t fw_sha_field_len           = 8;
 constexpr uint8_t fw_date_field_len          = 10;
 constexpr uint8_t fw_branch_field_len        = 24;

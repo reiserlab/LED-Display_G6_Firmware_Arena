@@ -113,6 +113,9 @@ class SdManager {
   uint8_t openPattern(uint16_t pattern_id);
   const PatternInfo &info() const { return info_; }
   bool patternOpen() const { return file_open_; }
+  // Close the open pattern so the next openPattern() re-reads and re-validates
+  // the header (the active-rows setting changed, ArenaRows.h).
+  void closePattern() { if (file_open_) { file_.close(); file_open_ = false; } contiguous_ = false; }
   bool contiguous() const { return contiguous_; }
   // Bench A/B (SET_SD_DIAG 0xCE bit0): skip contiguousRange() at the next open so
   // the file keeps SdFat's FAT-chain-walking seek — the pre-2026-09-13 behaviour.

@@ -24,7 +24,7 @@ from .commands import GET_CONTROLLER_INFO_CMD, GET_FIRMWARE_VERSION_CMD, GET_SD_
 # src/Version.h. ASCII fields are right-padded with spaces (no NUL).
 FW_VERSION_FMT = "<BBBB8s10s24s"
 FW_VERSION_LEN = struct.calcsize(FW_VERSION_FMT)  # 46
-FW_VERSION_VER = 1
+FW_VERSION_VER = 2
 
 FirmwareVersion = namedtuple(
     "FirmwareVersion", ["ver", "rows", "cols", "flags", "sha", "date", "branch"]

@@ -5,6 +5,7 @@
 #include "SdManager.h"
 #include "CommandProcessor.h"
 #include "Health.h"
+#include "ArenaRows.h"
 #include "Version.h"
 #include "Telemetry.h"
 #include "DioPair.h"
@@ -78,6 +79,9 @@ void setup() {
   // (the crash dump) or initialise it, then append STATE(boot). After
   // Health::begin() — the boot record carries the reset cause + breadcrumb.
   Telemetry::begin();
+  // Active panel rows from EEPROM (ArenaRows.h), before anything builds or
+  // sends a frame.
+  ArenaRows::begin();
 
   // DIO1/DIO2 direction pins (D36, D34 -> SN74LVC1T45 DIR) have no pull-down
   // on any board (10-10 v1 and v2, 10-14, 12-18 schematics), so they float
@@ -108,7 +112,7 @@ void setup() {
     diag.printf("=== G6 arena controller fw %s%s (%s) built %s, %ux%u panels%s ===\n",
                 AC::version::fw_git_sha, AC::version::fw_git_dirty ? "-dirty" : "",
                 AC::version::fw_git_branch, AC::version::fw_build_date,
-                (unsigned)AC::constants::panel_count_per_frame_row,
+                (unsigned)ArenaRows::rows(),
                 (unsigned)AC::constants::panel_count_per_frame_col,
                 AC::version::fw_debug_build ? " DEBUG_SERIAL" : "");
     uint32_t srsr = Health::stats.reset_cause;  // SRC_SRSR itself is cleared by Health::begin()
