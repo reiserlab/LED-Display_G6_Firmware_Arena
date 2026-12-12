@@ -35,17 +35,19 @@ enum ArenaCommands : uint8_t {
   DELETE_PATTERN_FILE_CMD     = 0x86,  // [03 86 idx_lo idx_hi] delete pattern file; idx=0 deletes pattern.temp
   PURGE_MEMORY_CMD            = 0x8F,  // [01 8F] format the SD card (wipes everything: patterns, firmware image, manifests)
   GET_SD_ARCHIVE_CMD          = 0x8A,  // [01 8A] stream full SD as a ZIP; only in ALL_OFF state
-  SET_AO_VOLTAGE_CMD          = 0xA0,  // [03 A0 mv_lo mv_hi] set BNC J27 (MCP4725 DAC) 0-5000 mV
-  GET_AO_VOLTAGE_CMD          = 0xA1,  // [01 A1] returns hardware DAC readback as uint16 LE mV
+  SET_AO_VOLTAGE_CMD          = 0xA0,  // [03 A0 mv_lo mv_hi] set the "Analog Out" BNC (MCP4725 DAC) 0-5000 mV
+  GET_AO_VOLTAGE_CMD          = 0xA1,  // [01 A1] returns [mv u16 LE (DAC register), boot status, EEPROM default mv u16 LE, power-down bits]
   SET_AO_LUT_CMD              = 0xA2,  // [len A2 mode step_hz_lo step_hz_hi count_lo count_hi mv...] upload+start AO LUT
   SET_AO_MODE_CMD             = 0xA3,  // [02 A3 mode] 0=programmable (0xA0/0xA2) | 1=frame_number (DAC tracks frame index, 0-5V normalized)
   GET_ANALOG_IN_CMD           = 0xA4,  // [01 A4] returns Analog In 1 + Analog In 2 as two int16 LE mV (±10V front-end, calibration TBD)
   SET_TELEMETRY_CMD           = 0xA8,  // [04 A8 flags rate_lo rate_hi] (or [02 A8 flags]) telemetry ring: flags bit0 = record events (default ON at boot), bit7 = synthetic producer (cmd 0xFE records at `rate`/s, T1 bench); bit4 = watchdog bits present, then bit6 = watchdog OFF, bit5 = starve (bench test, Health.h); bits 1-3 reserved
   GET_TELEMETRY_BLOCK_CMD     = 0xA9,  // [08 A9 ack_seq(u32) max_bytes(u16) flags] free records with seq <= ack_seq, then reply 18-byte header + whole records from the read cursor (not freed until acked); layout in src/Telemetry.h + README § Telemetry ring
-  SET_DIGITAL_OUT_CMD         = 0xAA,  // [03 AA channel state] drive "Digital IO 1/2 (5V)" BNC HIGH/LOW (requires role out_programmable; off auto-promotes)
+  SET_DIGITAL_OUT_CMD         = 0xAA,  // [03 AA channel state] drive "Digital IO 1/2 (5V)" BNC HIGH/LOW (requires role out_programmable; off auto-promotes); channel 3|4 = "Digital IO 3/4 (5V)", only in SET_DIO34 mode 1 (no auto-promote)
   GET_DIGITAL_OUT_CMD         = 0xAB,  // [01 AB] returns current state of Digital IO 1 and 2 data pins as two bytes
   SET_DIO_ROLE_CMD            = 0xAC,  // [03 AC port role] port 1|2; role 0=off 1=in_trigger 2=out_programmable 3=out_debug_framescan
   GET_DIO_ROLE_CMD            = 0xAD,  // [01 AD] returns [role1, level1, role2, level2] (level = live pin read, BNC level in input roles)
+  SET_DIO34_CMD               = 0xAE,  // [03 AE mode edges] "Digital IO 3/4 (5V)" pair (shared direction line): mode 0 = both inputs, 1 = both programmable outputs (drive with 0xAA channel 3|4); edges = input edge logging, bits 1:0 port 3, bits 3:2 port 4 (0 off, 1 rising, 2 falling, 3 both), bits 7:4 reserved 0; edges go to the telemetry ring as STATE kind 15 (src/DioPair.h); gate on 0xCB flags bit 7
+  GET_DIO34_CMD               = 0xAF,  // [01 AF] returns [flags (bit0 present, bit1 edges being recorded), mode, edges, level3, level4, overflow_episodes u16 LE]; flags = 0 on a board without the ports
   // 0xB0-0xBF: external sensors on the Qwiic/STEMMA QT jack (J2 on arena_12-18 and arena_10-14 = Wire1).
   // Generic I2C bridge first; sensor-level commands (e.g. a calibrated light
   // read once LAB-211 picks a part) belong in this block too.
@@ -65,6 +67,9 @@ enum ArenaCommands : uint8_t {
   GET_CRASHREPORT_CMD         = 0xCC,  // [01 CC] raw 128 B of OCRAM 0x2027FF80..0x20280000: PJRC arm_fault_info_struct (44 B) + PJRC breadcrumbs; never cleared by this read (gate on 0xCB flags bit 3 = crash report, NOT the telemetry bit)
   GET_FIRMWARE_VERSION_CMD    = 0xCB,  // [01 CB] build identity: {ver, rows, cols, flags, sha[8], date[10], branch[24]} = 46 bytes, compiled in from git (src/Version.h; gated by capability bit 7 like 0xCA)
   GET_SD_INFO_CMD             = 0xCD,  // [01 CD] SD card identity + volume geometry: {ver, flags, card_type, fat_type, sectors u32, bytes_per_cluster u32, cid[16], sd_status_maint, sd_diag} = 30 bytes; O(1) (SdFat caches CID/CSD at mount); gate on 0xCB flags bit 5
+  // 0xD0/0xD1 are taken by the panel inventory (PANEL_INVENTORY_SCAN / GET_PANEL_INVENTORY, PR 59).
+  GET_ACTIVE_ROWS_CMD         = 0xD2,  // [01 D2] returns [active rows, rows of this build, cols, source (0 = default: all rows, 1 = stored in EEPROM, 2 = damaged record: all rows)] (src/ArenaRows.h); gate on 0xCB ver >= 2
+  SET_ACTIVE_ROWS_CMD         = 0xD3,  // [02 D3 rows] store how many panel rows this controller drives (1..rows of this build) in EEPROM and apply it, 0 = erase the setting; only with the display stopped; reply as 0xD2. Frames, SD patterns and 0xCB rows follow it; rows above it are never addressed
   SET_SD_DIAG_CMD             = 0xCE,  // [02 CE flags] bench A/B switches for the SD fast path: bit0 legacy seek (skip contiguousRange at the NEXT pattern open → FAT-chain walk), bit1 no same-index skip (every 0x70 reads); reply echoes the flags; readback = GET_SD_INFO byte 29 (bit2 = applied); gate on 0xCB flags bit 6
   // Panel firmware image transfer to the controller SD (g6_03 § Panel firmware update).
   SET_FIRMWARE_FILE_CMD       = 0xE0,  // [0xE0, len_b0..b7, data…] upload image → /firmware/panel.bin; reply u32 LE CRC-32

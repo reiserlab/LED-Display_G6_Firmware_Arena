@@ -5,8 +5,10 @@
 #include "SdManager.h"
 #include "CommandProcessor.h"
 #include "Health.h"
+#include "ArenaRows.h"
 #include "Version.h"
 #include "Telemetry.h"
+#include "DioPair.h"
 
 NetworkManager   net;
 SerialManager    serial;
@@ -77,6 +79,9 @@ void setup() {
   // (the crash dump) or initialise it, then append STATE(boot). After
   // Health::begin() — the boot record carries the reset cause + breadcrumb.
   Telemetry::begin();
+  // Active panel rows from EEPROM (ArenaRows.h), before anything builds or
+  // sends a frame.
+  ArenaRows::begin();
 
   // DIO1/DIO2 direction pins (D36, D34 -> SN74LVC1T45 DIR) have no pull-down
   // on any board (10-10 v1 and v2, 10-14, 12-18 schematics), so they float
@@ -107,7 +112,7 @@ void setup() {
     diag.printf("=== G6 arena controller fw %s%s (%s) built %s, %ux%u panels%s ===\n",
                 AC::version::fw_git_sha, AC::version::fw_git_dirty ? "-dirty" : "",
                 AC::version::fw_git_branch, AC::version::fw_build_date,
-                (unsigned)AC::constants::panel_count_per_frame_row,
+                (unsigned)ArenaRows::rows(),
                 (unsigned)AC::constants::panel_count_per_frame_col,
                 AC::version::fw_debug_build ? " DEBUG_SERIAL" : "");
     uint32_t srsr = Health::stats.reset_cause;  // SRC_SRSR itself is cleared by Health::begin()
@@ -145,6 +150,10 @@ void setup() {
     }
   }
 #endif
+
+  // Analog Out to 0 V before anything slow: after a warm reset the DAC still
+  // holds the last commanded level, and the blink below takes ~2.5 s.
+  cmdProc.initAnalogOut();
 
   // LED_BUILTIN is shared with SCK on SPI bus B0 (D13). Drive the boot blink
   // BEFORE SPI.begin() takes over the pin — never digitalWrite(LED_BUILTIN, ...)
@@ -207,14 +216,19 @@ void loop() {
   cmdProc.serviceDisconnects();
   // net.serviceTcp();           // 1a. Accept TCP client, read and parse commands
   serial.serviceUsb();        // 1b. Read and parse commands from USB CDC
+  Health::loadMark(Health::LOAD_INPUT);      // CPU load sections (Health.h): a mark ENDS its section
   cmdProc.processCommand();   // 2.  Handle one parsed command per source
+  Health::loadMark(Health::LOAD_COMMANDS);
   cmdProc.serviceDisplay();   // 3.  Re-transmit current frame at refresh rate
+  Health::loadMark(Health::LOAD_DISPLAY);
+  DioPair::service();         // 3.  Digital IO 3/4 input edges -> telemetry ring; one compare when idle
   Telemetry::service();       // 3a. Telemetry ring: heap guard + synthetic producer (T1); one compare when idle
   cmdProc.serviceDownload();  // 3b. Stream one 0x84 download chunk, if one is in flight
   cmdProc.serviceUpload();    // 3c. Stream one 0x85 upload chunk, if one is in flight
   cmdProc.serviceArchive();   // 3d. Stream one 0x8A archive step, if one is in flight
   cmdProc.serviceI2c();       // 3d2. Qwiic I2C bridge: timeouts, deferred 0xB0/0xB1 reply
   cmdProc.serviceLateBootBlank(); // 3e. Repeat the boot blank once, after the panels' PE window
+  Health::loadMark(Health::LOAD_BACKGROUND);
   // net.flushResponses();       // 4a. Send queued responses over TCP
   serial.flushResponses();    // 4b. Send queued responses over USB CDC
 
@@ -224,6 +238,7 @@ void loop() {
     ipPrinted = true;
   }
 #endif
+  Health::loadMark(Health::LOAD_OUTPUT);     // closes the loop pass (must stay the last statement)
 }
 
 void blinkStartupPattern() {

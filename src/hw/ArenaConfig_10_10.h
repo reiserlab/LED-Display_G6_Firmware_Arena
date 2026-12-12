@@ -76,3 +76,7 @@ constexpr uint8_t panel_set_cs_pin_count = panel_set_count;
 // nothing.
 #define ARENA_HW_DIO34_DIR_PIN 1
 constexpr uint8_t dio34_dir_pin = 40;
+// Data pins (net-traced on arena_10-14 v1.0: /Teensy/DIO3/A = D41 -> U80,
+// /Teensy/DIO4/A = D39 -> U79). Used by src/DioPair.cpp.
+constexpr uint8_t dio3_data_pin = 41;
+constexpr uint8_t dio4_data_pin = 39;

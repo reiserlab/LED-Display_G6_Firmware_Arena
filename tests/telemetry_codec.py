@@ -47,7 +47,7 @@ REC_NAMES = {REC_CMD: "cmd", REC_FRAME: "frame", REC_STATE: "state"}
 
 (ST_BOOT, ST_STATE_CHANGE, ST_ERROR_GLYPH, ST_SD_SLOW, ST_RING_OVERRUN, ST_TELEMETRY, ST_SD_OPEN,
  ST_WDOG_CONTEXT, ST_PREV_ISR_COUNT, ST_TIMER_FAIL, ST_SD_LAYOUT, ST_SD_SLOW_CTX, ST_SD_READS,
- ST_SD_READS_CKPT) = range(1, 15)
+ ST_SD_READS_CKPT, ST_DIO_EDGE) = range(1, 16)
 SD_SLOW_PHASE_NAMES = {0: "unknown", 1: "seek", 2: "body", 3: "tail"}   # sd_slow code bits 0-1 (ring v2)
 SD_SLOW_ERROR_FLAG = 0x80
 FRAME_FLAG_SD_READ = 0x01
@@ -67,6 +67,7 @@ STATE_KIND_NAMES = {
     ST_SD_SLOW_CTX: "sd_slow_ctx",
     ST_SD_READS: "sd_reads",
     ST_SD_READS_CKPT: "sd_reads_ckpt",
+    ST_DIO_EDGE: "dio_edge",
 }
 
 
@@ -228,6 +229,15 @@ def _decode_payload(rtype: int, body: bytes) -> dict[str, Any]:
             # f6c11d2 build; ring v2 is unchanged, so decode it rather than let it read as arg << 128.
             d["reads"] = arg << (code & 0x7F)
             d["checkpoint"] = bool(code & 0x80)
+        if kind == ST_DIO_EDGE:
+            # Record t_us is the time of the edge itself (captured in the pin interrupt).
+            if code & 0x40:
+                d["overflow"] = True
+                d["overflow_episodes"] = arg
+            else:
+                d["port"] = code & 0x07
+                d["level"] = 1 if code & 0x80 else 0
+                d["edge_count"] = arg
         if kind == ST_SD_READS_CKPT:
             d["reads"] = arg << code            # cumulative so far (lower bound if the run dies before sd_reads)
             d["checkpoint"] = True

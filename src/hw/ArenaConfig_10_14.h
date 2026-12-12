@@ -78,7 +78,11 @@ constexpr uint8_t panel_set_cs_pin_count = panel_set_count;
 // (LED-Display_G6_Hardware_Arena issue 8), so it floats until firmware drives
 // it. setup() drives it LOW as early as it can: DIR LOW is B->A, so both BNCs
 // are inputs and neither shifter drives an instrument cabled to it. The
-// firmware does not use DIO3/DIO4 yet and leaves their Teensy data pins at the
-// INPUT default, so the shifters' A-side outputs see no contention.
+// Teensy data pins stay inputs until src/DioPair.cpp configures the pair, so
+// the shifters' A-side outputs see no contention.
 #define ARENA_HW_DIO34_DIR_PIN 1
 constexpr uint8_t dio34_dir_pin = 40;
+// Data pins (net-traced on arena_10-14 v1.0: /Teensy/DIO3/A = D41 -> U80,
+// /Teensy/DIO4/A = D39 -> U79). Used by src/DioPair.cpp.
+constexpr uint8_t dio3_data_pin = 41;
+constexpr uint8_t dio4_data_pin = 39;
