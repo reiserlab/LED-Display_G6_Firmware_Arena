@@ -761,6 +761,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         break;
       }
       // rows = 0 erases the stored setting (back to all rows of the build).
+      const uint8_t panels_before = ArenaRows::panels();
       const char *err = buf[pos] == 0 ? ArenaRows::clear() : ArenaRows::store(buf[pos]);
       if (err) {
         current_source_->sendResponse(command_byte, 1, err);
@@ -771,6 +772,9 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // checked against the previous row count.
       sd_.closePattern();
       invalidateFrameBuf();
+      // A different panel set: the inventory is void until a host rescans
+      // (0xD0). A command that leaves the rows as they were keeps it.
+      if (ArenaRows::panels() != panels_before) inventory_.invalidate();
       uint8_t payload[4] = { ArenaRows::rows(), ArenaRows::kMaxRows, ArenaRows::kCols, ArenaRows::source() };
       current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
       DBG_PRINTF("[cmd] set-active-rows %u of %u\n", (unsigned)ArenaRows::rows(), (unsigned)ArenaRows::kMaxRows);

@@ -79,10 +79,13 @@ def read_all(transport, retries=3):
         consistent = True
         while len(entries) < hdr["count"]:
             st, hdr2, more = read_page(transport, len(entries))
-            assert st == 0 and more
-            if hdr2["scan_id"] != hdr["scan_id"]:
+            assert st == 0
+            # Check the scan first: a rescan or a change of the active rows
+            # between pages can also leave this page empty.
+            if hdr2["scan_id"] != hdr["scan_id"] or hdr2["count"] != hdr["count"]:
                 consistent = False
                 break
+            assert more
             entries += more
         if consistent:
             return hdr, entries
@@ -103,13 +106,25 @@ def test_feature_bit_advertised(transport):
     assert not payload[1] & 0x40, "capability bit 6 is ai_cal, not panel inventory"
 
 
+def ensure_presence(transport):
+    """The boot scan fills the inventory, but a change of the active rows
+    (another test file's fixture) voids it until a host rescans."""
+    st, hdr, _ = read_page(transport)
+    assert st == 0
+    if not hdr["flags"] & FLAG_PRESENCE_VALID:
+        transport.command(ALL_OFF_CMD)
+        st, _, _ = scan(transport, 0)
+        assert st == 0
+
+
 def test_default_request_reads_first_page(transport):
+    ensure_presence(transport)
     st, echo, payload, _ = transport.command(GET_PANEL_INVENTORY_CMD)
     assert st == 0 and echo == GET_PANEL_INVENTORY_CMD
     version, count, flags, first, n = payload[:5]
     assert version == 1
     assert count == build_panel_count(transport)
-    assert flags & FLAG_PRESENCE_VALID, "boot presence scan should have run"
+    assert flags & FLAG_PRESENCE_VALID
     assert first == 0 and n == min(32, count)
 
 
@@ -140,6 +155,7 @@ def test_scan_requires_action_byte(transport, display_off):
 
 
 def test_rescan_refused_while_display_runs_but_read_allowed(transport, display_off):
+    ensure_presence(transport)
     assert transport.command(ALL_ON_CMD)[0] == 0
     st, _, _ = scan(transport, 0)
     assert st == CE_DISPLAY_ACTIVE

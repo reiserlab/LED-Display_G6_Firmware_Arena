@@ -46,7 +46,7 @@
 //             0xC8/0xC9 and the panel map use.
 //   Page payload (status 0), all multi-byte fields little-endian:
 //     [0]      version = 1
-//     [1]      panel_count          panels this build drives
+//     [1]      panel_count          panels of the active rows (ArenaRows.h)
 //     [2]      flags                see Flags below
 //     [3]      first                echo of the requested page start
 //     [4]      n                    entries in this page (<= 32; 0 past the end)
@@ -54,8 +54,9 @@
 //     [9..12]  fp_len     u32       app-flash bytes each fingerprint covers
 //     [13..16] age_ms     u32       ms since the presence scan finished
 //     [17]     scan_id    u8        changes on every presence scan (boot or
-//                                   0xD0, either action); wraps. Pages of one
-//                                   read must agree, else re-read.
+//                                   0xD0, either action) and when a change of
+//                                   the active rows voids the inventory; wraps.
+//                                   Pages of one read must agree, else re-read.
 //     [18..]   n x { status u8 (PanelStatus), crc32 u32 (0 unless fingerprinted) }
 //   Max 18 + 32*5 = 178 B, under byte_count_per_response_max; 40- and
 //   48-panel builds read in two pages (first = 0, then 32).
@@ -100,10 +101,14 @@ class PanelInventory {
   // is mounted.
   void startFingerprints(bool log_when_done);
 
+  // Forget everything (the active-rows setting changed): presence_valid
+  // clears and scan_id changes until the next 0xD0.
+  void invalidate();
+
   bool fingerprintActive() const { return fp_active_; }
   bool presenceValid() const { return flags_ & kFlagPresenceValid; }
   bool anyAbsent() const {
-    for (uint8_t i = 0; i < kPanels; ++i) if (status_[i] == kAbsent) return true;
+    for (uint8_t i = 0; i < panels(); ++i) if (status_[i] == kAbsent) return true;
     return false;
   }
   bool logWhenDone() const { return log_when_done_; }
@@ -120,11 +125,15 @@ class PanelInventory {
   void printFingerprints(Print &out) const;
 
  private:
-  static constexpr uint8_t kPanels = AC::constants::panel_count_per_frame;
+  // Arrays are sized for every panel position of the build; scans, pages and
+  // reports cover only the panels of the active rows (ArenaRows.h). Rows above
+  // the setting are never addressed and are not part of the inventory.
+  static constexpr uint8_t kPanelsMax = AC::constants::panel_count_per_frame;
+  static uint8_t panels();
 
   IspController &isp_;
-  uint8_t  status_[kPanels] = {};
-  uint32_t crc_[kPanels]    = {};
+  uint8_t  status_[kPanelsMax] = {};
+  uint32_t crc_[kPanelsMax]    = {};
   uint8_t  flags_           = 0;
   uint8_t  scan_id_         = 0;
   uint8_t  present_count_   = 0;

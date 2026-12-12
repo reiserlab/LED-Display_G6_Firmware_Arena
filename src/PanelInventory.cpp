@@ -1,4 +1,20 @@
 #include "PanelInventory.h"
+#include "ArenaRows.h"
+
+uint8_t PanelInventory::panels() { return ArenaRows::panels(); }
+
+FLASHMEM void PanelInventory::invalidate() {
+  for (uint8_t i = 0; i < kPanelsMax; ++i) {
+    status_[i] = kUnknown;
+    crc_[i] = 0;
+  }
+  flags_         = 0;
+  ref_crc_       = 0;
+  fp_len_        = 0;
+  present_count_ = 0;
+  fp_active_     = false;
+  ++scan_id_;
+}
 
 // sendResponse() silently drops a payload that doesn't fit (3 framing bytes +
 // payload must stay under the response buffer), so guard the page size here.
@@ -14,7 +30,7 @@ static void putU32(uint8_t *p, uint32_t v) {
 
 FLASHMEM void PanelInventory::scanPresence() {
   present_count_ = 0;
-  for (uint8_t i = 0; i < kPanels; ++i) {
+  for (uint8_t i = 0; i < panels(); ++i) {
     if (!isp_.checkPanelPresent(i)) {
       status_[i] = kAbsent;
       crc_[i] = 0;
@@ -32,7 +48,7 @@ FLASHMEM void PanelInventory::scanPresence() {
 }
 
 FLASHMEM void PanelInventory::startFingerprints(bool log_when_done) {
-  for (uint8_t i = 0; i < kPanels; ++i) {
+  for (uint8_t i = 0; i < panels(); ++i) {
     if (status_[i] != kAbsent && status_[i] != kUnknown) status_[i] = kPresent;
     crc_[i] = 0;
   }
@@ -62,8 +78,8 @@ FLASHMEM bool PanelInventory::fingerprintStep() {
     return false;
   }
 
-  while (fp_next_ < kPanels && status_[fp_next_] != kPresent) ++fp_next_;
-  if (fp_next_ < kPanels) {
+  while (fp_next_ < panels() && status_[fp_next_] != kPresent) ++fp_next_;
+  if (fp_next_ < panels()) {
     const uint8_t i = fp_next_++;
     uint32_t crc = 0;
     bool match = false;
@@ -86,8 +102,8 @@ FLASHMEM bool PanelInventory::fingerprintStep() {
 
 FLASHMEM size_t PanelInventory::buildPage(uint8_t first, uint8_t *out) const {
   uint8_t n = 0;
-  if (first < kPanels) {
-    n = (uint8_t)(kPanels - first);
+  if (first < panels()) {
+    n = (uint8_t)(panels() - first);
     if (n > kPageEntryMax) n = kPageEntryMax;
   }
   const uint32_t age_ms =
@@ -95,7 +111,7 @@ FLASHMEM size_t PanelInventory::buildPage(uint8_t first, uint8_t *out) const {
 
   size_t o = 0;
   out[o++] = kVersion;
-  out[o++] = kPanels;
+  out[o++] = panels();
   out[o++] = flags_;
   out[o++] = first;
   out[o++] = n;
@@ -115,7 +131,7 @@ template <typename Pred>
 FLASHMEM void PanelInventory::printPanelList(Print &out, Pred member) const {
   static constexpr uint8_t kListMax = 8;
   uint8_t listed = 0;
-  for (uint8_t i = 0; i < kPanels; ++i) {
+  for (uint8_t i = 0; i < panels(); ++i) {
     if (!member(i)) continue;
     if (listed == kListMax) { out.print(",..."); return; }
     out.printf(listed ? ",%u" : "%u", (unsigned)(i + 1));
@@ -125,8 +141,8 @@ FLASHMEM void PanelInventory::printPanelList(Print &out, Pred member) const {
 
 FLASHMEM void PanelInventory::printPresence(Print &out) const {
   out.printf("[boot] panel scan: %u/%u panels responded",
-             (unsigned)present_count_, (unsigned)kPanels);
-  if (present_count_ < kPanels) {
+             (unsigned)present_count_, (unsigned)panels());
+  if (present_count_ < panels()) {
     out.print("; no reply from: ");
     printPanelList(out, [this](uint8_t i) { return status_[i] == kAbsent; });
   }
@@ -136,7 +152,7 @@ FLASHMEM void PanelInventory::printPresence(Print &out) const {
 FLASHMEM void PanelInventory::printFingerprints(Print &out) const {
   uint8_t fingerprinted = 0, failed = 0, distinct = 0;
   uint32_t first_crc = 0;
-  for (uint8_t i = 0; i < kPanels; ++i) {
+  for (uint8_t i = 0; i < panels(); ++i) {
     if (status_[i] == kFwFailed) ++failed;
     if (!isFingerprinted(status_[i])) continue;
     ++fingerprinted;
@@ -167,11 +183,11 @@ FLASHMEM void PanelInventory::printFingerprints(Print &out) const {
 
   out.printf("[boot] panel fw: %u distinct fingerprint(s) over %lu B, %u ISP failure(s)\n",
              (unsigned)distinct, (unsigned long)fp_len_, (unsigned)failed);
-  for (uint8_t i = 0; i < kPanels; ++i) {
+  for (uint8_t i = 0; i < panels(); ++i) {
     if (!isFingerprinted(status_[i])) continue;
     bool seen = false;
     uint8_t count = 0;
-    for (uint8_t j = 0; j < kPanels; ++j) {
+    for (uint8_t j = 0; j < panels(); ++j) {
       if (!isFingerprinted(status_[j]) || crc_[j] != crc_[i]) continue;
       if (j < i) { seen = true; break; }
       ++count;
