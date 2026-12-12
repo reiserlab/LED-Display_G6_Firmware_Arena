@@ -2159,6 +2159,13 @@ void CommandProcessor::serviceOpenLoop() {
   uint32_t period_us = microseconds_per_second / rate_hz;
   uint32_t now = micros();
   if ((now - last_advance_us_) < period_us) return;
+  // The loaded frame has not reached the panels yet: hold the advance until a
+  // refresh sends it. Without the hold, a frame clock that falls just after a
+  // refresh tick lets the next frame replace this one unseen (bench, 400 fps
+  // at 400 Hz: about 3 % of frames in the affected runs). The hold ends after
+  // two frame periods, so a refresh rate below the frame rate cannot stall
+  // playback; the catch-up loop below then steps over the missed frames.
+  if (frame_buf_is_frame_ && !buf_presented_ && (now - frame_req_us_) < 2 * period_us) return;
 
   // Advance by however many whole periods have elapsed (catch up if the loop
   // was busy), then load the new frame once.
