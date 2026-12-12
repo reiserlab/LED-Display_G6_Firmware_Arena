@@ -11,6 +11,7 @@ import pytest
 from .telemetry_codec import (
     FRAME_RECORD_LEN,
     ISR_NAMES,
+    ST_DIO_EDGE,
     ST_PREV_ISR_COUNT,
     ST_SD_LAYOUT,
     ST_SD_READS,
@@ -145,3 +146,17 @@ def test_sd_layout_slow_ctx_and_reads():
     assert e.fields["kind_name"] == "sd_reads_ckpt" and e.fields["reads"] == 30_000 and e.fields["checkpoint"] is True
     (f,) = _block(_state(18, ST_SD_READS, 0x80, 30_000))   # legacy encoding (kind 13, code bit 7) still a checkpoint
     assert f.fields["kind_name"] == "sd_reads" and f.fields["reads"] == 30_000 and f.fields["checkpoint"] is True
+
+
+def test_dio_edge_record_and_overflow_marker():
+    rise, fall, ov = _block(
+        _state(20, ST_DIO_EDGE, 0x83, 7, t_us=1_000_250),      # port 3, level 1, 7th edge
+        _state(21, ST_DIO_EDGE, 0x04, 0xFFFF, t_us=1_000_900),  # port 4, level 0
+        _state(22, ST_DIO_EDGE, 0x40, 2),                       # overflow marker, 2nd episode
+    )
+    assert rise.fields["kind_name"] == "dio_edge"
+    assert (rise.fields["port"], rise.fields["level"], rise.fields["edge_count"]) == (3, 1, 7)
+    assert rise.t_us == 1_000_250, "the record time is the edge time"
+    assert (fall.fields["port"], fall.fields["level"], fall.fields["edge_count"]) == (4, 0, 0xFFFF)
+    assert ov.fields["overflow"] is True and ov.fields["overflow_episodes"] == 2
+    assert "port" not in ov.fields

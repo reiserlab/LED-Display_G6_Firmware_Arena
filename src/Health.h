@@ -181,6 +181,68 @@ struct Stats {
 
 extern Stats stats;
 
+// ---------------------------------------------------------------------------
+// CPU load ESTIMATE (GET_HEALTH v6). Always on.
+//
+// loop() never sleeps, so "CPU %" in the usual sense is always 100. This
+// estimates how much of each second goes to work instead of idle polling.
+// loop() is split into the sections below; loadMark(section) is called at the
+// END of each one, exactly once per pass and in order, and adds the processor
+// cycles since the previous mark (ARM_DWT_CYCCNT) to that section. Each
+// section keeps the SHORTEST pass seen this boot as its idle floor. For a
+// completed window (it closes at the end of the first pass after 1 s):
+//     busy(section) = cycles(section) - passes * shortest_pass(section)
+//     busy_permille = 1000 * sum(busy) / window cycles
+// So "busy" means "time above the idle floor". It includes time spent waiting
+// inside a section (an SPI transfer in flight, a slow SD read) and interrupt
+// time, because both keep the loop from doing anything else. isr_permille
+// reports interrupt time separately (wrapped vectors and the refresh / DMA
+// callbacks; the GPIO interrupt is not wrapped).
+//
+// What it is good for: seeing how much of the loop's time is still free, and
+// which section the rest goes to. What it is not: a deadline check. Use
+// loop_max_us and the telemetry FRAME records for latency.
+//
+// Limits:
+//   - A section that is never idle in a whole boot has no idle floor, so its
+//     work is under-reported until one idle pass is seen. A controller that
+//     boots straight into continuous streaming reads low.
+//   - Section names follow loop(), not subsystems: a host-driven frame
+//     (SET_FRAME_POSITION) reads its SD frame inside COMMANDS.
+//   - Under heavy load a window is longer than 1 s (see window_ms).
+//   - A section longer than load_max_section_ms (firmware upload, SD format)
+//     can wrap the cycle counter. That window is dropped and counted in
+//     windows_dropped; the published values stay those of the window before.
+//
+// Cost: one cycle-counter read, one millis() load and a few adds and compares
+// per mark (5 marks per loop pass; estimated at about 0.1 us in all, not yet
+// measured on hardware), and one counter read per outermost interrupt entry
+// and exit.
+// ---------------------------------------------------------------------------
+enum LoadSection : uint8_t {
+  LOAD_INPUT      = 0,  // loopTick (watchdog kick), serviceDisconnects, USB (and TCP) receive and parse
+  LOAD_COMMANDS   = 1,  // processCommand
+  LOAD_DISPLAY    = 2,  // serviceDisplay: SD frame reads + SPI frame transfers
+  LOAD_BACKGROUND = 3,  // telemetry, download / upload / archive steps, late boot blank
+  LOAD_OUTPUT     = 4,  // response flush, debug prints; closes the loop pass
+  LOAD_SECTION_COUNT = 5,  // part of the GET_HEALTH v6 wire layout: do not change without a new version
+};
+constexpr uint32_t load_max_section_ms = 6000;  // below the 7.16 s wrap of a 32-bit cycle counter at 600 MHz
+
+struct Load {
+  uint16_t busy_permille     = 0;  // last completed window, all sections
+  uint16_t busy_permille_max = 0;  // highest window since boot
+  uint16_t isr_permille      = 0;  // last completed window, time inside wrapped interrupts
+  uint16_t section_permille[LOAD_SECTION_COUNT] = {0};  // last completed window, busy share per section
+  uint32_t loops_per_s       = 0;  // loop passes in the last completed window, scaled to 1 s
+  uint16_t window_ms         = 0;  // length of the last completed window (1000 when the loop is healthy)
+  uint16_t windows           = 0;  // completed windows since boot (saturates); 0 = nothing published yet
+  uint16_t windows_dropped   = 0;  // windows dropped for a too-long section (saturates)
+};
+extern Load load;
+
+void loadMark(uint8_t section);
+
 // Call FIRST in setup(), before anything that could reset. Captures and
 // clears SRC_SRSR, harvests both previous-boot records, resets the live ones.
 void begin();

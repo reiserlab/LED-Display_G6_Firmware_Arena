@@ -5,9 +5,11 @@
 #include "SdManager.h"
 #include "CommandProcessor.h"
 #include "Health.h"
+#include "ArenaRows.h"
 #include "Version.h"
 #include "Telemetry.h"
 #include "BootDiag.h"
+#include "DioPair.h"
 
 NetworkManager   net;
 SerialManager    serial;
@@ -29,6 +31,17 @@ void blinkStartupPattern();
 void setupInterruptPriorities();
 void wrapDriverVectors();
 
+// Make a pin a LOW output without a HIGH glitch: preload the output latch,
+// then switch to OUTPUT -- the same order SpiManager::begin() uses for the CS
+// lines. The pin is a template argument so digitalWriteFast() always sees a
+// compile-time constant: with a runtime pin it falls back to digitalWrite(),
+// which on a pin still in INPUT mode sets the pull instead of the latch.
+template <uint8_t Pin>
+static inline void driveLowEarly() {
+  digitalWriteFast(Pin, LOW);
+  pinMode(Pin, OUTPUT);
+}
+
 void setup() {
   // FIRST: capture + clear the reset cause and harvest the previous boot's
   // breadcrumb before anything else runs (GET_HEALTH 0xCA, issue #50).
@@ -37,6 +50,28 @@ void setup() {
   // (the crash dump) or initialise it, then append STATE(boot). After
   // Health::begin() — the boot record carries the reset cause + breadcrumb.
   Telemetry::begin();
+  // Active panel rows from EEPROM (ArenaRows.h), before anything builds or
+  // sends a frame.
+  ArenaRows::begin();
+
+  // DIO1/DIO2 direction pins (D36, D34 -> SN74LVC1T45 DIR) have no pull-down
+  // on any board (10-10 v1 and v2, 10-14, 12-18 schematics), so they float
+  // after every power-up and warm reset until CommandProcessor::begin()
+  // applies the boot roles, ~2.4 s later (after the boot blink). A shifter
+  // floating into A->B can drive into an instrument output cabled to that
+  // BNC. Hold both LOW
+  // (B->A, BNC is an input) from here on. The data pins (D37, D35) stay at
+  // their INPUT default, so nothing contends with the shifters' A-side outputs;
+  // begin() still sets the final roles (port 1 out_programmable, port 2
+  // in_trigger). Same on every variant (hardware issue #24).
+  driveLowEarly<AC::constants::do1_dir_pin>();
+  driveLowEarly<AC::constants::do2_dir_pin>();
+#ifdef ARENA_HW_DIO34_DIR_PIN
+  // Boards with an undriven DIO3/DIO4 direction pin (arena_10-14 and
+  // arena_10-10 v2: D40, no pull-down; see hw/ArenaConfig_10_14.h): same
+  // treatment, so both ports come up as inputs.
+  driveLowEarly<AC::dio34_dir_pin>();
+#endif
 
 #ifdef DEBUG_SERIAL
   Serial.begin(115200);
@@ -48,7 +83,7 @@ void setup() {
     diag.printf("=== G6 arena controller fw %s%s (%s) built %s, %ux%u panels%s ===\n",
                 AC::version::fw_git_sha, AC::version::fw_git_dirty ? "-dirty" : "",
                 AC::version::fw_git_branch, AC::version::fw_build_date,
-                (unsigned)AC::constants::panel_count_per_frame_row,
+                (unsigned)ArenaRows::rows(),
                 (unsigned)AC::constants::panel_count_per_frame_col,
                 AC::version::fw_debug_build ? " DEBUG_SERIAL" : "");
     uint32_t srsr = Health::stats.reset_cause;  // SRC_SRSR itself is cleared by Health::begin()
@@ -86,6 +121,10 @@ void setup() {
     }
   }
 #endif
+
+  // Analog Out to 0 V before anything slow: after a warm reset the DAC still
+  // holds the last commanded level, and the blink below takes ~2.5 s.
+  cmdProc.initAnalogOut();
 
   // LED_BUILTIN is shared with SCK on SPI bus B0 (D13). Drive the boot blink
   // BEFORE SPI.begin() takes over the pin — never digitalWrite(LED_BUILTIN, ...)
@@ -148,14 +187,19 @@ void loop() {
   cmdProc.serviceDisconnects();
   // net.serviceTcp();           // 1a. Accept TCP client, read and parse commands
   serial.serviceUsb();        // 1b. Read and parse commands from USB CDC
+  Health::loadMark(Health::LOAD_INPUT);      // CPU load sections (Health.h): a mark ENDS its section
   cmdProc.processCommand();   // 2.  Handle one parsed command per source
+  Health::loadMark(Health::LOAD_COMMANDS);
   cmdProc.serviceDisplay();   // 3.  Re-transmit current frame at refresh rate
+  Health::loadMark(Health::LOAD_DISPLAY);
+  DioPair::service();         // 3.  Digital IO 3/4 input edges -> telemetry ring; one compare when idle
   Telemetry::service();       // 3a. Telemetry ring: heap guard + synthetic producer (T1); one compare when idle
   cmdProc.serviceDownload();  // 3b. Stream one 0x84 download chunk, if one is in flight
   cmdProc.serviceUpload();    // 3c. Stream one 0x85 upload chunk, if one is in flight
   cmdProc.serviceArchive();   // 3d. Stream one 0x8A archive step, if one is in flight
   cmdProc.serviceLateBootBlank(); // 3e. Late boot blank + presence scan (once, retried once), after the panels' PE window
   cmdProc.serviceInventory(); // 3f. Fingerprint one panel, if a sweep is pending and the display is idle
+  Health::loadMark(Health::LOAD_BACKGROUND);
   // net.flushResponses();       // 4a. Send queued responses over TCP
   serial.flushResponses();    // 4b. Send queued responses over USB CDC
 
@@ -165,6 +209,7 @@ void loop() {
     ipPrinted = true;
   }
 #endif
+  Health::loadMark(Health::LOAD_OUTPUT);     // closes the loop pass (must stay the last statement)
 }
 
 void blinkStartupPattern() {
