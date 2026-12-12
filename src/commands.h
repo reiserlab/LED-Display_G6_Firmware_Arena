@@ -48,6 +48,11 @@ enum ArenaCommands : uint8_t {
   GET_DIO_ROLE_CMD            = 0xAD,  // [01 AD] returns [role1, level1, role2, level2] (level = live pin read, BNC level in input roles)
   SET_DIO34_CMD               = 0xAE,  // [03 AE mode edges] "Digital IO 3/4 (5V)" pair (shared direction line): mode 0 = both inputs, 1 = both programmable outputs (drive with 0xAA channel 3|4); edges = input edge logging, bits 1:0 port 3, bits 3:2 port 4 (0 off, 1 rising, 2 falling, 3 both), bits 7:4 reserved 0; edges go to the telemetry ring as STATE kind 15 (src/DioPair.h); gate on 0xCB flags bit 7
   GET_DIO34_CMD               = 0xAF,  // [01 AF] returns [flags (bit0 present, bit1 edges being recorded), mode, edges, level3, level4, overflow_episodes u16 LE]; flags = 0 on a board without the ports
+  // 0xB0-0xBF: external sensors on the Qwiic/STEMMA QT jack (J2 on arena_12-18 and arena_10-14 = Wire1).
+  // Generic I2C bridge first; sensor-level commands (e.g. a calibrated light
+  // read once LAB-211 picks a part) belong in this block too.
+  GET_I2C_SCAN_CMD            = 0xB0,  // [01 B0] Qwiic bus scan; returns [count, addr...] 7-bit addresses that ACKed (0x08-0x77)
+  I2C_TRANSFER_CMD            = 0xB1,  // [len B1 addr wlen w... rlen] write-then-read (repeated start); returns the rlen bytes read
   SET_ETHERNET_IP_ADDRESS_CMD = 0xC0,  // reserved — not yet implemented
   GET_ETHERNET_IP_ADDRESS_CMD = 0xC1,
   GET_CONTROLLER_INFO_CMD     = 0xC2,  // returns {version, capability_bitmap, mac[6]}

@@ -33,6 +33,7 @@ class CommandProcessor {
   void serviceDownload();
   void serviceUpload();
   void serviceArchive();
+  void serviceI2c();          // Qwiic I2C bridge: timeouts + deferred 0xB0/0xB1 reply
   void serviceLateBootBlank();  // once, panel_late_boot_blank_ms after reset
 
  private:
@@ -311,6 +312,16 @@ class CommandProcessor {
   void handleProgramPanel(const ParsedCommand &cmd);     // g6-program-panel (0xC8) — SPI ISP
   void handleVerifyPanel(const ParsedCommand &cmd);      // g6-verify-panel (0xC9) — CRC running app flash
   void drainBulkData(uint32_t remaining_bytes);
+  // Qwiic I2C bridge (0xB0/0xB1): a request started in QwiicBus whose reply
+  // serviceI2c() still owes. i2c_source_ goes null if that client disconnects.
+  bool           i2c_pending_  = false;
+  MessageSource *i2c_source_   = nullptr;
+  uint8_t        i2c_cmd_      = 0;
+  uint32_t       i2c_t_rx_us_  = 0;
+  uint8_t        i2c_req_[8]   = {};   // first request bytes, for the telemetry CMD record
+  uint8_t        i2c_req_len_  = 0;
+  void deferI2cReply(uint8_t cmd, uint32_t t_rx_us, const uint8_t *req, uint8_t req_len);
+
   void abortArchive();  // serviceArchive() teardown on a stalled/timed-out 0x8A stream
   void endDownload();   // serviceDownload() teardown: completion, timeout, error, or stall
   void abortUpload();   // serviceUpload() teardown for a disconnected owning source
