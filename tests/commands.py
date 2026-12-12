@@ -26,8 +26,8 @@ DELETE_PATTERN_FILE_CMD     = 0x86
 GET_SD_ARCHIVE_CMD          = 0x8A
 PURGE_MEMORY_CMD            = 0x8F   # formats the SD card (wipes everything, not just /patterns)
 SET_FIRMWARE_FILE_CMD       = 0xE0   # [0xE0, len_b0..b7, data...] upload image -> /firmware/panel.bin; reply u32 LE CRC-32
-SET_AO_VOLTAGE_CMD          = 0xA0   # [03 A0 mv_lo mv_hi] set BNC J27 (MCP4725) 0-5000 mV
-GET_AO_VOLTAGE_CMD          = 0xA1   # [01 A1] returns hardware DAC readback as uint16 LE mV
+SET_AO_VOLTAGE_CMD          = 0xA0   # [03 A0 mv_lo mv_hi] set the "Analog Out" BNC (MCP4725) 0-5000 mV
+GET_AO_VOLTAGE_CMD          = 0xA1   # [01 A1] returns [mv u16 LE (DAC register), boot status, EEPROM default mv u16 LE, power-down bits]
 SET_AO_LUT_CMD              = 0xA2   # [len A2 mode step_hz_lo step_hz_hi count_lo count_hi mv...] upload+start AO LUT
 SET_AO_MODE_CMD             = 0xA3   # [02 A3 mode] 0=programmable | 1=frame_number (DAC tracks frame index, 0-5V)
 GET_ANALOG_IN_CMD           = 0xA4   # [01 A4] returns Analog In 1+2 as two int16 LE mV (±10V front-end)
@@ -35,6 +35,8 @@ SET_TELEMETRY_CMD           = 0xA8   # [04 A8 flags rate_lo rate_hi] or [02 A8 f
 GET_TELEMETRY_BLOCK_CMD     = 0xA9   # [08 A9 ack_seq(u32) max_bytes(u16) flags] ack cursor + framed chunk of ring records; see telemetry_codec.py
 SET_DIGITAL_OUT_CMD         = 0xAA   # [03 AA ch state] drive "Digital IO 1/2 (5V)" BNC (role-gated, #135)
 GET_DIGITAL_OUT_CMD         = 0xAB   # [01 AB] returns Digital IO 1 and 2 data-pin state as two bytes
+SET_DIO34_CMD               = 0xAE   # [03 AE mode edges] Digital IO 3/4 pair: mode 0 inputs / 1 outputs; edges bits 1:0 port 3, 3:2 port 4 (0 off, 1 rising, 2 falling, 3 both)
+GET_DIO34_CMD               = 0xAF   # [01 AF] returns [flags (bit0 present, bit1 edges being recorded), mode, edges, level3, level4, overflow_episodes u16 LE]
 SET_DIO_ROLE_CMD            = 0xAC   # [03 AC port role] 0=off 1=in_trigger 2=out_programmable 3=out_debug_framescan
 GET_DIO_ROLE_CMD            = 0xAD   # [01 AD] returns [role1, level1, role2, level2]
 SET_ETHERNET_IP_ADDRESS_CMD = 0xC0   # reserved, not yet implemented

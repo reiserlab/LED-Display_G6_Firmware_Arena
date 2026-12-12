@@ -191,6 +191,8 @@ enum StateKind : uint8_t {
   ST_SD_SLOW_CTX  = 12, // follows sd_slow: code = card errorCode(), arg = errorData() >> 16 (USDHC error bits)
   ST_SD_READS     = 13, // at pattern close/re-open: reads = arg << code (final count for that open)
   ST_SD_READS_CKPT = 14, // every 30k reads while a pattern is open: cumulative so far = arg << code (lower bound if the run dies)
+  ST_DIO_EDGE     = 15, // Digital IO 3/4 input edge (src/DioPair.h): record t_us = time of the EDGE; code bits 2:0 port,
+                        // bit 7 level after the edge, bit 6 overflow marker; arg = port edge count (or overflow episodes)
 };
 // sd_slow (kind 4) code byte: which phase of readFrame was slowest, + error flag.
 constexpr uint8_t kSdSlowPhaseSeek  = 1;
@@ -256,6 +258,9 @@ void frame(uint32_t t_us, uint16_t idx, uint16_t pattern,
            uint32_t sd_load_us, uint32_t spi_us,
            uint32_t req_age_us, uint8_t superseded, uint8_t flags);
 void state(uint8_t kind, uint8_t code, uint16_t arg);
+// As state(), with a caller-supplied timestamp (an event captured earlier in
+// an interrupt). Such a record can carry a t_us slightly before its neighbors.
+void stateAt(uint32_t t_us, uint8_t kind, uint8_t code, uint16_t arg);
 
 // Drain (GET_TELEMETRY_BLOCK). ack() frees every record with seq <= ack_seq
 // (0xFFFFFFFF = no ack). peek() copies as many WHOLE records as fit in

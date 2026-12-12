@@ -4,6 +4,7 @@
 #include "Health.h"
 #include "Version.h"
 #include "Telemetry.h"
+#include "DioPair.h"
 #include <Wire.h>
 
 using namespace AC;
@@ -18,7 +19,7 @@ void CommandProcessor::serviceLateBootBlank() {
 }
 
 void CommandProcessor::begin() {
-  Wire.begin();
+  Wire.begin();   // also done by initAnalogOut(), which main.cpp calls earlier
   Wire.setClock(400000);
 
   // Digital IO boot roles (#135). Port 1 ("Digital IO 1 (5V)", J3): a driven-
@@ -33,6 +34,8 @@ void CommandProcessor::begin() {
   // else drives the EINT net.
   applyDioRole(1, DioRole::kOutProgrammable);
   applyDioRole(2, DioRole::kInTrigger);
+  // Digital IO 3/4 (boards that have them): both inputs, no edge logging.
+  DioPair::begin();
 }
 
 // Apply a DIO role with contention-safe pin-transition ordering. The
@@ -730,8 +733,16 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       }
       uint8_t channel = buf[pos++];
       uint8_t state   = buf[pos];
+      if (channel == 3 || channel == 4) {
+        // Digital IO 3/4: outputs only as a pair (SET_DIO34 mode 1). No
+        // auto-promote: flipping the shared direction line would also turn
+        // the other port, which may be a logged input, into an output.
+        const char *err = DioPair::setOutput(channel, state != 0);
+        current_source_->sendResponse(command_byte, err ? 1 : 0, err ? err : "");
+        break;
+      }
       if (channel != 1 && channel != 2) {
-        current_source_->sendResponse(command_byte, 1, "channel must be 1 or 2");
+        current_source_->sendResponse(command_byte, 1, "channel must be 1 to 4");
         break;
       }
       // Role gate (#135): an `off` (unconfigured) port auto-promotes to
@@ -780,6 +791,35 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       }
       applyDioRole(port, (DioRole)role);
       current_source_->sendResponse(command_byte, 0, "");
+      break;
+    }
+
+    case SET_DIO34_CMD: {
+      // [03 AE mode edges] — see src/DioPair.h.
+      if (claimed_len != 3) {
+        current_source_->sendResponse(command_byte, 1, "Expected [03 AE mode edges]");
+        break;
+      }
+      uint8_t mode  = buf[pos++];
+      uint8_t edges = buf[pos];
+      const char *err = DioPair::configure(mode, edges);
+      current_source_->sendResponse(command_byte, err ? 1 : 0, err ? err : "");
+      DBG_PRINTF("[cmd] set-dio34 mode=%u edges=0x%02X %s\n",
+                 (unsigned)mode, (unsigned)edges, err ? err : "ok");
+      break;
+    }
+
+    case GET_DIO34_CMD: {
+      // [01 AF] → [flags, mode, edges, level3, level4, overflow_episodes u16 LE]
+      // flags: bit0 present, bit1 edges are being recorded (telemetry events on)
+      uint16_t ov = DioPair::overflowEpisodes();
+      uint8_t flags = (uint8_t)((DioPair::present() ? DioPair::kFlagPresent : 0) |
+                                (DioPair::present() && Telemetry::enabled() ? DioPair::kFlagRecording : 0));
+      uint8_t payload[7] = {
+          flags, DioPair::mode(), DioPair::edges(),
+          DioPair::level(3), DioPair::level(4), (uint8_t)ov, (uint8_t)(ov >> 8),
+      };
+      current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
       break;
     }
 
@@ -857,7 +897,8 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
 
     case GET_ANALOG_IN_CMD: {
       // [01 A4] → [ain1 int16 LE mV, ain2 int16 LE mV]. Both BNCs ("Analog In
-      // 1 (±10V)" J28/D14, "Analog In 2 (±10V)" J29/D15) share the OPA2277
+      // 1 (±10V)" on D14, "Analog In 2 (±10V)" on D15; connector designators
+      // per board are in constants.h) share the OPA2277
       // front-end mapping ±10 V → 0..3.3 V at the ADC, midscale = 0 V — the
       // same math Mode 4 uses. Front-end offset/scale calibration is TBD
       // (g6_03 § Mode 4); this is a bench diagnostic, not a precision read.
@@ -879,23 +920,33 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
     }
 
     case GET_AO_VOLTAGE_CMD: {
-      // Read back directly from MCP4725 DAC register (3-byte read response):
-      //   byte 0: [RDY, POR, x, x, PD1, PD0, x, x]
-      //   byte 1: [D11..D4]
-      //   byte 2: [D3..D0, x, x, x, x]
-      uint8_t n = Wire.requestFrom((uint8_t)0x60, (uint8_t)3);
-      if (n < 3) {
-        current_source_->sendResponse(command_byte, 1, "I2C read failed");
+      // Read the MCP4725 (5 bytes, layout at readDac()). Reply, 6 bytes:
+      //   [0..1] live DAC register as uint16 LE mV (the original 2-byte reply)
+      //   [2]    boot status, ao_boot_* bits in constants.h (set once by
+      //          initAnalogOut(); not changed by this command)
+      //   [3..4] EEPROM power-on default as uint16 LE mV, read now
+      //   [5]    power-down bits: live in bits 1:0, EEPROM in bits 5:4 (0 = normal)
+      // If the DAC does not answer now, the error text still carries the boot
+      // status, so "never answered" and "worked at boot, failed later" differ.
+      uint8_t r[5];
+      if (!readDac(r)) {
+        char msg[40];
+        snprintf(msg, sizeof(msg), "I2C read failed (boot status 0x%02X)",
+                 (unsigned)ao_boot_status_);
+        current_source_->sendResponse(command_byte, 1, msg);
         break;
       }
-      uint8_t status = Wire.read();     // [RDY, POR, x, x, PD1, PD0, x, x]
-      uint8_t hi = Wire.read();         // D11..D4
-      uint8_t lo = Wire.read();         // D3..D0 in upper nibble
-      uint16_t dac_code = ((uint16_t)hi << 4) | (lo >> 4);
+      uint8_t status = r[0];
+      uint16_t dac_code = ((uint16_t)r[1] << 4) | (r[2] >> 4);
       uint16_t mv = (uint16_t)((uint32_t)dac_code * 5000 / 4095);
-      uint8_t pd = (status >> 2) & 0x03;  // PD1:PD0 from bits 3:2
+      uint8_t pd = (status >> 1) & 0x03;  // PD1:PD0 are bits 2:1
+      uint16_t ee_code = ((uint16_t)(r[3] & 0x0F) << 8) | r[4];
+      uint16_t ee_mv = (uint16_t)((uint32_t)ee_code * 5000 / 4095);
+      uint8_t ee_pd = (r[3] >> 5) & 0x03;
       ao_mv_ = mv;
-      uint8_t payload[2] = { (uint8_t)(mv), (uint8_t)(mv >> 8) };
+      uint8_t payload[6] = { (uint8_t)(mv), (uint8_t)(mv >> 8), ao_boot_status_,
+                             (uint8_t)(ee_mv), (uint8_t)(ee_mv >> 8),
+                             (uint8_t)(pd | (ee_pd << 4)) };
       current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
       DBG_PRINTF("[cmd] get-ao-voltage hw_dac=%u hw_mv=%u status=0x%02X pd=%u%s\n",
                  (unsigned)dac_code, (unsigned)mv, (unsigned)status, (unsigned)pd,
@@ -1276,6 +1327,7 @@ void CommandProcessor::handleGetFirmwareVersion() {
   if (fw_has_crashreport) flags |= fw_flag_crashreport;  // hosts gate GET_CRASHREPORT 0xCC (+ HEALTH v2) on this
   if (fw_freerun_refresh) flags |= fw_flag_freerun_refresh;  // variant marker for run logs: 0x70 no longer touches the PIT
   if (fw_sd_fastpath)     flags |= fw_flag_sd_fastpath;      // O(1) seeks + same-index skip + FRAME 26 B + GET_SD_INFO 0xCD
+  if (fw_has_dio34)       flags |= fw_flag_dio34;            // SET_DIO34 0xAE / GET_DIO34 0xAF + STATE kind 15
   if (fw_sd_diag)         flags |= fw_flag_sd_diag;          // SET_SD_DIAG 0xCE + STATE kind 14 present — hosts gate 0xCE on THIS bit
 
   uint8_t payload[fw_version_payload_len];
@@ -2093,7 +2145,7 @@ void CommandProcessor::serviceClosedLoop() {
   last_sample_us_ = now;
 
   // Reconstruct the bipolar BNC input voltage from the ADC reading. The
-  // OPA2277 front-end maps +/-10 V at J28 to 0..3.3 V at the ADC, midscale =
+  // OPA2277 front-end maps +/-10 V at the "Analog In 1" BNC to 0..3.3 V at the ADC, midscale =
   // 0 V (g6_06). Front-end offset/scale is hardware calibration — flagged as
   // lowest priority / TBD in g6_03 § Mode 4.
   int raw = analogRead(mode4_ain_pin);
@@ -2412,12 +2464,105 @@ void CommandProcessor::patchTrialDuty() {
   }
 }
 
+// Analog Out boot state: 0 V. Called from setup() BEFORE the startup blink.
+// Two cases this covers:
+//   - Power-on: the MCP4725 loads its DAC register from its own EEPROM, and the
+//     part ships with that EEPROM at mid-scale, so an untouched board puts
+//     2.5 V on the "Analog Out" BNC until the first SET_AO_VOLTAGE (measured
+//     on arena_10-14, 2026-12-10).
+//   - Warm reset (SYSTEM_RESET, watchdog): the DAC stays powered and keeps the
+//     last commanded level; without an early write it would hold that level
+//     through the ~2.5 s startup blink.
+// Steps:
+//   1. Every boot: set the DAC register to 0 (volatile, ~100 us) and read it
+//      back; up to mcp4725_boot_zero_attempts tries.
+//   2. If the EEPROM holds anything other than "code 0, normal mode": store
+//      that, wait for the write to finish (RDY, at most
+//      mcp4725_eeprom_write_timeout_ms) and read it back. A board therefore
+//      pays one EEPROM cycle and ~50 ms once in its life; a board whose write
+//      fails retries on the next boot. Policy: the firmware owns this default
+//      on every arena board; nothing else is ever stored there.
+// A board with no DAC answering is left alone (the AO commands report the I2C
+// error as before). Cold power-up before the firmware runs is only covered
+// once step 2 has succeeded.
+//
+// MCP4725 read (5 bytes): [RDY POR x x x PD1 PD0 x] [D11..D4] [D3..D0 xxxx]
+//                         [x PD1 PD0 x D11..D8] [D7..D0]   <- last two = EEPROM
+bool CommandProcessor::readDac(uint8_t r[5]) {
+  uint8_t n = Wire.requestFrom((uint8_t)mcp4725_i2c_addr, (uint8_t)5);
+  for (uint8_t i = 0; i < 5; ++i) r[i] = (i < n) ? Wire.read() : 0;
+  while (Wire.available()) Wire.read();
+  return n == 5;
+}
+
+void CommandProcessor::initAnalogOut() {
+  Wire.begin();
+  Wire.setClock(400000);
+
+  // Step 1, verified: write 0 and read the live register back. Retry a few
+  // times, because one failed write would otherwise leave the old level on the
+  // BNC (the DAC also ignores writes while a previous EEPROM write is busy).
+  auto liveIsZero = [](const uint8_t *b) {
+    return ((b[0] & 0x06) == 0) && (b[1] == 0) && ((b[2] & 0xF0) == 0);
+  };
+  uint8_t r[5];
+  ao_boot_status_ = ao_boot_ran;
+  bool answered = false, zeroed = false;
+  for (uint8_t attempt = 0; attempt < mcp4725_boot_zero_attempts && !zeroed; ++attempt) {
+    if (attempt) delay(2);
+    bool wrote = writeDacMv(0);
+    uint8_t t[5];
+    if (!readDac(t)) continue;   // keep the last complete read in r
+    memcpy(r, t, sizeof(t));
+    answered = true;
+    zeroed = wrote && liveIsZero(r);
+  }
+  if (!answered) {
+    DBG_PRINTF("[dac] boot: no MCP4725 at 0x%02X\n", (unsigned)mcp4725_i2c_addr);
+    return;
+  }
+  ao_boot_status_ |= ao_boot_dac_answered;
+  if (zeroed) ao_boot_status_ |= ao_boot_live_zero_verified;
+  else DBG_PRINTF("[dac] boot: live register NOT verified at 0 V\n");
+
+  auto eepromIsZero = [](const uint8_t *b) { return ((b[3] & 0x6F) == 0) && (b[4] == 0); };
+  if (eepromIsZero(r)) {
+    ao_boot_status_ |= ao_boot_eeprom_was_zero;
+    return;
+  }
+  ao_boot_status_ |= ao_boot_eeprom_write_tried;
+
+  const unsigned old_code = (unsigned)(((uint16_t)(r[3] & 0x0F) << 8) | r[4]);
+  const unsigned old_pd   = (unsigned)((r[3] >> 5) & 0x03);
+  Wire.beginTransmission(mcp4725_i2c_addr);
+  Wire.write(mcp4725_cmd_write_dac_eeprom);  // PD = normal
+  Wire.write((uint8_t)0x00);                 // D11..D4
+  Wire.write((uint8_t)0x00);                 // D3..D0
+  uint8_t err = Wire.endTransmission();
+  bool stored = false;
+  if (err == 0) {
+    ao_mv_ = 0;
+    uint32_t t0 = millis();
+    while ((uint32_t)(millis() - t0) < mcp4725_eeprom_write_timeout_ms) {
+      delay(5);
+      if (readDac(r) && (r[0] & 0x80)) {  // RDY: EEPROM write finished
+        stored = eepromIsZero(r);
+        break;
+      }
+    }
+  }
+  DBG_PRINTF("[dac] boot: EEPROM default was code %u pd %u; store 0 V %s (i2c err %u)\n",
+             old_code, old_pd, stored ? "verified" : "NOT verified", (unsigned)err);
+  (void)old_code; (void)old_pd;
+  if (stored) ao_boot_status_ |= ao_boot_eeprom_write_verified;
+}
+
 // Write a 0-5000 mV level to the MCP4725 (fast-mode 2-byte write). Shared by
 // SET_AO_VOLTAGE, LUT playback, and the frame_number AO mode. Blocking I2C at
-// 400 kHz ≈ 100 µs — called only from the main loop, never an ISR.
+// 400 kHz ≈ 100 µs — called from setup() and the main loop, never an ISR.
 bool CommandProcessor::writeDacMv(uint16_t mv) {
   uint16_t dac_code = (uint16_t)((uint32_t)mv * 4095 / 5000);
-  Wire.beginTransmission(0x60);
+  Wire.beginTransmission(mcp4725_i2c_addr);
   Wire.write((uint8_t)((dac_code >> 8) & 0x0F));
   Wire.write((uint8_t)(dac_code & 0xFF));
   uint8_t err = Wire.endTransmission();

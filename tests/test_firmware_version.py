@@ -38,6 +38,7 @@ FLAG_CRASHREPORT = 0x08  # GET_CRASHREPORT 0xCC + GET_HEALTH ver >= 2 present �
 FLAG_FREERUN_REFRESH = 0x10  # free-running refresh timer variant (0x70 never disarms/re-arms the PIT)
 FLAG_SD_FASTPATH = 0x20  # contiguous O(1) seeks + same-index read skip + FRAME 26 B + GET_SD_INFO 0xCD — hosts gate 0xCD on this
 FLAG_SD_DIAG = 0x40  # SET_SD_DIAG 0xCE + STATE kind 14 — hosts gate 0xCE on this
+FLAG_DIO34 = 0x80  # SET_DIO34 0xAE / GET_DIO34 0xAF + STATE kind 15 dio_edge — hosts gate 0xAE/0xAF on this
 
 # Arena geometry compiled into this branch (constants.h
 # panel_count_per_frame_row / _col): G6_2x10.
@@ -68,11 +69,12 @@ def test_firmware_version_reply_shape(transport):
     assert v.ver == FW_VERSION_VER
     assert v.rows == EXPECTED_ROWS
     assert v.cols == EXPECTED_COLS
-    assert 0 <= v.flags <= (FLAG_DIRTY | FLAG_DEBUG | FLAG_TELEMETRY | FLAG_CRASHREPORT | FLAG_FREERUN_REFRESH | FLAG_SD_FASTPATH | FLAG_SD_DIAG), f"undefined flag bits set: {v.flags:#04x}"
+    assert 0 <= v.flags <= (FLAG_DIRTY | FLAG_DEBUG | FLAG_TELEMETRY | FLAG_CRASHREPORT | FLAG_FREERUN_REFRESH | FLAG_SD_FASTPATH | FLAG_SD_DIAG | FLAG_DIO34), f"undefined flag bits set: {v.flags:#04x}"
     assert v.flags & FLAG_TELEMETRY, "this build compiles in the telemetry ring; bit2 must be set"
     assert v.flags & FLAG_CRASHREPORT, "this build has GET_CRASHREPORT + GET_HEALTH v2; bit3 must be set"
     assert v.flags & FLAG_FREERUN_REFRESH, "this build has the free-running refresh timer; bit4 must be set"
     assert v.flags & FLAG_SD_FASTPATH, "this build has the SD fast path + GET_SD_INFO; bit5 must be set"
+    assert v.flags & FLAG_DIO34, "this build has SET_DIO34 / GET_DIO34; bit7 must be set"
     assert v.flags & FLAG_SD_DIAG, "this build has SET_SD_DIAG; bit6 must be set"
 
 

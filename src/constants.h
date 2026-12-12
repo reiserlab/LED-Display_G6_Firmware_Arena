@@ -227,7 +227,7 @@ constexpr uint8_t display_mode_closed_loop = 4;
 constexpr uint8_t display_mode_streaming   = 5;
 
 // -----------------------------------------------------------------------------
-// Mode 4 closed-loop velocity — samples AIN0 (Teensy D14, BNC J28) at 500 Hz.
+// Mode 4 closed-loop velocity — samples AIN0 (Teensy D14, BNC "Analog In 1") at 500 Hz.
 // fps = V_ain * 100 * gain / 10, where gain is the signed trial-params byte
 // carrying 10x the actual fps/V scaling factor (g6_03 § 6 Mode 4).
 // -----------------------------------------------------------------------------
@@ -242,8 +242,25 @@ constexpr uint8_t do1_dir_pin  = 36;  // DO1 U2 direction (D36, Teensy pad 28)
 constexpr uint8_t do2_data_pin = 35;  // DO2 BNC J4 data  (D35, Teensy pad 27, via U3)
 constexpr uint8_t do2_dir_pin  = 34;  // DO2 U3 direction (D34, Teensy pad 26)
 
-constexpr uint8_t  mode4_ain_pin        = 14;     // AIN0 / Teensy D14 — BNC "Analog In 1 (±10V)" (J28)
-constexpr uint8_t  ain2_pin             = 15;     // AIN1 / Teensy D15 — BNC "Analog In 2 (±10V)" (J29, g6_03: experimenter-available)
+// Analog BNC connector designators differ per board (from the KiCad netlists):
+//                  Analog Out   Analog In 1 (D14)   Analog In 2 (D15)
+//   arena_10-10    J27          J29                 J28      (v1.1.7 and v2r1)
+//   arena_10-14    J29          J30                 J31      (v1.0)
+// Code and docs name the BNCs by their silkscreen label, not the designator.
+constexpr uint8_t  mcp4725_i2c_addr     = 0x60;   // "Analog Out" DAC on Wire (A0 strapped to GND)
+constexpr uint8_t  mcp4725_cmd_write_dac_eeprom = 0x60;  // C2:C0 = 011, PD1:PD0 = 00 (same value as the address, different meaning)
+constexpr uint32_t mcp4725_eeprom_write_timeout_ms = 100;  // datasheet: 25 ms typical, 50 ms maximum
+constexpr uint8_t  mcp4725_boot_zero_attempts = 3;         // write 0 + read back, at boot
+// Boot status byte, reported in the GET_AO_VOLTAGE (0xA1) reply (byte 2).
+// A healthy board reads 0x87 (default was already 0 V) or 0x9B (stored on this boot).
+constexpr uint8_t  ao_boot_dac_answered          = 0x01;  // the MCP4725 answered a read
+constexpr uint8_t  ao_boot_live_zero_verified    = 0x02;  // output register read back as 0 V, normal mode
+constexpr uint8_t  ao_boot_eeprom_was_zero       = 0x04;  // power-on default already 0 V; nothing stored
+constexpr uint8_t  ao_boot_eeprom_write_tried    = 0x08;  // default was not 0 V; a store was started
+constexpr uint8_t  ao_boot_eeprom_write_verified = 0x10;  // the store finished and read back as 0 V
+constexpr uint8_t  ao_boot_ran                   = 0x80;  // initAnalogOut() ran. Older firmware sends a 2-byte reply with no status byte.
+constexpr uint8_t  mode4_ain_pin        = 14;     // AIN0 / Teensy D14 — BNC "Analog In 1 (±10V)"
+constexpr uint8_t  ain2_pin             = 15;     // AIN1 / Teensy D15 — BNC "Analog In 2 (±10V)" (g6_03: experimenter-available)
 constexpr uint32_t mode4_sample_rate_hz = 500;
 constexpr uint16_t adc_full_scale_counts = 1023;  // 10-bit analogRead default
 constexpr float    adc_ref_volts        = 3.3f;

@@ -7,6 +7,7 @@
 #include "Health.h"
 #include "Version.h"
 #include "Telemetry.h"
+#include "DioPair.h"
 
 NetworkManager   net;
 SerialManager    serial;
@@ -146,6 +147,10 @@ void setup() {
   }
 #endif
 
+  // Analog Out to 0 V before anything slow: after a warm reset the DAC still
+  // holds the last commanded level, and the blink below takes ~2.5 s.
+  cmdProc.initAnalogOut();
+
   // LED_BUILTIN is shared with SCK on SPI bus B0 (D13). Drive the boot blink
   // BEFORE SPI.begin() takes over the pin — never digitalWrite(LED_BUILTIN, ...)
   // after the SPI bus is up, or the SCK will glitch during traffic.
@@ -212,6 +217,7 @@ void loop() {
   Health::loadMark(Health::LOAD_COMMANDS);
   cmdProc.serviceDisplay();   // 3.  Re-transmit current frame at refresh rate
   Health::loadMark(Health::LOAD_DISPLAY);
+  DioPair::service();         // 3.  Digital IO 3/4 input edges -> telemetry ring; one compare when idle
   Telemetry::service();       // 3a. Telemetry ring: heap guard + synthetic producer (T1); one compare when idle
   cmdProc.serviceDownload();  // 3b. Stream one 0x84 download chunk, if one is in flight
   cmdProc.serviceUpload();    // 3c. Stream one 0x85 upload chunk, if one is in flight
