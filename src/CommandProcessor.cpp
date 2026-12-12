@@ -5,6 +5,7 @@
 #include "Health.h"
 #include "Version.h"
 #include "Telemetry.h"
+#include "PanelReply.h"
 #include "BootDiag.h"
 #include "DioPair.h"
 #include <Wire.h>
@@ -742,6 +743,35 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       break;
     }
 
+    case GET_PANEL_REPLY_STATS_CMD: {
+      // [01 D4] summary, [02 D4 panel] one panel (1-based). Layout at handleGetPanelReplyStats.
+      if (claimed_len != 1 && claimed_len != 2) {
+        current_source_->sendResponse(command_byte, 1, "Expected [01 D4] or [02 D4 panel]");
+        break;
+      }
+      if (claimed_len == 2 && (buf[pos] < 1 || buf[pos] > PanelReply::kPanels)) {
+        current_source_->sendResponse(command_byte, 1, "Panel number out of range");
+        break;
+      }
+      handleGetPanelReplyStats(command_byte, claimed_len == 2, claimed_len == 2 ? buf[pos] : 0);
+      break;
+    }
+
+    case SET_PANEL_REPLY_CHECK_CMD: {
+      // [02 D5 flags] bit0 = check panel replies, bit1 = clear the counters.
+      // Allowed while the display runs: it changes no frame, only whether the
+      // replies are received and counted.
+      if (claimed_len != 2 || (buf[pos] & ~0x03) != 0) {
+        current_source_->sendResponse(command_byte, 1, "Expected [02 D5 flags], flags bit0 check, bit1 clear");
+        break;
+      }
+      const bool on = (buf[pos] & 0x01) != 0;
+      if (on != PanelReply::enabled()) PanelReply::setEnabled(on);
+      if (buf[pos] & 0x02) PanelReply::clearCounters();
+      handleGetPanelReplyStats(command_byte, false, 0);
+      break;
+    }
+
     case SET_ACTIVE_ROWS_CMD: {
       // [02 D3 rows] — store how many panel rows this controller drives; 0 =
       // erase the setting
@@ -772,6 +802,9 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // checked against the previous row count.
       sd_.closePattern();
       invalidateFrameBuf();
+      // A row that comes back into use was last addressed an unknown time ago:
+      // its panels' first replies are not judged (PanelReply.h).
+      PanelReply::forgetAll();
       // A different panel set: the inventory is void until a host rescans
       // (0xD0). A command that leaves the rows as they were keeps it.
       if (ArenaRows::panels() != panels_before) inventory_.invalidate();
@@ -1319,6 +1352,107 @@ inline uint8_t *put32(uint8_t *p, uint32_t v) {
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// get-panel-reply-stats (0xD4) — counters of the panel reply check
+// (src/PanelReply.h: what is compared, and the classes). Read-only, O(1), not
+// clear-on-read: a poller diffs successive samples (the counters are 32-bit
+// and wrap); SET_PANEL_REPLY_CHECK (0xD5) bit1 clears. While the display runs,
+// the totals, the last bad reply and the per-panel list of one reply are three
+// snapshots taken one after the other, each consistent in itself. All
+// little-endian.
+//
+// Summary, request [01 D4], and the reply of 0xD5: 69 + 2 * panels_max bytes
+//   off  0  u8  ver            = 1
+//   off  1  u8  flags          bit0 the check is on
+//   off  2  u8  panels         panels the controller addresses (active rows x cols)
+//   off  3  u8  panels_max     panels of this build (length of the per-panel list)
+//   off  4  u32 checked        replies judged = the sum of the eight counters that follow
+//   off  8  u32 match
+//   off 12  u32 empty          reply 81 00 00: the panel rejected the previous block, restarted, or was still handling it
+//   off 16  u32 none           all 00 or all FF: nothing drove the return line
+//   off 20  u32 mismatch       the panel confirmed something else than was sent
+//   off 24  u32 psram_empty    the same three classes when the previous block was a 4- or 5-byte
+//   off 28  u32 psram_none     PSRAM index block (kept apart, not error counts yet)
+//   off 32  u32 psram_mismatch
+//   off 36  u32 absent         "none" from a panel the inventory's presence scan found absent (not an error)
+//   off 40  u32 unchecked      replies not judged (previous transaction unknown)
+//   off 44  u32 shift[3]       matches by return-path bit shift 0, 1, 2
+//   off 56  u8  last_bad_panel 0-based panel of the last empty/none/mismatch reply; 0xFF = none
+//   off 57  u8  last_bad_class 1 empty, 2 none, 3 mismatch; 0xFF = none
+//   off 58  u8  last_bad_raw[4]  its first 4 bytes as received (not realigned)
+//   off 62  u8  last_bad_exp[3]  the 3 bytes that were expected
+//   off 65  u32 last_bad_ms    millis() of that reply
+//   off 69  u16 bad[panels_max]  empty + none + mismatch per panel, row-major panel order, saturating
+//
+// One panel, request [02 D4 panel] (panel 1-based): 43 bytes
+//   off  0  u8  ver            = 1
+//   off  1  u8  panel          as requested
+//   off  2  u8  flags          bit0 the controller addresses this panel, bit1 its expected reply is known,
+//                              bit2 the inventory found it absent
+//   off  3  u8  last_class     class of its last reply that was not a match (1 empty, 2 none, 3 mismatch;
+//                              5, 6, 7 = the same after a PSRAM block); 0xFF = none
+//   off  4  u32 match, off 8 empty, off 12 none, off 16 mismatch,
+//           off 20 psram_empty, off 24 psram_none, off 28 psram_mismatch, off 32 absent
+//   off 36  u8  last_raw[4]    first 4 bytes of that reply as received
+//   off 40  u8  last_exp[3]    the 3 bytes that were expected
+// ---------------------------------------------------------------------------
+
+void CommandProcessor::handleGetPanelReplyStats(uint8_t command_byte, bool one_panel, uint8_t panel_number) {
+  constexpr uint8_t kVer = 1;
+  constexpr size_t  kSummaryLen = 69 + 2 * (size_t)PanelReply::kPanels;
+  static_assert(kSummaryLen <= byte_count_per_response_max - 3, "panel reply summary must fit one framed reply");
+  uint8_t payload[kSummaryLen];
+  uint8_t *p = payload;
+  p = put8(p, kVer);
+  if (one_panel) {
+    const uint8_t idx = (uint8_t)(panel_number - 1);
+    const PanelReply::PanelStats ps = PanelReply::panel(idx);
+    uint8_t flags = 0;
+    if (idx < ArenaRows::panels()) flags |= 0x01;
+    if (PanelReply::known(idx))    flags |= 0x02;
+    if (PanelReply::absent(idx))   flags |= 0x04;
+    p = put8 (p, panel_number);
+    p = put8 (p, flags);
+    p = put8 (p, ps.last_class);
+    p = put32(p, ps.match);
+    p = put32(p, ps.empty);
+    p = put32(p, ps.none);
+    p = put32(p, ps.mismatch);
+    p = put32(p, ps.psram_empty);
+    p = put32(p, ps.psram_none);
+    p = put32(p, ps.psram_mismatch);
+    p = put32(p, ps.absent);
+    for (uint8_t i = 0; i < PanelReply::kRawBytes; ++i)   p = put8(p, ps.last_raw[i]);
+    for (uint8_t i = 0; i < PanelReply::kReplyBytes; ++i) p = put8(p, ps.last_exp[i]);
+  } else {
+    const PanelReply::Totals  t  = PanelReply::totals();
+    const PanelReply::LastBad lb = PanelReply::lastBad();
+    uint16_t bad[PanelReply::kPanels];
+    PanelReply::badPerPanel(bad);
+    p = put8 (p, PanelReply::enabled() ? 0x01 : 0x00);
+    p = put8 (p, ArenaRows::panels());
+    p = put8 (p, PanelReply::kPanels);
+    p = put32(p, t.checked);
+    p = put32(p, t.match);
+    p = put32(p, t.empty);
+    p = put32(p, t.none);
+    p = put32(p, t.mismatch);
+    p = put32(p, t.psram_empty);
+    p = put32(p, t.psram_none);
+    p = put32(p, t.psram_mismatch);
+    p = put32(p, t.absent);
+    p = put32(p, t.unchecked);
+    for (uint8_t i = 0; i < 3; ++i) p = put32(p, t.shift[i]);
+    p = put8 (p, lb.panel);
+    p = put8 (p, lb.cls);
+    for (uint8_t i = 0; i < PanelReply::kRawBytes; ++i)   p = put8(p, lb.raw[i]);
+    for (uint8_t i = 0; i < PanelReply::kReplyBytes; ++i) p = put8(p, lb.exp[i]);
+    p = put32(p, lb.ms);
+    for (uint8_t i = 0; i < PanelReply::kPanels; ++i) p = put16(p, bad[i]);
+  }
+  current_source_->sendResponse(command_byte, 0, payload, (size_t)(p - payload));
+}
 
 void CommandProcessor::handleGetHealth() {
   constexpr uint8_t kHealthVersion    = 6;   // v2 +23 B watchdog/ISR; v3 +8 B raw CS; v4 +9 B timing; v5 +8 B kick CNT; v6 +26 B CPU load (offsets never move)

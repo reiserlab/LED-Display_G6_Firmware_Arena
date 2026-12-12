@@ -21,9 +21,10 @@ class SpiManager {
   // Single-panel ISP transaction (g6-program-panel / 0xC8). Asserts ONLY the
   // target panel's CS, clocks `len` bytes full-duplex on that panel's bus, and
   // captures the CIPO return into `cipo` (may be nullptr to ignore the reply).
-  // Uses a blocking full-duplex transfer — NOT the async-DMA path — because the
-  // DMA write into a RAM buffer isn't CPU-coherent on Teensy 4 (see
-  // transferPanelSet). Returns false if `panel_index` isn't in the arena map.
+  // Uses a blocking full-duplex transfer, so `cipo` may be any buffer (a DMA
+  // receive needs one in the DMAMEM area, see transferPanelSet).
+  // The panel's next frame reply is not judged by the panel reply check
+  // (PanelReply.h). Returns false if `panel_index` isn't in the arena map.
   // Run ISP at a conservative clock (≤18 MHz) so the CIPO return path doesn't
   // need the high-clock 1-bit realign.
   bool transferSinglePanel(uint8_t panel_index, const uint8_t *copi,
@@ -105,13 +106,4 @@ class SpiManager {
                         uint8_t *miso_b0 = nullptr,
                         uint8_t *miso_b1 = nullptr);
 
-#ifdef DEBUG_SERIAL
-  // MISO scratch — captures one panel set's CIPO confirmation slot per transfer.
-  uint8_t miso_scratch_b0_[G6::block_byte_count_gs16];
-  uint8_t miso_scratch_b1_[G6::block_byte_count_gs16];
-  // First 3 CIPO bytes for every panel set, retained for the periodic dump so
-  // edge ports (e.g. P3 = panel set 4) are visible, not just set 0.
-  uint8_t cipo_b0_[AC::panel_set_count][3];
-  uint8_t cipo_b1_[AC::panel_set_count][3];
-#endif
 };

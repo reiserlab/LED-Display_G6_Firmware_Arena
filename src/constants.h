@@ -234,7 +234,9 @@ constexpr uint8_t controller_feature_byte_count = 4;
 constexpr uint8_t feature_bit_panel_inventory = 0;  // 0xD0/0xD1 panel inventory
 constexpr uint8_t feature_bit_qwiic_i2c       = 1;  // 0xB0/0xB1, only on builds with the jack
 constexpr uint8_t feature_bit_ai_stream       = 2;  // reserved: sampled analog-in stream
-constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory);
+constexpr uint8_t feature_bit_panel_reply_check = 3;  // 0xD4/0xD5 panel reply check (PanelReply.h)
+constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
+                                               (1u << feature_bit_panel_reply_check);
 
 // -----------------------------------------------------------------------------
 // SD pattern backend — Modes 2/3/4 load .pat files from the built-in SD slot.

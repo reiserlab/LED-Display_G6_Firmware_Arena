@@ -1,5 +1,6 @@
 #include "PanelInventory.h"
 #include "ArenaRows.h"
+#include "PanelReply.h"
 
 uint8_t PanelInventory::panels() { return ArenaRows::panels(); }
 
@@ -14,6 +15,8 @@ FLASHMEM void PanelInventory::invalidate() {
   present_count_ = 0;
   fp_active_     = false;
   ++scan_id_;
+  // No inventory: the panel reply check treats every panel as fitted.
+  for (uint8_t i = 0; i < kPanelsMax; ++i) PanelReply::setAbsent(i, false);
 }
 
 // sendResponse() silently drops a payload that doesn't fit (3 framing bytes +
@@ -45,6 +48,9 @@ FLASHMEM void PanelInventory::scanPresence() {
   presence_ms_ = millis();
   ++scan_id_;
   flags_ |= kFlagPresenceValid;
+  // The panel reply check counts "no reply" from a panel this scan found
+  // absent apart from the bad replies (PanelReply.h).
+  for (uint8_t i = 0; i < kPanelsMax; ++i) PanelReply::setAbsent(i, i < panels() && status_[i] == kAbsent);
 }
 
 FLASHMEM void PanelInventory::startFingerprints(bool log_when_done) {

@@ -141,6 +141,15 @@
 //                              derive it once same-index SET_FRAME_POSITIONs skip the SD read
 //         kind 14 sd_reads_ckpt every 30 000 reads while a pattern is open: cumulative reads so far = arg << code
 //                              (a lower bound of the final count if the run dies before kind 13)
+//         kind 15 dio_edge     see StateKind below
+//         kind 16 panel_reply  panel reply check (PanelReply.h): the first reply that is not a match is logged at
+//                              once, then at most once per second. code = panel (0-based) of the first such reply
+//                              since the last record, arg bits 15-12 = its class (1 empty, 2 none, 3 mismatch;
+//                              5, 6, 7 = the same after a PSRAM index block), bits 11-0 = min(4095, replies of
+//                              that group since the last record, all panels). The bad replies (1-3) and the
+//                              replies after a PSRAM block (5-7) are two groups, each with its own record
+//         kind 17 panel_reply_raw follows every panel_reply: code = byte 0 of that first reply as received
+//                              (not realigned), arg = byte 1 | byte 2 << 8
 //         sd_slow (kind 4) code byte, since ring v2: bits 0-1 = slowest phase of the read (1 seek,
 //                              2 body read, 3 CRC-trailer read), bit7 = the read returned an error
 // ---------------------------------------------------------------------------
@@ -193,6 +202,9 @@ enum StateKind : uint8_t {
   ST_SD_READS_CKPT = 14, // every 30k reads while a pattern is open: cumulative so far = arg << code (lower bound if the run dies)
   ST_DIO_EDGE     = 15, // Digital IO 3/4 input edge (src/DioPair.h): record t_us = time of the EDGE; code bits 2:0 port,
                         // bit 7 level after the edge, bit 6 overflow marker; arg = port edge count (or overflow episodes)
+  ST_PANEL_REPLY     = 16, // panel reply check (PanelReply.h), rate-limited: code = panel (0-based) of the first reply
+                           // that was not a match, arg = class << 12 | min(4095, such replies since the last record)
+  ST_PANEL_REPLY_RAW = 17, // follows panel_reply: code = byte 0 of that reply as received, arg = byte 1 | byte 2 << 8
 };
 // sd_slow (kind 4) code byte: which phase of readFrame was slowest, + error flag.
 constexpr uint8_t kSdSlowPhaseSeek  = 1;
