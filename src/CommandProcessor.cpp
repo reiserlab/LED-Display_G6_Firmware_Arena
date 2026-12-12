@@ -747,6 +747,9 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // after the write, long enough for loop() to start the next frame, which
       // the reset then truncated on panel set 0 (PE03 on those two panels).
       spi_.disarmRefreshTimer();
+      // A non-blocking frame may still be on the wire: let it finish (the
+      // longest frame takes about 35 ms), but reset in any case.
+      for (uint32_t t0 = millis(); spi_.frameInFlight() && (uint32_t)(millis() - t0) < 100; ) {}
       SCB_AIRCR = 0x05FA0004;  // ARM AIRCR SYSRESETREQ
       __asm__ volatile("dsb" ::: "memory");
       for (;;) {}
@@ -1878,9 +1881,20 @@ void CommandProcessor::serviceDisconnects() {
 
 void CommandProcessor::transmitOnRefresh() {
   if (spi_.refreshFlag) {
-    spi_.refreshFlag = false;
     uint32_t t0 = micros();
+#ifdef PERF_ASYNC_FRAME
+    // Non-blocking send: if the previous frame is still on the wire, keep the
+    // flag set and try again on the next loop pass. The flag is cleared before
+    // the start so that a refresh tick arriving during it is not lost.
+    spi_.refreshFlag = false;
+    if (!spi_.startFrame(frame_buf_, block_byte_count_)) {
+      spi_.refreshFlag = true;
+      return;
+    }
+#else
+    spi_.refreshFlag = false;
     spi_.transferFrame(frame_buf_, block_byte_count_);
+#endif
     buf_presented_ = true;  // presentation accounting runs on EVERY transfer, not only on recorded changes
     // Telemetry FRAME (Telemetry.h): one record per displayed frame CHANGE —
     // t_us = start of the SPI push (what the panels latch), spi_us = its
@@ -1893,7 +1907,11 @@ void CommandProcessor::transmitOnRefresh() {
       const uint8_t superseded = superseded_pending_;  // buffers replaced before any transfer since the last record
       superseded_pending_ = 0;
       Telemetry::frame(t0, cur_frame_index_, pattern_id_,
+#ifdef PERF_ASYNC_FRAME
+                       Health::stats.last_sd_read_us, spi_.lastAsyncFrameUs(),   // the previous frame's wire time
+#else
                        Health::stats.last_sd_read_us, micros() - t0,
+#endif
                        t0 - frame_req_us_,                       // dispatch/decision → SPI start
                        superseded, frame_src_flags_);
     }
@@ -2148,6 +2166,13 @@ void CommandProcessor::serviceOpenLoop() {
   uint32_t period_us = microseconds_per_second / rate_hz;
   uint32_t now = micros();
   if ((now - last_advance_us_) < period_us) return;
+  // The loaded frame has not reached the panels yet: hold the advance until a
+  // refresh sends it. Without the hold, a frame clock that falls just after a
+  // refresh tick lets the next frame replace this one unseen (bench, 400 fps
+  // at 400 Hz: about 3 % of frames in the affected runs). The hold ends after
+  // two frame periods, so a refresh rate below the frame rate cannot stall
+  // playback; the catch-up loop below then steps over the missed frames.
+  if (frame_buf_is_frame_ && !buf_presented_ && (now - frame_req_us_) < 2 * period_us) return;
 
   // Advance by however many whole periods have elapsed (catch up if the loop
   // was busy), then load the new frame once.
