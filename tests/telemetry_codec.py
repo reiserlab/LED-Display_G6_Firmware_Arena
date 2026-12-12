@@ -243,6 +243,8 @@ def _decode_payload(rtype: int, body: bytes) -> dict[str, Any]:
             d["checkpoint"] = True
         if kind == ST_TELEMETRY and code == 0xCE:
             d["sd_diag_flags"] = arg                 # timeline marker: SET_SD_DIAG arm switch
+        elif kind == ST_TELEMETRY and code == 0xED:
+            d["usb_resync_first_byte"] = arg         # USB serial input dropped to resynchronize
         elif kind == ST_TELEMETRY:
             d["events"] = bool(code & SET_FLAG_EVENTS)
             d["synthetic"] = bool(code & SET_FLAG_SYNTHETIC)

@@ -122,6 +122,8 @@
 //         kind 5 ring_overrun  code = 0: arg = records evicted since the last marker
 //                              code = 0xFF: ring disabled, heap collision (arg 0)
 //         kind 6 telemetry     code = SET_TELEMETRY flags, arg = rate (records/s)
+//                              code = 0xED: USB serial input dropped to resynchronize (incomplete or
+//                              unframeable command), arg = first byte of the dropped data
 //         kind 7 sd_open       code = openPattern CE result, arg = pattern_id
 //         kind 8 wdog_context  (boot after a watchdog reset) code = EXC_RETURN & 0xFF,
 //                              arg = xPSR IPSR (bits 0-8) | prior isr_last << 9 (bits 9-15)

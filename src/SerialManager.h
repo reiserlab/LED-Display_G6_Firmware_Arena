@@ -25,7 +25,9 @@ class SerialManager : public MessageSource {
 
   bool hasCommand() const { return cmd_ready_; }
   const ParsedCommand &command() const { return parsed_cmd_; }
-  void commandConsumed() override { cmd_ready_ = false; }
+  // rx_held_: bytes buffered behind this command have waited for its handler,
+  // so the partial-command clock restarts at the next serviceUsb().
+  void commandConsumed() override { cmd_ready_ = false; rx_held_ = true; }
 
   using MessageSource::sendResponse;  // keep the char* convenience overload
   void sendResponse(uint8_t cmd_echo, uint8_t status,
@@ -33,6 +35,7 @@ class SerialManager : public MessageSource {
   size_t readBulkBytes(uint8_t* buf, size_t max_len) override;
   size_t sendRaw(const uint8_t* buf, size_t len) override;
   uint8_t lastResponseStatus() const override { return resp_len_ > 0 ? resp_buf_[1] : 0xFF; }
+  uint32_t resyncCount() const { return resync_count_; }
 
  private:
   static constexpr size_t RX_BUF_SIZE
@@ -48,5 +51,20 @@ class SerialManager : public MessageSource {
   uint8_t resp_buf_[RESP_BUF_SIZE];
   size_t  resp_len_ = 0;
 
+  // Receive recovery. A command still incomplete partial_cmd_timeout_ms
+  // after its last byte arrived is dropped. After that, and after any byte
+  // sequence the parser cannot frame, input is discarded until the host has
+  // been quiet for resync_quiet_ms; a host that keeps sending stays
+  // discarded until it pauses. No reply is sent for dropped input. Each event
+  // is counted and, when telemetry is on, leaves a record (STATE telemetry,
+  // code 0xED, arg = first byte of the dropped data).
+  static constexpr uint32_t partial_cmd_timeout_ms = 250;
+  static constexpr uint32_t resync_quiet_ms        = 20;
+  uint32_t last_rx_ms_   = 0;      // millis() when bytes were last read
+  bool     rx_held_      = false;  // a command was pending or just consumed: restart the clock
+  bool     resync_       = false;  // discarding input until the host goes quiet
+  uint32_t resync_count_ = 0;
+
   void parseIncoming();
+  void startResync(uint8_t first_byte);
 };
