@@ -6,6 +6,9 @@ tests need a controller with its panels powered. A panel position that the
 panel inventory's presence scan found empty is counted as `absent` and does not
 fail a test; an empty position the inventory does not know about counts `none`
 replies and fails test_all_on_frames_are_confirmed, which names the positions.
+SET_ACTIVE_ROWS (0xD3) discards the inventory when it changes the panel count:
+run a presence scan (PANEL_INVENTORY_SCAN 0xD0, action 0) after it, or a partly
+populated arena fails that test.
 
 Every test leaves the check switched on (the boot default) and the display
 stopped.
@@ -99,7 +102,23 @@ def test_all_on_frames_are_confirmed(transport, check):
     """Every panel confirms every frame of a second of ALL_ON, and of the dark frames of the stop."""
     st, _, _, _ = transport.command(ALL_ON_CMD)
     assert st == 0
-    time.sleep(1.0)
+    # Read the counters while the display runs. The stop sends a few frames on
+    # the blocking path, so counters read only after it would also rise on a build
+    # whose refresh path (non-blocking in the async performance build) checks nothing.
+    time.sleep(0.3)
+    early = _summary(transport)
+    deadline = time.monotonic() + 5.0        # enough for two frames at any refresh rate from 1 Hz up
+    while True:
+        time.sleep(0.2)
+        late = _summary(transport)
+        if late.checked - early.checked >= 2 * late.panels or time.monotonic() > deadline:
+            break
+    assert late.bad == 0, f"bad panel replies while the display runs: {_bad_report(late)}"
+    assert late.checked - early.checked >= 2 * late.panels, (
+        f"only {late.checked - early.checked} replies were checked in {late.panels} positions while the "
+        "display ran: is the refresh path checked?")
+    assert late.match > early.match, "no panel confirmed a frame while the display ran"
+    assert (late.match + late.absent) - (early.match + early.absent) == late.checked - early.checked
     transport.command(STOP_DISPLAY_CMD)
     s = _summary(transport)
     assert s.checked > 0, "no reply was checked: is the display sending frames?"
