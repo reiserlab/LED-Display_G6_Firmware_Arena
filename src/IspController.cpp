@@ -169,8 +169,23 @@ FLASHMEM bool IspController::readPanelDiag(uint8_t panel_index, uint8_t *reply, 
   uint8_t query[G6::block_byte_count_panel_diag] = { G6::header_version_v3, G6::cmd_panel_diag, 0, 0, 0 };
   G6::stamp_header_parity(query, sizeof(query));
 
+  // Empty this panel's reply queue first. The panel queues len + 2 bytes for
+  // an ISP reply and readResp clocks len + 1, so every ISP exchange (verify,
+  // fingerprint, program) leaves one filler byte queued. The 5-byte query
+  // clocks out only the 5 confirmation bytes, the byte stays, and the
+  // diagnostics reply arrives one byte late: no valid CRC, every time, until
+  // a longer message goes by (bench 2026-12-13). A COMM_CHECK frame is such a
+  // message: this panel only, no change to the picture, and it does not
+  // retire the post-flash boot indicator (see pollPanelAlive).
+  uint8_t cc[2 + 200];
+  cc[0] = G6::header_version_v1;
+  cc[1] = kCommCheckCmd;
+  for (int i = 0; i < 200; ++i) cc[2 + i] = (uint8_t)i;
+  G6::stamp_header_parity(cc, sizeof(cc));
+
   const uint16_t saved_mhz = spi_.getSpiClockMhz();
-  bool sent = sendCmd(panel_index, query, sizeof(query));   // settle gap, then the query at the phase-A clock
+  bool sent = sendCmd(panel_index, cc, sizeof(cc)) &&
+              sendCmd(panel_index, query, sizeof(query));   // settle gap, then the query at the phase-A clock
   bool read = false;
   if (sent) {
     delayMicroseconds(kDiagReplyWaitUs);

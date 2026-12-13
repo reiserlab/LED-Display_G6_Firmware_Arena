@@ -805,8 +805,13 @@ feature bitmap.
   which positions to ask.
 - **The display must be stopped** (status 10 otherwise), and the background
   fingerprint sweep of the panel inventory must have ended (status 1).
-- On the wire: a 5-byte query to that panel (header `03`/`83`, opcode `02`,
-  three zero bytes), 2 ms, then a 24-byte read at 2 MHz. The panel's answer
+- On the wire, to that panel only: a 202-byte `COMM_CHECK` frame, 2 ms, a
+  5-byte query (header `03`/`83`, opcode `02`, three zero bytes), 2 ms, then
+  a 24-byte read at 2 MHz. The `COMM_CHECK` frame empties the panel's reply
+  queue and does not change the picture: an ISP exchange (verify,
+  fingerprint, program) leaves one byte queued on the panel, and without the
+  frame the next diagnostics reply arrived one byte late and failed its CRC
+  every time (bench 2026-12-13). The panel's answer
   is `[status, payload[20], CRC-8]`; the controller checks the CRC-8 and
   drops it.
 - Status 1 with `no valid reply:` and 48 hex digits (the 24 bytes as read):

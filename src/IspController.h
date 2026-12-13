@@ -72,12 +72,12 @@ class IspController {
   bool checkPanelPresent(uint8_t panel_index);
 
   // Panel diagnostics query (G6PanelProtocol.h, header 0x03 opcode 0x02): send
-  // the 5-byte query to ONE panel, wait, then read its 24-byte answer at the
-  // phase-B clock. On success `reply` holds the 22 reply bytes
+  // ONE panel a COMM_CHECK frame (empties its reply queue, see the .cpp), then
+  // the 5-byte query, wait, then read its 24-byte answer at the phase-B clock. On success `reply` holds the 22 reply bytes
   // [status][20 payload][crc] with the CRC-8 verified. On failure *err names
   // the cause and `raw` holds the 24 bytes as read (zeros if nothing was
   // read). The display must be stopped and nothing else may address the
-  // panel between the two transactions. Restores the caller's SPI clock.
+  // panel between the three transactions. Restores the caller's SPI clock.
   bool readPanelDiag(uint8_t panel_index, uint8_t *reply, uint8_t *raw, const char **err);
 
   // Read /firmware/panel.bin's 32-byte footer: the reference image for
