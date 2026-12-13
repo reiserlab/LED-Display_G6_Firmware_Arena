@@ -80,7 +80,7 @@ class CommandProcessor {
   uint16_t frame_count_     = 0;   // frames in the open pattern
   uint16_t cur_frame_index_ = 0;   // 0-based
   int16_t  frame_rate_hz_   = 0;   // frame-advance rate (Mode 2); negative = reverse
-  int16_t  gain_            = 0;   // Mode 4 gain x10 (10 = unity = 100 fps/V, G3-faithful)
+  int16_t  gain_            = 0;   // Mode 4 gain, tenths of fps per volt (10 = 1 fps/V)
   // Per-trial duty (issue #33, stateless redesign): declared in trial_params
   // param[11] at trial start. 0 = the pattern's stored duty_cycle flows
   // through (default, and what messages that omit the byte already mean);
