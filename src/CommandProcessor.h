@@ -5,6 +5,7 @@
 #include "SpiManager.h"
 #include "SdManager.h"
 #include "IspController.h"
+#include "PanelInventory.h"
 #include "G6PanelProtocol.h"
 #include "commands.h"
 
@@ -26,13 +27,20 @@ class CommandProcessor {
       : net_(net), serial_(serial), spi_(spi), sd_(sd) {}
 
   void begin();
+  // Fleet inventory (PanelInventory.h): presence scan now, then arm the
+  // background fingerprint sweep. Run by serviceLateBootBlank() in the late
+  // boot step and by a host 0xD0.
+  void beginPanelInventory();
+  void serviceInventory();  // one fingerprint-sweep step per loop() while idle
+  void initAnalogOut();  // call first in setup(): Analog Out to 0 V now, and 0 V stored as the DAC's power-on default
   void processCommand();
   void serviceDisconnects();  // PR #27 review point 5: abort a transfer whose source went away
   void serviceDisplay();
   void serviceDownload();
   void serviceUpload();
   void serviceArchive();
-  void serviceLateBootBlank();  // once, panel_late_boot_blank_ms after reset
+  void serviceI2c();          // Qwiic I2C bridge: timeouts + deferred 0xB0/0xB1 reply
+  void serviceLateBootBlank();  // late boot blank + presence scan, panel_late_boot_blank_ms after reset
 
  private:
   NetworkManager &net_;
@@ -42,6 +50,7 @@ class CommandProcessor {
 
   // SPI in-system-programming driver for g6-program-panel (0xC8).
   IspController   isp_{spi_};
+  PanelInventory  inventory_{isp_};  // 0xD0/0xD1; after isp_ (init order)
 
   // Set by processCommand() to point at whichever MessageSource (net_ or
   // serial_) originated the command being handled. Handlers send their
@@ -208,6 +217,7 @@ class CommandProcessor {
 
   // Analog output — last commanded level (mV). 0 = DAC code 0 (power-up default).
   uint16_t ao_mv_ = 0;
+  uint8_t  ao_boot_status_ = 0;  // ao_boot_* bits from initAnalogOut(); 0xA1 reply byte 2
 
   // AO mode (#135, SET_AO_MODE 0xA3). 0 = programmable (0xA0 levels + 0xA2
   // LUT — today's behavior); 1 = frame_number: the DAC tracks the SD-pattern
@@ -294,6 +304,7 @@ class CommandProcessor {
   void handleTrialParams(const ParsedCommand &cmd);
   void handleSetFramePosition(const ParsedCommand &cmd);
   void handleGetControllerInfo();
+  void handleGetPanelReplyStats(uint8_t command_byte, bool one_panel, uint8_t panel_number);  // 0xD4 / reply of 0xD5 (src/PanelReply.h)
   void handleGetHealth();                                // get-health (0xCA) — O(1), no SD I/O (issue #50)
   void handleGetFirmwareVersion();                       // get-firmware-version (0xCB) — compiled-in git identity (src/Version.h)
   void handleSetTelemetry(const ParsedCommand &cmd);     // set-telemetry (0xA8) — events on/off (src/Telemetry.h); bits 5/6 = watchdog starve/off (Health.h)
@@ -310,7 +321,20 @@ class CommandProcessor {
   void handleGetFirmwareInfo();                          // get-firmware-info (0xE3)
   void handleProgramPanel(const ParsedCommand &cmd);     // g6-program-panel (0xC8) — SPI ISP
   void handleVerifyPanel(const ParsedCommand &cmd);      // g6-verify-panel (0xC9) — CRC running app flash
+  void handlePanelInventoryScan(uint8_t action);  // panel-inventory-scan (0xD0)
+  void handleGetPanelInventory(uint8_t first);     // get-panel-inventory (0xD1)
+  void sendInventoryPage(uint8_t echo_cmd, uint8_t first);
   void drainBulkData(uint32_t remaining_bytes);
+  // Qwiic I2C bridge (0xB0/0xB1): a request started in QwiicBus whose reply
+  // serviceI2c() still owes. i2c_source_ goes null if that client disconnects.
+  bool           i2c_pending_  = false;
+  MessageSource *i2c_source_   = nullptr;
+  uint8_t        i2c_cmd_      = 0;
+  uint32_t       i2c_t_rx_us_  = 0;
+  uint8_t        i2c_req_[8]   = {};   // first request bytes, for the telemetry CMD record
+  uint8_t        i2c_req_len_  = 0;
+  void deferI2cReply(uint8_t cmd, uint32_t t_rx_us, const uint8_t *req, uint8_t req_len);
+
   void abortArchive();  // serviceArchive() teardown on a stalled/timed-out 0x8A stream
   void endDownload();   // serviceDownload() teardown: completion, timeout, error, or stall
   void abortUpload();   // serviceUpload() teardown for a disconnected owning source
@@ -322,7 +346,9 @@ class CommandProcessor {
   // software reset go dark with the controller's ALL_OFF state (persistent panels
   // keep their last frame; a power-on starts dark anyway, so this is harmless then).
   void blankPanelsAtBoot() { enterAllOff(); }
-  bool late_boot_blank_pending_ = true;
+  bool     late_boot_blank_pending_ = true;
+  uint8_t  late_boot_tries_         = 0;
+  uint32_t late_boot_due_ms_        = AC::constants::panel_late_boot_blank_ms;
  private:
   void enterAllOn();
   void enterStreamingFrame(uint16_t block_byte_count);
@@ -348,6 +374,7 @@ class CommandProcessor {
   void buildPsramFrame(uint16_t index);  // fill frame_buf_ with V2 index blocks
   uint32_t defaultRefreshFor(uint16_t block_byte_count) const;
   bool writeDacMv(uint16_t mv);           // MCP4725 write, 0-5000 mV; false = I²C error
+  bool readDac(uint8_t r[5]);             // MCP4725 5-byte read (status, DAC register, EEPROM); false = short read
   bool applyAoLut(uint16_t idx);          // write ao_lut_[idx % ao_lut_len_] to DAC; false = I²C error
   void applyDioRole(uint8_t port, DioRole role);  // 1-based port; safe pin-transition ordering
   const char *dioRoleName(DioRole role) const;    // for error payloads / debug prints

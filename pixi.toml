@@ -14,6 +14,12 @@ build-10-10 = "pio run -e teensy41-10-10"
 # unchanged on Linux/macOS/Windows and logs to log/<ts>_<variant>.log. Forward
 # args after `--`, e.g.  pixi run monitor-10-10 -- --port COM5
 monitor-10-10 = "python scripts/monitor.py -e teensy41-10-10"
+# arena_10-14 (4x10, same CS map as 10-10). ARENA_HW_10_14 build flag; same
+# quartet, keep in sync.
+deploy-10-14 = "pio run -e teensy41-10-14 -t upload"
+deploy-10-14-performance = "pio run -e teensy41-10-14-performance -t upload"
+build-10-14 = "pio run -e teensy41-10-14"
+monitor-10-14 = "python scripts/monitor.py -e teensy41-10-14"
 # arena_12-18 (12-column arena). Same envs, ARENA_HW_12_18 build flag instead
 # -- see platformio.ini. Keep this task quartet in sync with the 10-10 one
 # above whenever build/upload/monitor flags change.
@@ -37,6 +43,24 @@ webserial = "bash scripts/web-serial/serve.sh"
 # USB-CDC CIPO bench tools (pyserial ships with the platformio env). Forward args
 # after `--`, e.g.  pixi run all-on-serial -- --port /dev/ttyACM0 --label A
 all-on-serial = "python scripts/all_on_serial.py"
+# Qwiic/STEMMA QT jack (arena_12-18 J2): scan the I2C bus, identify the LAB-211
+# sensors, take readings. Args after `--`, e.g. -- --port /dev/cu.usbmodem1234 --loop 20
+qwiic-probe = "python scripts/qwiic_probe.py"
+# Continuous one-line-per-sample readout of the TSL2591 / VEML7700 (Ctrl-C -> stats).
+qwiic-read = "python scripts/qwiic_read.py"
+# Evaluate the daisy-chained sensors: timed capture -> noise/headroom/spectrum report,
+# `-- --ab` for a before/after light change, `-- --live` for an in-place dashboard.
+qwiic-eval = "python scripts/qwiic_eval.py"
+# LAB-214 peripherals: 1 Hz environmental / tilt / bump readout (SHT4x + LSM6DSOX, `-- --csv`),
+# bus-limit soak (every device, read-only registers, error counts + loop_max_1s_us),
+# and a PCA9685 servo check (`-- --channel 0 --us 1500`, `-- --sweep`).
+qwiic-env = "python scripts/qwiic_env.py"
+qwiic-soak = "python scripts/qwiic_soak.py"
+qwiic-servo = "python scripts/qwiic_servo.py"
+# Display + sensor-traffic interference check (ALL_ON refresh vs. bus soak / 1 Hz env poll).
+qwiic-display-soak = "python scripts/qwiic_display_soak.py"
+# Faulted-bus check: run with SDA or SCL jumpered to GND (--expect fault), then again without.
+qwiic-fault = "python scripts/qwiic_fault.py"
 test-diag    = "pytest tests/test_serial_only.py -v --transport=serial"
 # Automated suite excludes guided visual tests (they need a human at the arena).
 test-serial  = "pytest tests -v --transport=serial -m 'not visual'"

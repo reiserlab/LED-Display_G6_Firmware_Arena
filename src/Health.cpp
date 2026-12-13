@@ -381,6 +381,106 @@ void loopTick() {
   watchdogKick();
 }
 
+// ---- CPU load (see Health.h) ------------------------------------------------
+namespace {
+bool     load_started_ = false;
+uint32_t load_last_cyc_ = 0;
+uint32_t load_last_ms_  = 0;
+uint32_t load_win_start_ms_ = 0;
+uint64_t load_acc_[LOAD_SECTION_COUNT] = {0};
+uint32_t load_min_[LOAD_SECTION_COUNT] = {0xFFFFFFFFUL, 0xFFFFFFFFUL, 0xFFFFFFFFUL, 0xFFFFFFFFUL, 0xFFFFFFFFUL};
+uint64_t load_win_cyc_ = 0;
+uint32_t load_win_loops_ = 0;
+// Interrupt side. Written only inside the PRIMASK critical sections of the
+// isrEnter* / isrExit* hooks; the main loop reads and clears it masked too.
+volatile uint32_t load_isr_acc_ = 0;
+volatile uint32_t load_isr_start_ = 0;
+volatile uint8_t  load_isr_depth_ = 0;
+
+inline void loadIsrEnter() {   // call with interrupts masked
+  if (load_isr_depth_ == 0) load_isr_start_ = ARM_DWT_CYCCNT;
+  load_isr_depth_ = (uint8_t)(load_isr_depth_ + 1);
+}
+inline void loadIsrExit() {    // call with interrupts masked
+  if (load_isr_depth_ == 0) return;   // unbalanced exit: ignore
+  load_isr_depth_ = (uint8_t)(load_isr_depth_ - 1);
+  if (load_isr_depth_ == 0) load_isr_acc_ = load_isr_acc_ + (ARM_DWT_CYCCNT - load_isr_start_);
+}
+
+uint32_t loadTakeIsrCycles() {
+  uint32_t pm = readPrimask();
+  __disable_irq();
+  uint32_t c = load_isr_acc_;
+  load_isr_acc_ = 0;
+  if (!pm) __enable_irq();
+  return c;
+}
+
+// Start a new window at `now_ms`, dropping whatever was accumulated.
+void loadRestartWindow(uint32_t now_ms) {
+  for (uint8_t s = 0; s < LOAD_SECTION_COUNT; ++s) load_acc_[s] = 0;
+  load_win_cyc_ = 0;
+  load_win_loops_ = 0;
+  load_win_start_ms_ = now_ms;
+  (void)loadTakeIsrCycles();
+}
+
+void loadPublish(uint32_t now_ms) {
+  uint32_t isr_cyc = loadTakeIsrCycles();
+  const uint64_t win = load_win_cyc_;
+  uint32_t total = 0;
+  for (uint8_t s = 0; s < LOAD_SECTION_COUNT; ++s) {
+    uint64_t idle = (uint64_t)load_win_loops_ * load_min_[s];
+    uint64_t busy = (load_acc_[s] > idle) ? (load_acc_[s] - idle) : 0;
+    uint32_t pm_s = (uint32_t)(busy * 1000ULL / win);   // <= 1000: busy <= acc <= win
+    load.section_permille[s] = (uint16_t)pm_s;
+    total += pm_s;
+  }
+  uint32_t isr_pm = (uint32_t)((uint64_t)isr_cyc * 1000ULL / win);
+  uint32_t win_ms = now_ms - load_win_start_ms_;
+  load.busy_permille = (uint16_t)total;                 // <= 1000: the sections partition the window
+  if (total > load.busy_permille_max) load.busy_permille_max = (uint16_t)total;
+  load.isr_permille  = (uint16_t)(isr_pm > 1000 ? 1000 : isr_pm);
+  load.loops_per_s   = (uint32_t)((uint64_t)load_win_loops_ * F_CPU_ACTUAL / win);
+  load.window_ms     = (uint16_t)(win_ms > 0xFFFF ? 0xFFFF : win_ms);
+  if (load.windows != 0xFFFF) ++load.windows;
+  loadRestartWindow(now_ms);
+}
+}  // namespace
+
+Load load;
+
+void loadMark(uint8_t section) {
+  uint32_t now = ARM_DWT_CYCCNT;
+  uint32_t now_ms = millis();
+  if (!load_started_) {         // the first mark only sets the baseline (skips setup())
+    load_started_ = true;
+    load_last_cyc_ = now;
+    load_last_ms_ = now_ms;
+    loadRestartWindow(now_ms);  // also drops interrupt time from setup()
+    return;
+  }
+  uint32_t d = now - load_last_cyc_;
+  uint32_t d_ms = now_ms - load_last_ms_;
+  load_last_cyc_ = now;
+  load_last_ms_ = now_ms;
+  if (d_ms >= load_max_section_ms) {
+    // One section ran so long that the 32-bit cycle counter may have wrapped
+    // (7.16 s at 600 MHz): a firmware upload, an SD format, panel programming.
+    // The cycle count is not trustworthy, so drop this window and count it.
+    if (load.windows_dropped != 0xFFFF) ++load.windows_dropped;
+    loadRestartWindow(now_ms);
+    return;
+  }
+  load_acc_[section] += d;
+  if (d < load_min_[section]) load_min_[section] = d;
+  load_win_cyc_ += d;
+  if (section == LOAD_OUTPUT) {
+    ++load_win_loops_;
+    if (load_win_cyc_ >= F_CPU_ACTUAL) loadPublish(now_ms);
+  }
+}
+
 void mark(uint8_t op, uint8_t arg) {
   crumb->last_op  = op;
   crumb->op_arg   = arg;
@@ -410,6 +510,7 @@ uint8_t isrEnter(uint8_t id) {
   isr->isr_count = isr->isr_count + 1;
   if (id < ISR_ID_COUNT) isr->cnt[id] = isr->cnt[id] + 1;
   sealIsr();
+  loadIsrEnter();
   if (!pm) __enable_irq();
   return prev;
 }
@@ -419,6 +520,7 @@ void isrExit(uint8_t prev) {
   __disable_irq();
   isr->isr_last = prev;                 // restore, don't clear: the PIT trampoline's marker survives the callback
   sealIsr();
+  loadIsrExit();
   if (!pm) __enable_irq();
 }
 
@@ -451,6 +553,7 @@ uint8_t isrEnterLite(uint8_t id) {
   }
   isr->check0    = isr->check0 ^ d0;
   isr->check_all = isr->check_all ^ dall;
+  loadIsrEnter();
   if (!pm) __enable_irq();
   return prev;
 }
@@ -464,6 +567,7 @@ void isrExitLite(uint8_t prev) {
   isr->isr_last  = prev;
   isr->check0    = isr->check0 ^ (w0 ^ w1);
   isr->check_all = isr->check_all ^ (w0 ^ w1);
+  loadIsrExit();
   if (!pm) __enable_irq();
 }
 

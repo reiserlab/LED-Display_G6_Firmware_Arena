@@ -11,6 +11,9 @@ import pytest
 from .telemetry_codec import (
     FRAME_RECORD_LEN,
     ISR_NAMES,
+    ST_DIO_EDGE,
+    ST_PANEL_REPLY,
+    ST_PANEL_REPLY_RAW,
     ST_PREV_ISR_COUNT,
     ST_SD_LAYOUT,
     ST_SD_READS,
@@ -145,3 +148,33 @@ def test_sd_layout_slow_ctx_and_reads():
     assert e.fields["kind_name"] == "sd_reads_ckpt" and e.fields["reads"] == 30_000 and e.fields["checkpoint"] is True
     (f,) = _block(_state(18, ST_SD_READS, 0x80, 30_000))   # legacy encoding (kind 13, code bit 7) still a checkpoint
     assert f.fields["kind_name"] == "sd_reads" and f.fields["reads"] == 30_000 and f.fields["checkpoint"] is True
+
+
+def test_dio_edge_record_and_overflow_marker():
+    rise, fall, ov = _block(
+        _state(20, ST_DIO_EDGE, 0x83, 7, t_us=1_000_250),      # port 3, level 1, 7th edge
+        _state(21, ST_DIO_EDGE, 0x04, 0xFFFF, t_us=1_000_900),  # port 4, level 0
+        _state(22, ST_DIO_EDGE, 0x40, 2),                       # overflow marker, 2nd episode
+    )
+    assert rise.fields["kind_name"] == "dio_edge"
+    assert (rise.fields["port"], rise.fields["level"], rise.fields["edge_count"]) == (3, 1, 7)
+    assert rise.t_us == 1_000_250, "the record time is the edge time"
+    assert (fall.fields["port"], fall.fields["level"], fall.fields["edge_count"]) == (4, 0, 0xFFFF)
+    assert ov.fields["overflow"] is True and ov.fields["overflow_episodes"] == 2
+    assert "port" not in ov.fields
+
+
+def test_panel_reply_records():
+    first, raw, sat, psram = _block(
+        _state(30, ST_PANEL_REPLY, 17, (2 << 12) | 400),        # panel 17 (0-based), class none, 400 bad replies
+        _state(31, ST_PANEL_REPLY_RAW, 0x40, 0x80 | (0x12 << 8)),
+        _state(32, ST_PANEL_REPLY, 0, (3 << 12) | 0x0FFF),
+        _state(33, ST_PANEL_REPLY, 5, (7 << 12) | 30),
+    )
+    assert first.fields["kind_name"] == "panel_reply"
+    assert (first.fields["panel"], first.fields["reply_class_name"], first.fields["count"]) == (17, "none", 400)
+    assert first.fields["count_saturated"] is False
+    assert raw.fields["kind_name"] == "panel_reply_raw" and raw.fields["raw"] == "408012"
+    assert sat.fields["reply_class_name"] == "mismatch" and sat.fields["count_saturated"] is True
+    assert psram.fields["reply_class_name"] == "psram_mismatch" and psram.fields["count"] == 30
+    assert psram.fields["after_psram"] is True and first.fields["after_psram"] is False

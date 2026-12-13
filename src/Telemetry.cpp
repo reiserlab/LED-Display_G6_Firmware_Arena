@@ -381,9 +381,13 @@ void frame(uint32_t t_us, uint16_t idx, uint16_t pattern,
 }
 
 void state(uint8_t kind, uint8_t code, uint16_t arg) {
+  stateAt(micros(), kind, code, arg);
+}
+
+void stateAt(uint32_t t_us, uint8_t kind, uint8_t code, uint16_t arg) {
   if (!enabled_) return;
   uint8_t rec[kStateRecordLen];
-  buildState(rec, micros(), kind, code, arg);
+  buildState(rec, t_us, kind, code, arg);
   append(rec, kStateRecordLen);
 }
 

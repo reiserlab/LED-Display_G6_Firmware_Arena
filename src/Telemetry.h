@@ -122,6 +122,8 @@
 //         kind 5 ring_overrun  code = 0: arg = records evicted since the last marker
 //                              code = 0xFF: ring disabled, heap collision (arg 0)
 //         kind 6 telemetry     code = SET_TELEMETRY flags, arg = rate (records/s)
+//                              code = 0xED: USB serial input dropped to resynchronize (incomplete or
+//                              unframeable command), arg = first byte of the dropped data
 //         kind 7 sd_open       code = openPattern CE result, arg = pattern_id
 //         kind 8 wdog_context  (boot after a watchdog reset) code = EXC_RETURN & 0xFF,
 //                              arg = xPSR IPSR (bits 0-8) | prior isr_last << 9 (bits 9-15)
@@ -141,6 +143,15 @@
 //                              derive it once same-index SET_FRAME_POSITIONs skip the SD read
 //         kind 14 sd_reads_ckpt every 30 000 reads while a pattern is open: cumulative reads so far = arg << code
 //                              (a lower bound of the final count if the run dies before kind 13)
+//         kind 15 dio_edge     see StateKind below
+//         kind 16 panel_reply  panel reply check (PanelReply.h): the first reply that is not a match is logged at
+//                              once, then at most once per second. code = panel (0-based) of the first such reply
+//                              since the last record, arg bits 15-12 = its class (1 empty, 2 none, 3 mismatch;
+//                              5, 6, 7 = the same after a PSRAM index block), bits 11-0 = min(4095, replies of
+//                              that group since the last record, all panels). The bad replies (1-3) and the
+//                              replies after a PSRAM block (5-7) are two groups, each with its own record
+//         kind 17 panel_reply_raw follows every panel_reply: code = byte 0 of that first reply as received
+//                              (not realigned), arg = byte 1 | byte 2 << 8
 //         sd_slow (kind 4) code byte, since ring v2: bits 0-1 = slowest phase of the read (1 seek,
 //                              2 body read, 3 CRC-trailer read), bit7 = the read returned an error
 // ---------------------------------------------------------------------------
@@ -191,6 +202,11 @@ enum StateKind : uint8_t {
   ST_SD_SLOW_CTX  = 12, // follows sd_slow: code = card errorCode(), arg = errorData() >> 16 (USDHC error bits)
   ST_SD_READS     = 13, // at pattern close/re-open: reads = arg << code (final count for that open)
   ST_SD_READS_CKPT = 14, // every 30k reads while a pattern is open: cumulative so far = arg << code (lower bound if the run dies)
+  ST_DIO_EDGE     = 15, // Digital IO 3/4 input edge (src/DioPair.h): record t_us = time of the EDGE; code bits 2:0 port,
+                        // bit 7 level after the edge, bit 6 overflow marker; arg = port edge count (or overflow episodes)
+  ST_PANEL_REPLY     = 16, // panel reply check (PanelReply.h), rate-limited: code = panel (0-based) of the first reply
+                           // that was not a match, arg = class << 12 | min(4095, such replies since the last record)
+  ST_PANEL_REPLY_RAW = 17, // follows panel_reply: code = byte 0 of that reply as received, arg = byte 1 | byte 2 << 8
 };
 // sd_slow (kind 4) code byte: which phase of readFrame was slowest, + error flag.
 constexpr uint8_t kSdSlowPhaseSeek  = 1;
@@ -256,6 +272,9 @@ void frame(uint32_t t_us, uint16_t idx, uint16_t pattern,
            uint32_t sd_load_us, uint32_t spi_us,
            uint32_t req_age_us, uint8_t superseded, uint8_t flags);
 void state(uint8_t kind, uint8_t code, uint16_t arg);
+// As state(), with a caller-supplied timestamp (an event captured earlier in
+// an interrupt). Such a record can carry a t_us slightly before its neighbors.
+void stateAt(uint32_t t_us, uint8_t kind, uint8_t code, uint16_t arg);
 
 // Drain (GET_TELEMETRY_BLOCK). ack() frees every record with seq <= ack_seq
 // (0xFFFFFFFF = no ack). peek() copies as many WHOLE records as fit in
