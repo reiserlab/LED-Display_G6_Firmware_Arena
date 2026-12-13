@@ -339,6 +339,8 @@ constexpr uint16_t adc_full_scale_counts = (1u << adc_resolution_bits) - 1;  // 
 constexpr float    adc_ref_volts         = 3.3f;
 // Bipolar BNC input range that the OPA2277 front-end maps onto the ADC span
 // (midscale = 0 V). Nominal; per-board offset/scale calibration is F2 (0xA5–0xA7).
+// The real circuit is V_adc = (V_in + 10 V)/6, so this nominal scale reads about
+// +100 mV and +1 % high on an ideal board; the calibration removes it.
 // NOTE: boards without the stage-2 resistor rework (LAB-209) saturate above 0 V.
 constexpr float    mode4_ain_input_range_volts = 10.0f;
 // Unity-gain coupling (G3 heritage, see above) and the Mode 4 input smoother:
@@ -351,39 +353,63 @@ constexpr float    mode4_ain_filter_alpha   = 0.4f;
 constexpr uint8_t  ain_flag_ch1_calibrated = 0x01;  // F2: per-board cal applied to ch 1
 constexpr uint8_t  ain_flag_ch2_calibrated = 0x02;  // F2: per-board cal applied to ch 2
 constexpr uint8_t  ain_flag_12bit          = 0x04;  // raw scale is 12-bit (adc_resolution_bits)
+constexpr uint8_t  ain_flag_ch1_over_range = 0x08;  // this read of ch 1 is at an end of the ADC range (clipped)
+constexpr uint8_t  ain_flag_ch2_over_range = 0x10;  // same for ch 2
+constexpr uint16_t ain_over_range_guard_counts = 32;  // "at an end" = within this many counts of 0 or full scale (a clipped input reads a few counts short of it)
 
 // -----------------------------------------------------------------------------
-// Per-board analog-input calibration (F2, analog-input-plan § 3). Two points per
-// channel, Will's recipe: with nothing on the BNC the input reads the REF102's
-// +10 V through a 10k pull-up (raw_open ≙ +10 000 mV); with a BNC ground cap it
-// reads 0 V (raw_gnd ≙ 0 mV). mV = 10000 × (raw − raw_gnd) / (raw_open − raw_gnd).
-// The record lives in Teensy EEPROM (authoritative — it is a property of THIS
-// board's resistors and reference) and is mirrored as JSON to the SD card for
-// inspection / provenance; the mirror is never read back. Recorded against the
-// 12-bit raw scale (adc_bits is stored and checked on load).
+// Per-board analog-input calibration (F2, analog-input-plan § 3;
+// docs/analog-calibration.md). Two DRIVEN points per channel: a known voltage is
+// applied to the BNC, measured with a meter, and sent with the sample action;
+// the controller stores (mean raw counts, true mV) for each. Calibrated
+// mV = mv0 + (raw - raw0) * (mv1 - mv0) / (raw1 - raw0).
+// An open input cannot be a point: the front end gives V_adc = (V_in + 10 V)/6,
+// so the open input (+10 V through the pull-up) is above the 3.3 V ADC full
+// scale and clips. The usable input range is about -10 V .. +9.8 V.
+// The record lives in Teensy EEPROM (authoritative: it is a property of THIS
+// board + Teensy pair, the Teensy's 3.3 V rail being the ADC reference) and is
+// mirrored as JSON to the SD card for inspection / provenance; the mirror is
+// never read back. Recorded against the 12-bit raw scale (adc_bits is stored
+// and checked on load).
 // -----------------------------------------------------------------------------
-constexpr int      ai_cal_eeprom_addr         = 0;      // record at the start of the 4 KB EEPROM
-constexpr uint8_t  ai_cal_record_version      = 1;
-constexpr uint16_t ai_cal_sample_count        = 256;    // averaged reads per calibration point
-constexpr uint16_t ai_cal_ref_mv              = 10000;  // the open-input reference point
-constexpr uint16_t ai_cal_min_span_counts     = 100;    // raw_open − raw_gnd must exceed this
-// Plausibility of each point at sample time (refused, not stored, otherwise):
-// the open input reads the +10 V reference → top quarter of the 12-bit range;
-// the ground cap reads 0 V → nominally midscale, allow the middle half.
-constexpr uint16_t ai_cal_open_min_counts     = 3072;
-constexpr uint16_t ai_cal_gnd_min_counts      = 1024;
-constexpr uint16_t ai_cal_gnd_max_counts      = 3072;
+// EEPROM map: 0..15 hold the active-rows record (ArenaRows.cpp, two copies at
+// 0 and 8); the calibration record is at 64 with a second copy at 128.
+constexpr int      ai_cal_eeprom_addr         = 64;
+constexpr int      ai_cal_eeprom_addr_b       = 128;
+constexpr uint8_t  ai_cal_record_version      = 2;      // "AIC2": two driven points
+// One calibration point = ai_cal_sample_count conversions spread evenly over
+// ai_cal_sample_window_us (200 ms = a whole number of 50 Hz and 60 Hz cycles).
+constexpr uint16_t ai_cal_sample_count        = 1024;
+constexpr uint32_t ai_cal_sample_window_us    = 200000;
+// A point is refused when any conversion lies within this many counts of
+// either end of the ADC range (about 0.3 V of input): its mean would be biased.
+constexpr uint16_t ai_cal_clip_guard_counts   = 64;
+// Commit checks on the pair of points (refused, nothing stored, otherwise).
+constexpr int32_t  ai_cal_min_span_mv         = 8000;   // |mv1 - mv0| at least this
+// Nominal transfer of the circuit: raw = (V_in + 10 V)/6 / 3.3 V * 4095.
+constexpr float    ai_cal_nominal_mv_per_count = 19800.0f / 4095.0f;          // 4.835
+constexpr float    ai_cal_nominal_zero_counts  = 10000.0f / 19800.0f * 4095.0f;  // 2068.2
+constexpr float    ai_cal_gain_tolerance      = 0.03f;  // gain within +/-3 % of nominal
+constexpr float    ai_cal_zero_tolerance_mv   = 300.0f; // 0 V within +/-300 mV of nominal
 constexpr uint16_t ai_cal_deadband_default_mv = 20;     // Mode 4: |v| below this → 0 fps
 constexpr uint16_t ai_cal_deadband_max_mv     = 2000;
 constexpr char     ai_cal_sd_dir[]  = "/config";
 constexpr char     ai_cal_sd_path[] = "/config/analog_cal.json";
-// SET_ANALOG_CAL (0xA6) actions.
-constexpr uint8_t  ai_cal_action_sample_gnd   = 0;      // sample now as the 0 V (ground cap) point
-constexpr uint8_t  ai_cal_action_sample_open  = 1;      // sample now as the +10 V (open input) point
-constexpr uint8_t  ai_cal_action_set_deadband = 2;      // [mv_lo mv_hi]
-constexpr uint8_t  ai_cal_action_clear        = 0xFF;   // forget this channel's points
-// GET/SET_ANALOG_CAL reply: [version][adc_bits][source][flags] then per channel
-// [valid][raw_open u16 LE][raw_gnd u16 LE][deadband_mv u16 LE] × 2 = 18 bytes.
+// SET_ANALOG_CAL (0xA6) actions: [len A6 ch action args].
+constexpr uint8_t  ai_cal_action_sample_a     = 0;      // [mv i16 LE] sample now as point A; held in RAM
+constexpr uint8_t  ai_cal_action_sample_b     = 1;      // [mv i16 LE] sample now as point B; held in RAM
+constexpr uint8_t  ai_cal_action_set_deadband = 2;      // [mv u16 LE] stored at once
+constexpr uint8_t  ai_cal_action_commit       = 3;      // ([unix time u32 LE]) check the pair, store it
+constexpr uint8_t  ai_cal_action_discard      = 4;      // forget the points held in RAM
+constexpr uint8_t  ai_cal_action_clear        = 0xFF;   // forget this channel's stored points
+// Sample reply (12 B): [ch][point 0|1][mean x16 u16][sd x16 u16][min u16][max u16][n u16].
+// "x16" = counts times 16, so the mean keeps a sub-count fraction.
+constexpr uint8_t  ai_cal_sample_reply_byte_count = 12;
+// GET_ANALOG_CAL reply, also sent for every other accepted SET action (34 B):
+// [version][adc_bits][source][flags] then per channel (15 B)
+// [valid][raw_a x16 u16][mv_a i16][raw_b x16 u16][mv_b i16][deadband_mv u16][unix time u32].
+// flags: bit0 SD mirror written, bit1/bit2 ch1 point A/B held in RAM, bit3/bit4 ch2.
+constexpr uint8_t  ai_cal_reply_byte_count = 34;
 constexpr uint8_t  ai_cal_source_none   = 0;            // defaults (nothing stored / stale scale)
 constexpr uint8_t  ai_cal_source_eeprom = 1;
 constexpr uint8_t  ai_cal_flag_sd_mirror_ok = 0x01;     // the last EEPROM save also reached the SD

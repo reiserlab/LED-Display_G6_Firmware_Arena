@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Analog-input calibration tool (docs/analog-calibration.md).
+
+  analog_cal.py PORT status
+  analog_cal.py PORT read [N]                 mean / sd of N reads of 0xA4 (mV) and 0xA5 (counts)
+  analog_cal.py PORT sample CH A|B MV         sample a point; MV = the meter reading in millivolts
+  analog_cal.py PORT commit CH                check the pair and store it
+  analog_cal.py PORT discard CH
+  analog_cal.py PORT verify CH MV [--log F]   compare the calibrated reading with the meter reading
+  analog_cal.py PORT deadband CH MV
+  analog_cal.py PORT clear CH
+
+The display must be stopped. Points are held in RAM until commit.
+"""
+import json
+import os
+import statistics as st
+import struct
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from tests.transport import SerialTransport  # noqa: E402
+
+GET_AIN, GET_RAW, SET_CAL, GET_CAL, GET_FW = 0xA4, 0xA5, 0xA6, 0xA7, 0xCB
+A_SAMPLE_A, A_SAMPLE_B, A_DEADBAND, A_COMMIT, A_DISCARD, A_CLEAR = 0, 1, 2, 3, 4, 0xFF
+
+
+def parse_record(p):
+    rec = {"version": p[0], "adc_bits": p[1], "source": p[2], "flags": p[3], "ch": []}
+    for i in range(2):
+        v, ra, ma, rb, mb, db, t = struct.unpack("<BHhHhHI", bytes(p[4 + 15 * i:19 + 15 * i]))
+        rec["ch"].append({"valid": v, "raw_a": ra / 16, "mv_a": ma, "raw_b": rb / 16, "mv_b": mb,
+                          "deadband_mv": db, "unix_time": t})
+    return rec
+
+
+def show(rec):
+    print(f"record v{rec['version']}, {rec['adc_bits']}-bit, source {'EEPROM' if rec['source'] else 'none'}, "
+          f"SD copy {'written' if rec['flags'] & 1 else 'not written'}")
+    for i, c in enumerate(rec["ch"]):
+        held = (rec["flags"] >> (1 + 2 * i)) & 3
+        line = f"  Analog In {i + 1}: {'CALIBRATED' if c['valid'] else 'not calibrated'}, deadband {c['deadband_mv']} mV"
+        if c["valid"]:
+            gain = (c["mv_b"] - c["mv_a"]) / (c["raw_b"] - c["raw_a"])
+            line += (f", A = {c['mv_a']} mV at {c['raw_a']:.2f} counts, B = {c['mv_b']} mV at {c['raw_b']:.2f} counts, "
+                     f"{gain:.4f} mV/count, {time.strftime('%Y-%m-%d %H:%M', time.localtime(c['unix_time'])) if c['unix_time'] else 'no date'}")
+        if held:
+            line += f"; held in RAM: {'A' if held & 1 else ''}{'B' if held & 2 else ''}"
+        print(line)
+
+
+def cmd(t, op, data=b""):
+    status, _, payload, _ = t.command(op, data)
+    if status != 0:
+        sys.exit(f"refused (status {status}): {bytes(payload).decode(errors='replace')}")
+    return bytes(payload)
+
+
+def read_stats(t, n):
+    mv, raw, flags = [], [], 0
+    for _ in range(n):
+        a = cmd(t, GET_AIN)
+        mv.append(struct.unpack_from("<hh", a))
+        flags |= a[4] if len(a) > 4 else 0
+        raw.append(struct.unpack("<HH", cmd(t, GET_RAW)))
+    out = []
+    for ch in (0, 1):
+        m = [x[ch] for x in mv]
+        r = [x[ch] for x in raw]
+        out.append({"mv": st.mean(m), "mv_sd": st.pstdev(m), "raw": st.mean(r), "raw_sd": st.pstdev(r),
+                    "calibrated": bool(flags & (1 << ch)), "over_range": bool(flags & (8 << ch))})
+    return out
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    port, verb, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+    log = None
+    if "--log" in args:
+        i = args.index("--log")
+        log = args[i + 1]
+        del args[i:i + 2]
+    needs_ch = verb in ("sample", "commit", "discard", "clear", "deadband", "verify")
+    if needs_ch and (not args or args[0] not in ("1", "2")):
+        sys.exit("CH must be 1 or 2")
+    if verb == "sample" and (len(args) < 3 or args[1].upper() not in ("A", "B")):
+        sys.exit("usage: sample CH A|B MV")
+    if verb in ("verify", "deadband") and len(args) < 2:
+        sys.exit(f"usage: {verb} CH MV")
+    t = SerialTransport(port)
+    t.open()
+    try:
+        fw = cmd(t, GET_FW)[4:12].decode(errors="replace")
+        if verb in ("sample", "commit", "discard", "clear", "deadband"):
+            # Older firmware gives these actions other meanings and stores at
+            # once: never send one before the record says protocol version 2.
+            rec0 = cmd(t, GET_CAL)
+            if len(rec0) != 34 or rec0[0] != 2:
+                sys.exit(f"firmware {fw} does not speak calibration record version 2; nothing sent")
+        if verb == "status":
+            print("firmware", fw)
+            show(parse_record(cmd(t, GET_CAL)))
+        elif verb == "read":
+            for i, s in enumerate(read_stats(t, int(args[0]) if args else 200)):
+                print(f"Analog In {i + 1}: {s['mv']:9.1f} mV (sd {s['mv_sd']:.1f})  {s['raw']:8.2f} counts (sd {s['raw_sd']:.2f})"
+                      f"  {'calibrated' if s['calibrated'] else 'uncalibrated'}{'  OVER RANGE' if s['over_range'] else ''}")
+        elif verb == "sample":
+            ch, pt, mv = int(args[0]), args[1].upper(), int(round(float(args[2])))
+            p = cmd(t, SET_CAL, bytes([ch, A_SAMPLE_B if pt == "B" else A_SAMPLE_A]) + struct.pack("<h", mv))
+            _, _, mean, sd, mn, mx, n = struct.unpack("<BBHHHHH", p)
+            print(f"Analog In {ch} point {pt}: {mv} mV at {mean / 16:.2f} counts (sd {sd / 16:.2f}, min {mn}, max {mx}, n {n}); held in RAM")
+        elif verb == "commit":
+            ch = int(args[0])
+            show(parse_record(cmd(t, SET_CAL, bytes([ch, A_COMMIT]) + struct.pack("<I", int(time.time())))))
+        elif verb in ("discard", "clear"):
+            show(parse_record(cmd(t, SET_CAL, bytes([int(args[0]), A_DISCARD if verb == "discard" else A_CLEAR]))))
+        elif verb == "deadband":
+            show(parse_record(cmd(t, SET_CAL, bytes([int(args[0]), A_DEADBAND]) + struct.pack("<H", int(args[1])))))
+        elif verb == "verify":
+            ch, applied = int(args[0]), float(args[1])
+            s = read_stats(t, 300)[ch - 1]
+            row = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "firmware": fw, "ch": ch, "applied_mv": applied,
+                   "read_mv": round(s["mv"], 1), "residual_mv": round(s["mv"] - applied, 1), "sd_mv": round(s["mv_sd"], 1),
+                   "raw": round(s["raw"], 2), "calibrated": s["calibrated"], "over_range": s["over_range"]}
+            print(f"Analog In {ch}: applied {applied:.0f} mV, read {row['read_mv']} mV, residual {row['residual_mv']:+.1f} mV, "
+                  f"sd {row['sd_mv']} mV{'' if s['calibrated'] else '  (UNCALIBRATED)'}{'  OVER RANGE' if s['over_range'] else ''}")
+            if log:
+                with open(log, "a") as f:
+                    f.write(json.dumps(row) + "\n")
+        else:
+            sys.exit(__doc__)
+    finally:
+        t.close()
+
+
+if __name__ == "__main__":
+    main()

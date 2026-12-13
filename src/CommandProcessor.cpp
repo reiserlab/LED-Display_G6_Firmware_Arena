@@ -1086,15 +1086,21 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // precision measurement until calibrated.
       int16_t mv[2];
       const uint8_t pins[2] = { mode4_ain_pin, ain2_pin };
+      uint8_t flags = ainFlags();
       for (int i = 0; i < 2; ++i) {
-        // Clamp into the int16 wire field: a mis-sampled calibration (small span)
-        // can imply hundreds of volts, which must saturate, not wrap.
-        float v = ainMv((uint8_t)(i + 1), analogRead(pins[i]));
+        const int raw = analogRead(pins[i]);
+        // At an end of the ADC range the input is clipped (an open input reads
+        // +10 V, above the +9.8 V the front end can pass): tell the host.
+        if (raw <= (int)ain_over_range_guard_counts ||
+            raw >= (int)adc_full_scale_counts - (int)ain_over_range_guard_counts) {
+          flags |= (i == 0) ? ain_flag_ch1_over_range : ain_flag_ch2_over_range;
+        }
+        // Clamp into the int16 wire field so an extreme value saturates, not wraps.
+        float v = ainMv((uint8_t)(i + 1), raw);
         if (v > 32767.0f) v = 32767.0f;
         if (v < -32768.0f) v = -32768.0f;
         mv[i] = (int16_t)lroundf(v);
       }
-      uint8_t flags = ainFlags();
       uint8_t payload[5] = {
           (uint8_t)((uint16_t)mv[0]), (uint8_t)((uint16_t)mv[0] >> 8),
           (uint8_t)((uint16_t)mv[1]), (uint8_t)((uint16_t)mv[1] >> 8),
@@ -1118,24 +1124,25 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
     }
 
     case GET_ANALOG_CAL_CMD: {
-      // [01 A7] → the 18-byte calibration record (see ainCalReply).
+      // [01 A7] → the calibration record (see ainCalReply).
       ainCalReply(command_byte);
       break;
     }
 
     case SET_ANALOG_CAL_CMD: {
-      // [len A6 ch action (mv_lo mv_hi)] — two-point calibration + deadband,
-      // persisted to EEPROM (+ SD mirror) on every accepted action. The host
-      // orchestrates the two steps ("unplug the BNC → sample +10 V", "ground cap
-      // → sample 0 V"); the controller samples, validates, stores and applies —
-      // it must own the record because Mode 4 runs on the controller.
+      // [len A6 ch action args] — two driven points per channel + deadband
+      // (constants.h § ai_cal, docs/analog-calibration.md). The host applies a
+      // known voltage and sends its meter reading with a sample action; the
+      // controller samples and holds the point in RAM. Commit checks the pair
+      // and stores it once, so an interrupted calibration leaves the stored
+      // record in force. The controller owns the record because Mode 4 runs here.
       if (claimed_len < 3) {
-        current_source_->sendResponse(command_byte, 1, "Expected [len A6 ch action (mv_lo mv_hi)]");
+        current_source_->sendResponse(command_byte, 1, "Expected [len A6 ch action args]");
         break;
       }
       // Inactive-state operation, like every other SD-writing command: it samples
-      // the very input Mode 4 is following, mutates the record the control loop
-      // reads on every sample, and writes EEPROM + the SD mirror.
+      // the very input Mode 4 is following (blocking for 200 ms), mutates the
+      // record the control loop reads on every sample, and writes EEPROM + SD.
       if (state_ != ArenaState::ALL_OFF) {
         current_source_->sendResponse(command_byte, CE_DISPLAY_ACTIVE,
                                       "Stop display before analog calibration");
@@ -1153,34 +1160,77 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       }
       AinCalChannel &c = ain_cal_.ch[ch - 1];
       const uint8_t pin = (ch == 1) ? mode4_ain_pin : ain2_pin;
+      bool save = false;
+      bool replied = false;
+      const AinCalChannel before = c;                       // restored if the save fails
+      const uint8_t pending_before = ain_pending_mask_[ch - 1];
       switch (action) {
-        case ai_cal_action_sample_gnd: {
-          // 0 V sits at midscale nominally (±10 V → 0..3.3 V); a point far from
-          // it means the ground cap is not fitted, a source is connected, or the
-          // board lacks the LAB-209 rework (0 V then reads near full scale).
-          uint16_t r = ainSampleRawAveraged(pin, ai_cal_sample_count);
-          if (r < ai_cal_gnd_min_counts || r > ai_cal_gnd_max_counts) {
-            current_source_->sendResponse(command_byte, 1,
-                "0 V point implausible (expect mid-range counts): ground cap fitted? un-reworked board (LAB-209)?");
+        case ai_cal_action_sample_a:
+        case ai_cal_action_sample_b: {
+          if (claimed_len < 5) {
+            current_source_->sendResponse(command_byte, 1, "sample needs the applied voltage [mv_lo mv_hi]");
             return;
           }
-          c.raw_gnd = r;
-          c.valid = ainCalValidate(c) ? 1 : 0;
-          break;
-        }
-        case ai_cal_action_sample_open: {
-          // The open input reads the +10 V reference through the pull-up → near
-          // full scale; anything lower means something is still connected.
-          uint16_t r = ainSampleRawAveraged(pin, ai_cal_sample_count);
-          if (r < ai_cal_open_min_counts) {
-            current_source_->sendResponse(command_byte, 1,
-                "+10 V point implausible (expect near full scale): is the BNC really open?");
+          int16_t mv = (int16_t)((uint16_t)buf[pos] | ((uint16_t)buf[pos + 1] << 8));
+          const uint8_t pt = (action == ai_cal_action_sample_b) ? 1 : 0;
+          // A new sample replaces the held point; if it is refused, nothing is
+          // held for this point, so an older sample cannot be committed by mistake.
+          ain_pending_mask_[ch - 1] &= (uint8_t)~(1u << pt);
+          AinSampleStats st;
+          ainSampleStats(pin, st);
+          if (st.min < ai_cal_clip_guard_counts ||
+              st.max > (uint16_t)(adc_full_scale_counts - ai_cal_clip_guard_counts)) {
+            // At or near an end of the ADC range the mean is biased (an open
+            // input, or more than about +9.5 V, clips at full scale).
+            char msg[72];
+            snprintf(msg, sizeof(msg), "input clipped (min %u max %u counts): point not taken",
+                     (unsigned)st.min, (unsigned)st.max);
+            current_source_->sendResponse(command_byte, 1, msg);
             return;
           }
-          c.raw_open = r;
-          c.valid = ainCalValidate(c) ? 1 : 0;
+          ain_pending_[ch - 1][pt].raw_x16 = st.mean_x16;
+          ain_pending_[ch - 1][pt].mv = mv;
+          ain_pending_mask_[ch - 1] |= (uint8_t)(1u << pt);
+          uint8_t r[ai_cal_sample_reply_byte_count] = {
+              ch, pt,
+              (uint8_t)st.mean_x16, (uint8_t)(st.mean_x16 >> 8),
+              (uint8_t)st.sd_x16,   (uint8_t)(st.sd_x16 >> 8),
+              (uint8_t)st.min,      (uint8_t)(st.min >> 8),
+              (uint8_t)st.max,      (uint8_t)(st.max >> 8),
+              (uint8_t)st.n,        (uint8_t)(st.n >> 8),
+          };
+          current_source_->sendResponse(command_byte, 0, r, sizeof(r));
+          DBG_PRINTF("[cmd] set-analog-cal ch=%u point %c = %d mV at %u/16 counts (sd %u/16)\n",
+                     (unsigned)ch, pt ? 'B' : 'A', (int)mv, (unsigned)st.mean_x16, (unsigned)st.sd_x16);
+          replied = true;
           break;
         }
+        case ai_cal_action_commit: {
+          if (ain_pending_mask_[ch - 1] != 0x03) {
+            current_source_->sendResponse(command_byte, 1, "commit needs both points sampled (A and B)");
+            return;
+          }
+          const AinCalPoint &a = ain_pending_[ch - 1][0];
+          const AinCalPoint &b = ain_pending_[ch - 1][1];
+          if (const char *why = ainCalPairProblem(a, b)) {
+            current_source_->sendResponse(command_byte, 1, why);
+            return;
+          }
+          c.p[0] = a;
+          c.p[1] = b;
+          c.valid = 1;
+          c.unix_time = 0;
+          if (claimed_len >= 7) {
+            c.unix_time = (uint32_t)buf[pos] | ((uint32_t)buf[pos + 1] << 8) |
+                          ((uint32_t)buf[pos + 2] << 16) | ((uint32_t)buf[pos + 3] << 24);
+          }
+          ain_pending_mask_[ch - 1] = 0;
+          save = true;
+          break;
+        }
+        case ai_cal_action_discard:
+          ain_pending_mask_[ch - 1] = 0;
+          break;
         case ai_cal_action_set_deadband: {
           if (claimed_len < 5) {
             current_source_->sendResponse(command_byte, 1, "deadband needs [mv_lo mv_hi]");
@@ -1192,27 +1242,37 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
             return;
           }
           c.deadband_mv = mv;
+          save = true;
           break;
         }
         case ai_cal_action_clear:
           c.valid = 0;
-          c.raw_open = 0;
-          c.raw_gnd = 0;
+          c.p[0] = AinCalPoint{};
+          c.p[1] = AinCalPoint{};
+          c.unix_time = 0;
+          ain_pending_mask_[ch - 1] = 0;
+          save = true;
           break;
         default:
           current_source_->sendResponse(
-              command_byte, 1, "action must be 0=sample 0V 1=sample +10V 2=deadband 0xFF=clear");
+              command_byte, 1, "action: 0/1 sample A/B, 2 deadband, 3 commit, 4 discard, 0xFF clear");
           return;
       }
-      ain_cal_.adc_bits = adc_resolution_bits;
-      if (!ainCalSave()) {
-        current_source_->sendResponse(command_byte, 1, "EEPROM write failed");
-        return;
+      if (save) {
+        ain_cal_.adc_bits = adc_resolution_bits;
+        if (!ainCalSave()) {
+          // Nothing changes on a failed save: the calibration in force and the
+          // held points stay as they were, so the host can retry.
+          c = before;
+          ain_pending_mask_[ch - 1] = pending_before;
+          current_source_->sendResponse(command_byte, 1, "EEPROM write failed");
+          return;
+        }
       }
+      if (replied) break;
       ainCalReply(command_byte);
-      DBG_PRINTF("[cmd] set-analog-cal ch=%u action=%u -> valid=%u open=%u gnd=%u db=%u mV\n",
-                 (unsigned)ch, (unsigned)action, (unsigned)c.valid, (unsigned)c.raw_open,
-                 (unsigned)c.raw_gnd, (unsigned)c.deadband_mv);
+      DBG_PRINTF("[cmd] set-analog-cal ch=%u action=%u -> valid=%u db=%u mV\n",
+                 (unsigned)ch, (unsigned)action, (unsigned)c.valid, (unsigned)c.deadband_mv);
       break;
     }
 
@@ -2691,14 +2751,13 @@ void CommandProcessor::servicePsramPlay() {
 // ── per-board analog-input calibration (F2) ───────────────────────────────────
 
 void CommandProcessor::ainCalDefaults() {
-  memcpy(ain_cal_.magic, "AIC1", 4);
+  memcpy(ain_cal_.magic, "AIC2", 4);
   ain_cal_.version  = ai_cal_record_version;
   ain_cal_.adc_bits = adc_resolution_bits;
   for (int i = 0; i < 2; ++i) {
-    ain_cal_.ch[i].valid = 0;
-    ain_cal_.ch[i].raw_open = 0;
-    ain_cal_.ch[i].raw_gnd = 0;
+    ain_cal_.ch[i] = AinCalChannel{};
     ain_cal_.ch[i].deadband_mv = ai_cal_deadband_default_mv;
+    ain_pending_mask_[i] = 0;
   }
   ain_cal_.crc = 0;
   ain_cal_source_ = ai_cal_source_none;
@@ -2710,27 +2769,35 @@ static uint16_t ainCalCrc(const void *rec, size_t len_without_crc) {
 }
 
 void CommandProcessor::ainCalLoad() {
+  // Two copies, A then B (as ArenaRows): take A if it checks out, else B.
+  static_assert(sizeof(AinCalRecord) <= (size_t)(ai_cal_eeprom_addr_b - ai_cal_eeprom_addr),
+                "calibration record copies overlap");
   AinCalRecord r;
-  EEPROM.get(ai_cal_eeprom_addr, r);
   const size_t body = sizeof(AinCalRecord) - sizeof(uint16_t);
-  bool ok = memcmp(r.magic, "AIC1", 4) == 0 && r.version == ai_cal_record_version &&
-            r.crc == ainCalCrc(&r, body);
+  bool ok = false;
+  for (int addr : { ai_cal_eeprom_addr, ai_cal_eeprom_addr_b }) {
+    EEPROM.get(addr, r);
+    ok = memcmp(r.magic, "AIC2", 4) == 0 && r.version == ai_cal_record_version &&
+         r.crc == ainCalCrc(&r, body);
+    if (ok) break;
+  }
   if (ok && r.adc_bits != adc_resolution_bits) {
-    // Points were taken at another raw scale (F1 moved 10 → 12 bit): the mV
-    // math would be wrong, so drop the points but keep the deadbands.
+    // Points were taken at another raw scale: the mV math would be wrong, so
+    // drop the points but keep the deadbands.
     DBG_PRINTF("[ain] cal record is %u-bit, firmware is %u-bit — points discarded\n",
                (unsigned)r.adc_bits, (unsigned)adc_resolution_bits);
     for (int i = 0; i < 2; ++i) r.ch[i].valid = 0;
     r.adc_bits = adc_resolution_bits;
   }
   if (ok) {
-    // A stored record is only as trustworthy as its points: re-check them so a
-    // half-done or otherwise implausible calibration written earlier never
-    // steers Mode 4 after a reboot.
+    // A stored record is only as trustworthy as its points: re-check each pair
+    // so a damaged or implausible calibration never steers Mode 4 after a reboot.
     for (int i = 0; i < 2; ++i) {
-      if (r.ch[i].valid && !ainCalValidate(r.ch[i])) {
-        DBG_PRINTF("[ain] cal ch%d points implausible (open=%u gnd=%u) — dropped\n", i + 1,
-                   (unsigned)r.ch[i].raw_open, (unsigned)r.ch[i].raw_gnd);
+      if (r.ch[i].deadband_mv > ai_cal_deadband_max_mv) r.ch[i].deadband_mv = ai_cal_deadband_default_mv;
+      if (!r.ch[i].valid) continue;
+      if (const char *why = ainCalPairProblem(r.ch[i].p[0], r.ch[i].p[1])) {
+        DBG_PRINTF("[ain] cal ch%d dropped: %s\n", i + 1, why);
+        (void)why;
         r.ch[i].valid = 0;
       }
     }
@@ -2739,10 +2806,9 @@ void CommandProcessor::ainCalLoad() {
     ain_cal_ = r;
     ain_cal_source_ = ai_cal_source_eeprom;
     ain_cal_mirror_ok_ = false;  // unknown until the next save
-    DBG_PRINTF("[ain] cal loaded: ch1 valid=%u open=%u gnd=%u db=%u | ch2 valid=%u open=%u gnd=%u db=%u\n",
-               (unsigned)r.ch[0].valid, (unsigned)r.ch[0].raw_open, (unsigned)r.ch[0].raw_gnd,
-               (unsigned)r.ch[0].deadband_mv, (unsigned)r.ch[1].valid, (unsigned)r.ch[1].raw_open,
-               (unsigned)r.ch[1].raw_gnd, (unsigned)r.ch[1].deadband_mv);
+    DBG_PRINTF("[ain] cal loaded: ch1 valid=%u db=%u | ch2 valid=%u db=%u\n",
+               (unsigned)r.ch[0].valid, (unsigned)r.ch[0].deadband_mv,
+               (unsigned)r.ch[1].valid, (unsigned)r.ch[1].deadband_mv);
   } else {
     ainCalDefaults();
     DBG_PRINTF("[ain] no calibration record in EEPROM — nominal ±10 V scale\n");
@@ -2750,13 +2816,17 @@ void CommandProcessor::ainCalLoad() {
 }
 
 bool CommandProcessor::ainCalSave() {
-  memcpy(ain_cal_.magic, "AIC1", 4);
+  memcpy(ain_cal_.magic, "AIC2", 4);
   ain_cal_.version = ai_cal_record_version;
   ain_cal_.crc = ainCalCrc(&ain_cal_, sizeof(AinCalRecord) - sizeof(uint16_t));
-  EEPROM.put(ai_cal_eeprom_addr, ain_cal_);  // put() writes only changed bytes
-  AinCalRecord back;
-  EEPROM.get(ai_cal_eeprom_addr, back);
-  if (memcmp(&back, &ain_cal_, sizeof(AinCalRecord)) != 0) return false;
+  // Copy A completely, then copy B: a reset during A leaves B (the old record),
+  // a reset during B leaves A (the new one). put() writes only changed bytes.
+  for (int addr : { ai_cal_eeprom_addr, ai_cal_eeprom_addr_b }) {
+    EEPROM.put(addr, ain_cal_);
+    AinCalRecord back;
+    EEPROM.get(addr, back);
+    if (memcmp(&back, &ain_cal_, sizeof(AinCalRecord)) != 0) return false;
+  }
   ain_cal_source_ = ai_cal_source_eeprom;
   ain_cal_mirror_ok_ = ainCalMirrorSd();
   return true;
@@ -2769,45 +2839,77 @@ bool CommandProcessor::ainCalMirrorSd() {
   SD.remove(ai_cal_sd_path);
   File f = SD.open(ai_cal_sd_path, FILE_WRITE);
   if (!f) return false;
-  f.printf("{\"version\":%u,\"adc_bits\":%u,\"ref_mv\":%u,\"channels\":[",
-           (unsigned)ain_cal_.version, (unsigned)ain_cal_.adc_bits, (unsigned)ai_cal_ref_mv);
+  bool ok = f.printf("{\"version\":%u,\"adc_bits\":%u,\"raw_scale\":16,\"channels\":[",
+                     (unsigned)ain_cal_.version, (unsigned)ain_cal_.adc_bits) > 0;
   for (int i = 0; i < 2; ++i) {
     const AinCalChannel &c = ain_cal_.ch[i];
-    f.printf("%s{\"ch\":%d,\"valid\":%u,\"raw_open\":%u,\"raw_gnd\":%u,\"deadband_mv\":%u}",
-             i ? "," : "", i + 1, (unsigned)c.valid, (unsigned)c.raw_open, (unsigned)c.raw_gnd,
-             (unsigned)c.deadband_mv);
+    ok &= f.printf("%s{\"ch\":%d,\"valid\":%u,\"raw_a_x16\":%u,\"mv_a\":%d,\"raw_b_x16\":%u,\"mv_b\":%d,"
+             "\"deadband_mv\":%u,\"unix_time\":%lu}",
+             i ? "," : "", i + 1, (unsigned)c.valid, (unsigned)c.p[0].raw_x16, (int)c.p[0].mv,
+             (unsigned)c.p[1].raw_x16, (int)c.p[1].mv, (unsigned)c.deadband_mv,
+             (unsigned long)c.unix_time) > 0;
   }
-  f.printf("]}\n");
+  ok &= f.printf("]}\n") > 0;
   f.close();
-  return true;
+  return ok;
 }
 
-bool CommandProcessor::ainCalValidate(const AinCalChannel &c) const {
-  // Both points sampled AND plausible — the same bands the sample actions
-  // enforce, plus the ADC range — so a half-done calibration (open point
-  // taken, raw_gnd still 0 from init: the span looks real but the zero is
-  // ~2000 counts off) or a corrupt stored record never applies. An
-  // un-reworked board (LAB-209) saturates near full scale for BOTH points →
-  // span ≈ 0 → stays invalid, by design. A channel calibrated one point at a
-  // time can still pair an old point with a new one; that is the AIC1 model.
-  return c.raw_gnd >= ai_cal_gnd_min_counts && c.raw_gnd <= ai_cal_gnd_max_counts &&
-         c.raw_open >= ai_cal_open_min_counts && c.raw_open <= adc_full_scale_counts &&
-         c.raw_open > c.raw_gnd &&
-         (uint16_t)(c.raw_open - c.raw_gnd) >= ai_cal_min_span_counts;
+const char *CommandProcessor::ainCalPairProblem(const AinCalPoint &a, const AinCalPoint &b) {
+  // The pair must span enough of the range and imply a gain and a zero near
+  // the circuit's nominal values. Anything else is a mistyped voltage, leads
+  // not swapped for the negative point, or a board fault — never stored.
+  const int32_t dmv = (int32_t)b.mv - (int32_t)a.mv;
+  const int32_t draw_x16 = (int32_t)b.raw_x16 - (int32_t)a.raw_x16;
+  if (dmv > -ai_cal_min_span_mv && dmv < ai_cal_min_span_mv) return "points too close: need at least 8 V between them";
+  if (draw_x16 == 0) return "both points read the same counts";
+  const float mv_per_count = (float)dmv * 16.0f / (float)draw_x16;
+  if (mv_per_count < ai_cal_nominal_mv_per_count * (1.0f - ai_cal_gain_tolerance) ||
+      mv_per_count > ai_cal_nominal_mv_per_count * (1.0f + ai_cal_gain_tolerance)) {
+    return "gain off nominal by more than 3 %: voltage mistyped, leads not swapped, or board fault";
+  }
+  const float zero_mv = (float)a.mv + mv_per_count * (ai_cal_nominal_zero_counts - (float)a.raw_x16 / 16.0f);
+  if (zero_mv < -ai_cal_zero_tolerance_mv || zero_mv > ai_cal_zero_tolerance_mv) {
+    return "zero off nominal by more than 300 mV: voltage mistyped or board fault";
+  }
+  return nullptr;
 }
 
-uint16_t CommandProcessor::ainSampleRawAveraged(uint8_t pin, uint16_t n) const {
-  uint32_t acc = 0;
-  for (uint16_t i = 0; i < n; ++i) acc += (uint32_t)analogRead(pin);
-  return (uint16_t)((acc + n / 2) / n);
+void CommandProcessor::ainSampleStats(uint8_t pin, AinSampleStats &out) const {
+  // ai_cal_sample_count conversions paced evenly over ai_cal_sample_window_us.
+  // Blocks for the window (200 ms): only called with the display stopped.
+  const uint32_t period_us = ai_cal_sample_window_us / ai_cal_sample_count;
+  uint32_t sum = 0;
+  uint64_t sum_sq = 0;
+  uint16_t mn = 0xFFFF, mx = 0;
+  const uint32_t t0 = micros();
+  for (uint16_t i = 0; i < ai_cal_sample_count; ++i) {
+    while ((uint32_t)(micros() - t0) < (uint32_t)i * period_us) {}
+    const uint16_t r = (uint16_t)analogRead(pin);
+    sum += r;
+    sum_sq += (uint32_t)r * r;
+    if (r < mn) mn = r;
+    if (r > mx) mx = r;
+  }
+  const double n = (double)ai_cal_sample_count;
+  const double mean = (double)sum / n;
+  double var = (double)sum_sq / n - mean * mean;
+  if (var < 0.0) var = 0.0;
+  double sd16 = sqrt(var) * 16.0;
+  if (sd16 > 65535.0) sd16 = 65535.0;
+  out.mean_x16 = (uint16_t)lround(mean * 16.0);
+  out.sd_x16 = (uint16_t)lround(sd16);
+  out.min = mn;
+  out.max = mx;
+  out.n = ai_cal_sample_count;
 }
 
 float CommandProcessor::ainMv(uint8_t ch, int raw) const {
   const AinCalChannel &c = ain_cal_.ch[(ch == 2) ? 1 : 0];
   if (c.valid) {
-    // Two-point line through (raw_gnd, 0 mV) and (raw_open, +10 000 mV).
-    float a = (float)ai_cal_ref_mv / (float)(c.raw_open - c.raw_gnd);
-    return a * ((float)raw - (float)c.raw_gnd);
+    // Line through the two committed points (raw in counts x 16).
+    const float a = (float)((int32_t)c.p[1].mv - (int32_t)c.p[0].mv) /
+                    (float)((int32_t)c.p[1].raw_x16 - (int32_t)c.p[0].raw_x16);
+    return (float)c.p[0].mv + a * ((float)raw * 16.0f - (float)c.p[0].raw_x16);
   }
   return ainVoltsFromRaw(raw) * 1000.0f;  // nominal ±10 V scale
 }
@@ -2824,18 +2926,23 @@ uint8_t CommandProcessor::ainFlags() const {
 }
 
 void CommandProcessor::ainCalReply(uint8_t command_byte) {
-  uint8_t p[18];
+  uint8_t p[ai_cal_reply_byte_count];
   p[0] = ain_cal_.version;
   p[1] = ain_cal_.adc_bits;
   p[2] = ain_cal_source_;
-  p[3] = ain_cal_mirror_ok_ ? ai_cal_flag_sd_mirror_ok : 0;
+  p[3] = (uint8_t)((ain_cal_mirror_ok_ ? ai_cal_flag_sd_mirror_ok : 0) |
+                   ((ain_pending_mask_[0] & 0x03) << 1) | ((ain_pending_mask_[1] & 0x03) << 3));
   for (int i = 0; i < 2; ++i) {
     const AinCalChannel &c = ain_cal_.ch[i];
-    uint8_t *q = p + 4 + i * 7;
+    uint8_t *q = p + 4 + i * 15;
     q[0] = c.valid;
-    q[1] = (uint8_t)c.raw_open;    q[2] = (uint8_t)(c.raw_open >> 8);
-    q[3] = (uint8_t)c.raw_gnd;     q[4] = (uint8_t)(c.raw_gnd >> 8);
-    q[5] = (uint8_t)c.deadband_mv; q[6] = (uint8_t)(c.deadband_mv >> 8);
+    q[1] = (uint8_t)c.p[0].raw_x16;      q[2] = (uint8_t)(c.p[0].raw_x16 >> 8);
+    q[3] = (uint8_t)(uint16_t)c.p[0].mv; q[4] = (uint8_t)((uint16_t)c.p[0].mv >> 8);
+    q[5] = (uint8_t)c.p[1].raw_x16;      q[6] = (uint8_t)(c.p[1].raw_x16 >> 8);
+    q[7] = (uint8_t)(uint16_t)c.p[1].mv; q[8] = (uint8_t)((uint16_t)c.p[1].mv >> 8);
+    q[9] = (uint8_t)c.deadband_mv;       q[10] = (uint8_t)(c.deadband_mv >> 8);
+    q[11] = (uint8_t)c.unix_time;        q[12] = (uint8_t)(c.unix_time >> 8);
+    q[13] = (uint8_t)(c.unix_time >> 16); q[14] = (uint8_t)(c.unix_time >> 24);
   }
   current_source_->sendResponse(command_byte, 0, p, sizeof(p));
 }

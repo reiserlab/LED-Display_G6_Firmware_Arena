@@ -197,7 +197,8 @@ def test_get_analog_in_shape(transport, io_restore):
     assert len(payload) == 5, f"expected two int16 LE mV + flags, got {len(payload)}B"
     a1, a2, flags = struct.unpack("<hhB", bytes(payload))
     assert flags & 0x04, f"expected the 12-bit flag set, got flags=0x{flags:02x}"
-    assert not (flags & ~0x07), f"unknown flag bits set: 0x{flags:02x}"
+    # 0x08 / 0x10: the channel is at an end of the ADC range (an open input clips).
+    assert not (flags & ~0x1F), f"unknown flag bits set: 0x{flags:02x}"
     # Front-end maps ±10 V full scale (nominal, uncalibrated) — range-check only
     # (a floating input reads ≈ +10 V from the 10k pull-up to the 10 V reference;
     # an un-reworked board (LAB-209) saturates high for any input above 0 V).
