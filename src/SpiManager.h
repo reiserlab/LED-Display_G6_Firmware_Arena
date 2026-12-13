@@ -98,12 +98,20 @@ class SpiManager {
 
   // Runtime SPI timing — all derived from spi_clock_hz_; updated together by
   // setSpiClockMhz() so the invariant (delays == f(clock)) always holds.
+  // One exception: short blocks have a fixed minimum hold (csHoldNsFor).
   uint32_t spi_clock_hz_      = AC::constants::spi_clock_speed;
   // SCK rate each bus last ran at; 0 = never (see beginBus).
   uint32_t bus_clock_hz_[AC::constants::region_count_per_frame] = {};
   void beginBus(uint8_t r, const SPISettings &settings);
   uint32_t cs_setup_delay_ns_ = AC::constants::cs_setup_delay_ns;
   uint32_t cs_hold_delay_ns_  = AC::constants::cs_hold_delay_ns;
+  // Hold for a frame block of this size: short blocks get at least
+  // cs_hold_short_block_ns (constants.h), so the panel sees the pulse.
+  uint32_t csHoldNsFor(uint16_t block_byte_count) const {
+    using namespace AC::constants;
+    return (block_byte_count <= cs_hold_short_block_max_bytes && cs_hold_short_block_ns > cs_hold_delay_ns_)
+               ? cs_hold_short_block_ns : cs_hold_delay_ns_;
+  }
   uint32_t frames_sent_       = 0;
   uint32_t armed_hz_          = 0;   // refresh rate the PIT channel is running at; 0 = disarmed
   int16_t  framescan_pin_a_   = -1;  // frame-scan gate pins (setFramescanGatePins)

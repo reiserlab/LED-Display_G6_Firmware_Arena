@@ -132,6 +132,20 @@ constexpr uint32_t cs_setup_delay_ns
 constexpr uint32_t cs_hold_delay_ns
     = (uint32_t)((1'000'000'000ULL * cs_hold_sck_periods)  / spi_clock_speed);
 
+// Minimum SCK-to-CS hold for SHORT frame blocks (the 4- and 5-byte PSRAM index
+// blocks). The panel finds a transaction by polling its chip-select level
+// from one core; a 5-byte block at 25 MHz holds the line low for under 3 us,
+// and a panel that is away from that loop for longer never sees the pulse
+// and appends the next block to this one: a 10-byte message, PE03, a 3 s
+// error glyph (arena bench 2026-12-13: about one glyph per 8000 blocks at
+// 25 MHz, on every panel). A 53- or 203-byte block is low for 17 us or 65 us
+// and does not show it. 0 = no extra hold.
+#ifndef CS_HOLD_SHORT_BLOCK_NS
+#define CS_HOLD_SHORT_BLOCK_NS 50000
+#endif
+constexpr uint32_t cs_hold_short_block_ns = CS_HOLD_SHORT_BLOCK_NS;
+constexpr uint16_t cs_hold_short_block_max_bytes = 8;
+
 // Panel power-up settle delay: how long SpiManager::begin() waits, before
 // touching the SPI peripherals or any CS line, so panel-side supplies have
 // time to come up. Closes the electrical issue where the controller starts

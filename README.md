@@ -145,6 +145,18 @@ again. A command set for experiments comes with the panel storage work.
 - The latest index wins: a command that arrives before the previous index
   was sent replaces it. A host that steps faster than the refresh rate skips
   frames.
+- **Long chip-select hold for these blocks.** A 5-byte block at 25 MHz keeps
+  chip-select low for under 3 µs, and a panel sometimes misses so short a
+  pulse: it then reads two blocks as one message, shows `PE03` for 3 s and
+  ignores the replay meanwhile (bench 2026-12-13: about one glyph per 8000
+  blocks, on every panel). The controller therefore holds chip-select low for
+  at least 50 µs after a block of 8 bytes or less (`CS_HOLD_SHORT_BLOCK_NS` in
+  `constants.h`; 0 = off). Pixel frames are not affected. The cost is 50 µs
+  per panel set per frame: 0.5 ms with 10 sets, 1.2 ms with 24, so a PSRAM
+  replay cannot run faster than about 1500 Hz (10 sets) or 700 Hz (24 sets),
+  and a higher refresh rate is accepted but not reached. In the non-blocking
+  build the hold is a busy wait in the DMA interrupt (50 µs each). Tested at
+  400 Hz. The panel-side fix (latch the chip-select edge) would let this go.
 - `PSRAM_PLAY` (0x3B, controller-side auto-advance through `start`, `count`
   at `fps`) was removed with the same change; it now answers as an unknown
   command. The value is retired, not free.
@@ -680,7 +692,7 @@ Each checked reply falls in one class:
 | empty | 1 | `81 00 00`: the panel rejected the previous block (parity, length, unknown command, or its error display was up), restarted, or had not finished handling the block when the next transaction began |
 | none | 2 | the first 4 received bytes are all `00` or all `FF`: nothing drove the return line (no panel, no power, a return-path fault) |
 | mismatch | 3 | anything else: the panel confirmed a different message than was sent, or the reply was corrupted |
-| psram_empty, psram_none, psram_mismatch | 5, 6, 7 | the same three classes (value + 4) when the previous block was a 4- or 5-byte PSRAM index block. Counted apart and **not error counts**: the reply to these short blocks does not line up with the expected bytes (Known limits, below) |
+| psram_empty, psram_none, psram_mismatch | 5, 6, 7 | the same three classes (value + 4) when the previous block was a 4- or 5-byte PSRAM index block. Counted apart from the pixel-frame classes. For the 5-byte block (0x60 to 0x63, the only one this firmware sends) they are error counts like the others; for the old 4-byte block the reply does not line up (Known limits, below) |
 
 A match says the panel accepted a block with this command and CRC-8. It does
 not identify the transaction (a panel that confirms the same block twice looks
@@ -715,12 +727,15 @@ send of the performance branch):
   wrong frames. At 30 MHz no reply matches and most read like the empty
   reply, so the panels may reject the frames there. Use the counters as
   error counts at 20 and 25 MHz only.
-- **PSRAM playback.** The reply to a 4- or 5-byte PSRAM index block does not
-  line up with the expected bytes, so nearly all of them land in the
-  `psram_*` counters, which are not error counts. Each panel also returns one
-  or two `empty` replies when PSRAM playback starts and one when it stops;
-  these are counted as bad replies. Whether the panel or the check causes
-  them is open.
+- **PSRAM playback.** The reply to the 5-byte index-plus-duty block (0x60 to
+  0x63) lines up: every reply is a `match` at 25 MHz, 400 Hz (2026-12-13,
+  960,000 replies in a 120 s replay and 100 interleaved 8 s trials with the
+  non-blocking send, 65 trials with the blocking send, all with the 50 µs
+  chip-select hold). A `psram_empty` then means the
+  panel did not take the block, most often because an error glyph was up: a
+  stored-frame index out of range gives `PE05` and about 3 s of
+  `psram_empty` on every panel. The reply to the old 4-byte block (0x50 to
+  0x53, no longer sent) lined up for about one reply in five only.
 - **Empty positions** need a valid inventory (above) to stay out of the
   `none` count.
 

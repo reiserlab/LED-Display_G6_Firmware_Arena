@@ -68,7 +68,7 @@ bool SpiManager::startFrame(const uint8_t *frame_buf, uint16_t block_byte_count)
 }
 
 void SpiManager::asyncEndSet() {
-  delayNanoseconds(cs_hold_delay_ns_);
+  delayNanoseconds(csHoldNsFor(async_blk_));
   digitalWriteFast(async_cs_, HIGH);
   endPanelSetTransaction();
 }
@@ -400,7 +400,7 @@ bool SpiManager::transferSinglePanel(uint8_t panel_index, const uint8_t *copi,
   // Teensy 3-arg transfer takes a non-const tx buffer (it only reads it when a
   // retbuf is supplied) — const_cast as transferPanelSet does.
   region->transfer(const_cast<uint8_t *>(copi), cipo, len);
-  delayNanoseconds(cs_hold_delay_ns_);
+  delayNanoseconds(csHoldNsFor(len > 0xFFFF ? (uint16_t)0xFFFF : (uint16_t)len));  // a short message needs the long hold too
   digitalWriteFast(cs, HIGH);
   region->endTransaction();
   // The next frame's reply from this panel confirms this message, not a frame
@@ -481,7 +481,7 @@ void SpiManager::transferFrame(const uint8_t *frame_buf,
     // the PL022 shift-register-to-FIFO transfer for the final byte AND a
     // few polling-loop iterations on the peripheral to actually drain the FIFO
     // before the peripheral sees cs_pin go HIGH and exits its read loop.
-    delayNanoseconds(cs_hold_delay_ns_);
+    delayNanoseconds(csHoldNsFor(block_byte_count));
     digitalWriteFast(ps.cs_pin, HIGH);
     endPanelSetTransaction();
     if (check) {
