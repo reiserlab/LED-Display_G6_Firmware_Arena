@@ -14,6 +14,7 @@ from .telemetry_codec import (
     ST_DIO_EDGE,
     ST_PANEL_REPLY,
     ST_PANEL_REPLY_RAW,
+    ST_AIN_SAMPLE,
     ST_PREV_ISR_COUNT,
     ST_SD_LAYOUT,
     ST_SD_READS,
@@ -178,3 +179,16 @@ def test_panel_reply_records():
     assert sat.fields["reply_class_name"] == "mismatch" and sat.fields["count_saturated"] is True
     assert psram.fields["reply_class_name"] == "psram_mismatch" and psram.fields["count"] == 30
     assert psram.fields["after_psram"] is True and first.fields["after_psram"] is False
+
+
+def test_ain_sample_records():
+    a, b, c = _block(
+        _state(40, ST_AIN_SAMPLE, 0x81, 5502, t_us=2_000_000),             # channel 1, calibrated, +5.502 V
+        _state(41, ST_AIN_SAMPLE, 0x82, (-5502) & 0xFFFF, t_us=2_000_000),  # channel 2, calibrated, -5.502 V
+        _state(42, ST_AIN_SAMPLE, 0x41, 9713, t_us=2_010_000),             # channel 1, uncalibrated, clipped
+    )
+    assert a.fields["kind_name"] == "ain_sample"
+    assert (a.fields["channel"], a.fields["mv"], a.fields["calibrated"], a.fields["clipped"]) == (1, 5502, True, False)
+    assert (b.fields["channel"], b.fields["mv"]) == (2, -5502)
+    assert (c.fields["calibrated"], c.fields["clipped"], c.fields["mv"]) == (False, True, 9713)
+    assert c.t_us - a.t_us == 10_000, "100 Hz log interval"

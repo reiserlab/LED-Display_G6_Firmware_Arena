@@ -240,10 +240,11 @@ constexpr uint8_t controller_capability_bitmap = 0xE3;
 constexpr uint8_t controller_feature_byte_count = 4;
 constexpr uint8_t feature_bit_panel_inventory = 0;  // 0xD0/0xD1 panel inventory
 constexpr uint8_t feature_bit_qwiic_i2c       = 1;  // 0xB0/0xB1, only on builds with the jack
-constexpr uint8_t feature_bit_ai_stream       = 2;  // reserved: sampled analog-in stream
+constexpr uint8_t feature_bit_ai_sampler      = 2;  // 0xB2/0xB3 background analog-in sampling + logging (AinSampler.h)
 constexpr uint8_t feature_bit_panel_reply_check = 3;  // 0xD4/0xD5 panel reply check (PanelReply.h)
 constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
                                                (qwiic_present ? (1u << feature_bit_qwiic_i2c) : 0u) |
+                                               (1u << feature_bit_ai_sampler) |
                                                (1u << feature_bit_panel_reply_check);
 
 // -----------------------------------------------------------------------------
@@ -350,6 +351,9 @@ constexpr float    mode4_ain_input_range_volts = 10.0f;
 // frame.
 constexpr float    mode4_gain_counts_per_fps_per_volt = 10.0f;
 constexpr float    mode4_ain_filter_alpha   = 0.4f;
+// With the background sampler running (AinSampler.h, 1 kHz) the loop takes
+// every second sample: 500 Hz, as without it.
+constexpr uint32_t mode4_sampler_decimation = 2;
 // GET_ANALOG_IN (0xA4) reply: [ain1 int16 LE mV][ain2 int16 LE mV][flags u8].
 // The flags byte was appended in F1; pre-F1 hosts read only the first 4 bytes.
 constexpr uint8_t  ain_flag_ch1_calibrated = 0x01;  // F2: per-board cal applied to ch 1
@@ -413,6 +417,14 @@ constexpr uint8_t  ai_cal_sample_reply_byte_count = 12;
 // flags: bit0 SD mirror written, bit1/bit2 ch1 point A/B held in RAM, bit3/bit4 ch2,
 // bit5 only one of the two EEPROM copies is good (set the deadband again to rewrite both).
 constexpr uint8_t  ai_cal_reply_byte_count = 34;
+// GET_ANALOG_IN_CONFIG (0xB3) reply, little-endian:
+// [ver][active_mask][sample_hz u16][log_hz u16][flags][samples u32][missed u32][log_lost u32][isr_max_us u16].
+constexpr uint8_t  ain_config_reply_version    = 1;
+constexpr uint8_t  ain_config_reply_byte_count = 21;
+constexpr uint8_t  ain_config_flag_sampling    = 0x01;  // the sampler is running
+constexpr uint8_t  ain_config_flag_recording   = 0x02;  // log samples are going into the telemetry ring
+// Log samples written to the telemetry ring per main-loop pass, at most.
+constexpr uint8_t  ain_log_drain_budget        = 16;
 constexpr uint8_t  ai_cal_source_none   = 0;            // defaults (nothing stored / stale scale)
 constexpr uint8_t  ai_cal_source_eeprom = 1;
 constexpr uint8_t  ai_cal_flag_one_eeprom_copy = 0x20;  // one of the two EEPROM copies is not good

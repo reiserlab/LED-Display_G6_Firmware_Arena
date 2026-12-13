@@ -42,7 +42,7 @@ enum ArenaCommands : uint8_t {
   GET_ANALOG_IN_CMD           = 0xA4,  // [01 A4] returns Analog In 1 + 2 as two int16 LE mV (calibrated when a per-board record exists) + flags byte (bit0/1 ch cal applied, bit2 12-bit, bit3/4 ch at an end of the ADC range)
   // 0xA_ block layout (g6_03 § G4 opcode compatibility): 0xA0-0xA3 analog OUT,
   // 0xA4-0xA7 analog IN, 0xA8/0xA9 telemetry ring, 0xAA-0xAF digital I/O.
-  // The sampled analog-in block stream (feature bit 2) has no opcode yet.
+  // Background analog-in sampling (feature bit 2) is configured with 0xB2/0xB3.
   // Set/get pairs sit on adjacent even/odd opcodes (A0/A1, A6/A7, A8/A9,
   // AA/AB, AC/AD). G4 never used 0xA0-0xAF.
   GET_ANALOG_IN_RAW_CMD       = 0xA5,  // [01 A5] → raw ADC counts of Analog In 1 + 2 as two uint16 LE (one averaged read each)
@@ -61,6 +61,9 @@ enum ArenaCommands : uint8_t {
   // read once LAB-211 picks a part) belong in this block too.
   GET_I2C_SCAN_CMD            = 0xB0,  // [01 B0] Qwiic bus scan; returns [count, addr...] 7-bit addresses that ACKed (0x08-0x77)
   I2C_TRANSFER_CMD            = 0xB1,  // [len B1 addr wlen w... rlen] write-then-read (repeated start); returns the rlen bytes read
+  // Background analog-in sampling (src/AinSampler.h, feature bit 2). Opcodes provisional until g6_03 lists them.
+  SET_ANALOG_IN_CONFIG_CMD    = 0xB2,  // [04 B2 active_mask log_hz_lo log_hz_hi] active_mask bit0 Analog In 1, bit1 Analog In 2 (0 = sampling off); log rate 0 (off), 10, 50, 100, 250 or 500 Hz; reply as 0xB3
+  GET_ANALOG_IN_CONFIG_CMD    = 0xB3,  // [01 B3] → [ver=1, active_mask, sample_hz u16, log_hz u16, flags (bit0 sampling, bit1 log samples are being recorded), samples u32, missed u32, log_lost u32, isr_max_us u16] (21 B)
   SET_ETHERNET_IP_ADDRESS_CMD = 0xC0,  // reserved — not yet implemented
   GET_ETHERNET_IP_ADDRESS_CMD = 0xC1,
   GET_CONTROLLER_INFO_CMD     = 0xC2,  // returns {version, capability_bitmap, mac[6]}

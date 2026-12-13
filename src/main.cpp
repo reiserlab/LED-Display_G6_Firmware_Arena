@@ -193,6 +193,7 @@ void loop() {
   Health::loadMark(Health::LOAD_COMMANDS);
   cmdProc.serviceDisplay();   // 3.  Re-transmit current frame at refresh rate
   Health::loadMark(Health::LOAD_DISPLAY);
+  cmdProc.serviceAnalogIn();  // 3.  Logged analog-in samples -> telemetry ring; one compare when idle
   DioPair::service();         // 3.  Digital IO 3/4 input edges -> telemetry ring; one compare when idle
   PanelReply::service();      // 3.  Panel reply check: at most one telemetry record pair per second
   Telemetry::service();       // 3a. Telemetry ring: heap guard + synthetic producer (T1); one compare when idle

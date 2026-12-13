@@ -46,6 +46,8 @@ SET_DIO_ROLE_CMD            = 0xAC   # [03 AC port role] 0=off 1=in_trigger 2=ou
 GET_DIO_ROLE_CMD            = 0xAD   # [01 AD] returns [role1, level1, role2, level2]
 GET_I2C_SCAN_CMD            = 0xB0   # [01 B0] Qwiic (Wire1) bus scan; returns [count, addr...] 7-bit addresses that ACKed
 I2C_TRANSFER_CMD            = 0xB1   # [len B1 addr wlen w... rlen] Qwiic write-then-read (repeated start); returns rlen bytes
+SET_ANALOG_IN_CONFIG_CMD    = 0xB2   # [04 B2 active_mask log_hz_lo log_hz_hi] background analog-in sampling; reply as 0xB3
+GET_ANALOG_IN_CONFIG_CMD    = 0xB3   # [01 B3] → 21-byte sampler record (src/AinSampler.h)
 SET_ETHERNET_IP_ADDRESS_CMD = 0xC0   # reserved, not yet implemented
 GET_ETHERNET_IP_ADDRESS_CMD = 0xC1
 GET_CONTROLLER_INFO_CMD     = 0xC2   # returns {version, capability_bitmap, mac[6], N, features[N]} (bit5 = io_ext, bit6 = ai_cal, bit7 = health)
@@ -72,7 +74,7 @@ ALL_ON_CMD                  = 0xFF
 # 0xC2 feature bitmap (after the MAC): bit k = feature k.
 FEATURE_PANEL_INVENTORY = 0
 FEATURE_QWIIC_I2C       = 1
-FEATURE_AI_STREAM       = 2
+FEATURE_AI_SAMPLER      = 2   # 0xB2/0xB3 background analog-in sampling + logging
 FEATURE_PANEL_REPLY_CHECK = 3
 
 

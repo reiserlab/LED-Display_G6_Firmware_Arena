@@ -152,6 +152,12 @@
 //                              replies after a PSRAM block (5-7) are two groups, each with its own record
 //         kind 17 panel_reply_raw follows every panel_reply: code = byte 0 of that first reply as received
 //                              (not realigned), arg = byte 1 | byte 2 << 8
+//         kind 18 ain_sample   logged analog input (AinSampler.h, SET_ANALOG_IN_CONFIG 0xB2): one record per
+//                              active channel per log interval. t_us = start of the interval (channel 2 is
+//                              converted 0.5 ms after channel 1). code bits 1:0 = channel (1 or 2), bit 7 =
+//                              the per-board calibration was applied, bit 6 = a conversion in the interval
+//                              was at an end of the ADC range (input clipped). arg = the interval's mean as
+//                              int16 mV (two's complement), the same conversion GET_ANALOG_IN (0xA4) uses
 //         sd_slow (kind 4) code byte, since ring v2: bits 0-1 = slowest phase of the read (1 seek,
 //                              2 body read, 3 CRC-trailer read), bit7 = the read returned an error
 // ---------------------------------------------------------------------------
@@ -207,8 +213,11 @@ enum StateKind : uint8_t {
   ST_PANEL_REPLY     = 16, // panel reply check (PanelReply.h), rate-limited: code = panel (0-based) of the first reply
                            // that was not a match, arg = class << 12 | min(4095, such replies since the last record)
   ST_PANEL_REPLY_RAW = 17, // follows panel_reply: code = byte 0 of that reply as received, arg = byte 1 | byte 2 << 8
+  ST_AIN_SAMPLE      = 18, // logged analog input: code = channel | 0x80 calibrated | 0x40 clipped, arg = int16 mV (mean of the interval)
 };
 // sd_slow (kind 4) code byte: which phase of readFrame was slowest, + error flag.
+constexpr uint8_t kAinCodeCalibrated = 0x80;
+constexpr uint8_t kAinCodeClipped    = 0x40;
 constexpr uint8_t kSdSlowPhaseSeek  = 1;
 constexpr uint8_t kSdSlowPhaseBody  = 2;
 constexpr uint8_t kSdSlowPhaseTail  = 3;
