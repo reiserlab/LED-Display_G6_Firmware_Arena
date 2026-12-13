@@ -239,9 +239,12 @@ constexpr uint8_t feature_bit_panel_inventory = 0;  // 0xD0/0xD1 panel inventory
 constexpr uint8_t feature_bit_qwiic_i2c       = 1;  // 0xB0/0xB1, only on builds with the jack
 constexpr uint8_t feature_bit_ai_stream       = 2;  // reserved: sampled analog-in stream
 constexpr uint8_t feature_bit_panel_reply_check = 3;  // 0xD4/0xD5 panel reply check (PanelReply.h)
+constexpr uint8_t feature_bit_psram_duty      = 4;  // 0x3A takes [index u16, duty u8] (issue #40). Without this bit
+                                                    // the firmware accepts the same 3 bytes and IGNORES the duty.
 constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
                                                (qwiic_present ? (1u << feature_bit_qwiic_i2c) : 0u) |
-                                               (1u << feature_bit_panel_reply_check);
+                                               (1u << feature_bit_panel_reply_check) |
+                                               (1u << feature_bit_psram_duty);
 
 // -----------------------------------------------------------------------------
 // SD pattern backend — Modes 2/3/4 load .pat files from the built-in SD slot.

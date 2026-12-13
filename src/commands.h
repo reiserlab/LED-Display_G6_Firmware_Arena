@@ -23,9 +23,13 @@ enum ArenaCommands : uint8_t {
   RESET_FRAMES_SENT_CMD       = 0x34,  // zeroes the frames-sent counter
   // PSRAM display (LAB-41/42): drive panels to render their locally-stored
   // PSRAM frame(s) via the V2 panel-protocol command (header 0x02). Grouped
-  // here with the other display run-control / streaming commands.
-  DISPLAY_PSRAM_INDEX_CMD     = 0x3A,  // payload: uint16 LE index — show one PSRAM frame
-  PSRAM_PLAY_CMD              = 0x3B,  // payload: start(2) count(2) fps(2) LE — auto-advance
+  // here with the other display run-control / streaming commands. A test
+  // command: flat frame index, no pattern concept; the host steps frames. The
+  // duty byte is required (issue #40); the controller sends panel opcodes
+  // 0x60-0x63 only; hosts gate on 0xC2 feature bit 4. 0x3B (PSRAM_PLAY,
+  // controller-side auto-advance) was removed with that change and is
+  // RETIRED: do not reuse the value, old hosts may still send it.
+  DISPLAY_PSRAM_INDEX_CMD     = 0x3A,  // payload: uint16 LE index, uint8 duty — show one PSRAM frame
   GET_FILE_COUNT_CMD          = 0x80,  // returns pattern file count on SD as uint16 LE
   GET_PATTERN_FILENAME_CMD    = 0x82,  // [03 82 idx_lo idx_hi] 1-based; returns 1-byte-len + filename
   GET_PATTERN_INFO_CMD        = 0x88,  // [03 88 idx_lo idx_hi] 1-based; framed reply: header metadata + frame-0 duty_cycle (cheap preview, no bulk download)

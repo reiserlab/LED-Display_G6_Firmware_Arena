@@ -16,7 +16,7 @@ enum class ArenaState : uint8_t {
   OPEN_LOOP,        // Mode 2 — auto-advance frames from SD at frame_rate
   SHOW_FRAME,       // Mode 3 — host-commanded frame index
   CLOSED_LOOP,      // Mode 4 — AIN0 velocity integration
-  PSRAM_PLAY,       // V2 — show/auto-advance panel-resident PSRAM frames (LAB-41/42)
+  PSRAM_PLAY,       // V2 — show a panel-resident PSRAM frame (0x3A, LAB-41/42)
   ERROR_DISPLAY,    // transient "CE / NN" diagnostic glyph
 };
 
@@ -237,17 +237,6 @@ class CommandProcessor {
   // Error display.
   uint32_t error_until_ms_ = 0;
 
-  // V2 PSRAM playback (LAB-41/42). The arena streams a tiny V2 "display PSRAM
-  // index" command per frame; the panel renders its locally-stored frame.
-  // count==1 => static single index; count>1 + frame_rate_hz_>0 => auto-advance
-  // [start, start+count) (reuses frame_rate_hz_ / last_advance_us_).
-  // The V2 opcode is computed fresh from panel_disp_mode_ on every
-  // buildPsramFrame() (not cached at 0x3A/0x3B handler time), so a live
-  // SET_PANEL_DISPLAY_MODE survives auto-advance rebuilds.
-  uint16_t psram_start_index_ = 0;
-  uint16_t psram_play_count_  = 1;
-  uint16_t psram_play_offset_ = 0;   // 0..count-1
-
   // GET_PATTERN_FILE (0x84) download state (issue #16, fix 2). Streamed one
   // ~4 KB chunk per serviceDownload() call (driven from loop(), like
   // serviceDisplay()) instead of blocking inside processCommand() for the
@@ -312,7 +301,6 @@ class CommandProcessor {
   uint8_t sdDiagFlags() const;
   void handleGetTelemetryBlock(const ParsedCommand &cmd);// get-telemetry-block (0xA9) — ack cursor + framed chunk of ring records
   void handleDisplayPsramIndex(const ParsedCommand &cmd);
-  void handlePsramPlay(const ParsedCommand &cmd);
   bool handleBulkWriteCommand(const ParsedCommand &cmd);  // true = handed off to serviceUpload; caller must not consume yet
   void handleGetSdArchive();
   bool handleSetFirmwareFile(const ParsedCommand &cmd);  // set-firmware-file (0xE0); always false, fully synchronous
@@ -360,7 +348,6 @@ class CommandProcessor {
   void serviceTrialTimer();  // trial_params (0x08) Duration auto-stop
   void serviceOpenLoop();
   void serviceClosedLoop();
-  void servicePsramPlay();               // V2 auto-advance (LAB-41/42)
   bool loadFrame(uint16_t frame_index);  // false on SD/CRC error (shows glyph)
   void flushOpenReads();                 // STATE(sd_reads) for the pattern being left
   void invalidateFrameBuf();             // buffer ownership changes: drop SD validity + provenance, count an unpresented frame
@@ -369,7 +356,7 @@ class CommandProcessor {
   // Helpers.
   void fillFrameBufferAllOn(uint16_t block_byte_count);
   void fillFrameBufferDark();             // all-pixels-off Persistent frame (for all-off/stop)
-  void buildPsramFrame(uint16_t index);  // fill frame_buf_ with V2 index blocks
+  void buildPsramFrame(uint16_t index, uint8_t duty);  // fill frame_buf_ with V2 index + duty blocks
   uint32_t defaultRefreshFor(uint16_t block_byte_count) const;
   bool writeDacMv(uint16_t mv);           // MCP4725 write, 0-5000 mV; false = I²C error
   bool readDac(uint8_t r[5]);             // MCP4725 5-byte read (status, DAC register, EEPROM); false = short read

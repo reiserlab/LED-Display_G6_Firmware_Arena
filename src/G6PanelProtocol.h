@@ -31,6 +31,8 @@ constexpr uint16_t block_byte_count_gs16 = 203;
 // locally-stored frame at that index. Low nibble = display mode (0 Oneshot /
 // 1 Persistent / 2 Triggered / 3 Gated), same encoding as v1. The 0x6x set
 // appends an explicit duty_cycle byte; 0x5x uses the duty stored with the frame.
+// The controller sends the 0x6x set only (issue #40); 0x5x is kept here for
+// reference until the panel firmware drops it.
 constexpr uint8_t header_version_v2                 = 0x02;  // parity 0
 constexpr uint8_t header_version_v2_with_parity_bit = 0x82;  // parity 1
 

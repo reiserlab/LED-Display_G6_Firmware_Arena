@@ -116,6 +116,39 @@ The full, current opcode list (host→controller and controller→panel) lives i
 way an inline table would. `commands.h` is the source of truth for opcode values; the spec doc
 tracks it and is updated alongside firmware changes.
 
+### PSRAM replay (`DISPLAY_PSRAM_INDEX` 0x3A) — test command
+
+Show a frame that the panels hold in their own PSRAM. This is a **test
+command**: it addresses the stored frames by a flat index and knows nothing
+about patterns (which frames belong together, a start position inside a
+pattern, direction). The host steps through frames by sending the command
+again. A command set for experiments comes with the panel storage work.
+
+| Command | Request | Effect |
+|---|---|---|
+| `DISPLAY_PSRAM_INDEX` 0x3A | `[04 3A index_lo index_hi duty]` | the controller asks every panel, at the refresh rate, for stored frame `index` at `duty`, in the current panel display mode (triggered and gated modes show it only on their trigger or gate) |
+
+- **`duty` is required** (0 to 255, sent to the panels as given;
+  [issue #40](https://github.com/reiserlab/LED-Display_G6_Firmware_Arena/issues/40)).
+  A command of any other length is refused: status 1 and the `CE` glyph for a
+  bad payload length. Before this change the command had no duty byte and the
+  panels used the duty stored with each frame.
+- The controller sends one 5-byte block per panel: V2 header `02`/`82`,
+  panel opcode `0x60` to `0x63` (low two bits = the panel display mode, as for
+  pixel frames), index u16 LE, duty. The index-only opcodes `0x50` to `0x53`
+  are no longer sent.
+- **Hosts gate on 0xC2 feature bit 4** (`psram_duty`). Firmware without the
+  bit accepts the same three bytes, ignores the duty and answers status 0.
+- The controller does not know how many frames the panels hold, which panel
+  firmware they run or what they stored, and does not check the index.
+  Status 0 means the request is being sent, not that a frame is shown.
+- The latest index wins: a command that arrives before the previous index
+  was sent replaces it. A host that steps faster than the refresh rate skips
+  frames.
+- `PSRAM_PLAY` (0x3B, controller-side auto-advance through `start`, `count`
+  at `fps`) was removed with the same change; it now answers as an unknown
+  command. The value is retired, not free.
+
 ### Boot sequence and panel inventory
 
 1. **Power settle.** `SpiManager::begin()` waits `panel_power_settle_ms` before touching the SPI
@@ -407,7 +440,6 @@ transfer). **Audit of disarm/arm sites:**
 |---|---|---|---|
 | `handleSetFramePosition` (0x70, per command) | disarm + arm | **none in steady state** (idempotent arm at state entry / rate change only; a rejected 0x70 still goes through `showError`) | the hot path; the churn that wedges #2–#5 sat in |
 | `handleDisplayPsramIndex` (0x3A, per index) | disarm + arm | idempotent arm only | same per-command churn on the PSRAM path |
-| `handlePsramPlay` (0x3B, per play start) | disarm + arm | idempotent arm only | buffer built synchronously in `loop()` |
 | `SET_REFRESH_RATE` (0x16) | disarm + arm | arm (re-begins only if the rate changed) | rate change is the point |
 | `enterPatternMode` (trial start, 0x08/0x03) | disarm + arm | **kept** (guarded) | explicit transition semantics — the display pauses while the pattern opens and the geometry (GS2/GS16) may change; not a concurrency guard (the PSRAM paths change `block_byte_count_` without disarming) |
 | `enterStreamingFrame` (0x32 size/state change) | disarm + arm | kept (guarded; already gated on `need_rearm`) | explicit transition: stream geometry / rate change |
@@ -935,7 +967,7 @@ events are disabled. Ring capacity: 65,504 B ≈ 3,000–4,000 records ≈ 6 s a
 **Semantics and known limitations (read before interpreting a drain).**
 
 - **FRAME records describe SD-playback frames only** (Modes 2/3/4: `loadFrame` → `transmitOnRefresh`).
-  Streamed (0x32, Mode 5) and PSRAM (0x3A/0x3B) frames are not tracked — they re-send a held
+  Streamed (0x32, Mode 5) and PSRAM (0x3A) frames are not tracked — they re-send a held
   buffer whose `cur_frame_index_`/`pattern_id_` do not change. Known limitation; frame-generation
   tracking for those paths is deferred ([#54](https://github.com/reiserlab/LED-Display_G6_Firmware_Arena/issues/54)).
 - **`t_us` semantics.** CMD `t_us` = **dispatch entry** (`handleBinaryCommand` start), not the byte's
