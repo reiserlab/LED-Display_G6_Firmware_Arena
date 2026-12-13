@@ -152,7 +152,7 @@
 //                              replies after a PSRAM block (5-7) are two groups, each with its own record
 //         kind 17 panel_reply_raw follows every panel_reply: code = byte 0 of that first reply as received
 //                              (not realigned), arg = byte 1 | byte 2 << 8
-//         kind 18 ain_sample   logged analog input (AinSampler.h, SET_ANALOG_IN_CONFIG 0xB2): one record per
+//         kind 18 ain_sample   logged analog input (AinSampler.h, SET_ANALOG_IN_CONFIG 0x90): one record per
 //                              active channel per log interval. t_us = start of the interval (channel 2 is
 //                              converted 0.5 ms after channel 1). code bits 1:0 = channel (1 or 2), bit 7 =
 //                              the per-board calibration was applied, bit 6 = a conversion in the interval

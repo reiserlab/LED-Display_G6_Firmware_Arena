@@ -1,5 +1,5 @@
-"""Background analog-in sampling and logging: SET_ANALOG_IN_CONFIG 0xB2,
-GET_ANALOG_IN_CONFIG 0xB3, telemetry STATE kind ain_sample (src/AinSampler.h).
+"""Background analog-in sampling and logging: SET_ANALOG_IN_CONFIG 0x90,
+GET_ANALOG_IN_CONFIG 0x91, telemetry STATE kind ain_sample (src/AinSampler.h).
 
 Needs no signal on the BNCs: the tests check rates, counters, record shape and
 that the sampled value agrees with a direct read. They leave sampling off, as

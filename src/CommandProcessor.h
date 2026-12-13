@@ -135,7 +135,7 @@ class CommandProcessor {
   void     ainSampleStats(uint8_t pin, AinSampleStats &out) const;
   float    ainMv(uint8_t ch, int raw) const;   // calibrated mV when valid, nominal otherwise
   float    ainMvX16(uint8_t ch, float raw_x16) const;  // the same, from counts x 16 (filtered or averaged)
-  void     ainConfigReply(uint8_t command_byte);       // send the 0xB3 record
+  void     ainConfigReply(uint8_t command_byte);       // send the 0x91 record
   uint8_t  ainFlags() const;                    // the 0xA4 flags byte (without the over-range bits)
   void     ainCalReply(uint8_t command_byte);   // send the calibration record
   uint32_t trial_end_ms_    = 0;   // trial_params (0x08) Duration auto-stop deadline; 0 = not armed

@@ -1,7 +1,7 @@
 # Analog-in sampling and logging
 
-**Status: built, not yet run on hardware (2026-12-13).** Opcodes 0xB2/0xB3 are
-provisional until `g6_03-controller.md` lists them. Source: `src/AinSampler.h`.
+**Status: built, not yet run on hardware (2026-12-13).** Opcodes 0x90/0x91 were
+decided 2026-12-13; `g6_03-controller.md` still has to list them. Source: `src/AinSampler.h`.
 
 ## What it does
 
@@ -28,14 +28,14 @@ inputs in turn, the same converter the calibration used).
 
 ## Commands
 
-`SET_ANALOG_IN_CONFIG` 0xB2: `[04 B2 active_mask log_hz_lo log_hz_hi]`
+`SET_ANALOG_IN_CONFIG` 0x90: `[04 90 active_mask log_hz_lo log_hz_hi]`
 
 - `active_mask`: bit0 = Analog In 1, bit1 = Analog In 2. 0 stops sampling.
 - `log_hz`: 0 (off), 10, 50, 100, 250 or 500.
 - Not stored: the host sends it after connecting, from its rig configuration.
 - Refused during a closed-loop trial.
 
-`GET_ANALOG_IN_CONFIG` 0xB3: `[01 B3]`. Both commands reply with 21 bytes,
+`GET_ANALOG_IN_CONFIG` 0x91: `[01 91]`. Both commands reply with 21 bytes,
 little-endian:
 
 | Offset | Type | Field |
@@ -95,7 +95,7 @@ before the subtraction. Analog In 1's deadband applies to the loop input in
 both cases. The difference is limited to ±20 V.
 
 For a record of the experiment, set both channels active with a log rate
-(0xB2, mask 3) before the trial: both inputs are then logged whichever loop
+(0x90, mask 3) before the trial: both inputs are then logged whichever loop
 input is used, next to the FRAME records that give the displayed frame index
 and time. Each closed-loop trial also writes a STATE record (kind 19,
 `loop_config`: code = loop input, arg = gain as int16), because the CMD

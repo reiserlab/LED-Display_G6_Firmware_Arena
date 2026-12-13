@@ -240,7 +240,7 @@ constexpr uint8_t controller_capability_bitmap = 0xE3;
 constexpr uint8_t controller_feature_byte_count = 4;
 constexpr uint8_t feature_bit_panel_inventory = 0;  // 0xD0/0xD1 panel inventory
 constexpr uint8_t feature_bit_qwiic_i2c       = 1;  // 0xB0/0xB1, only on builds with the jack
-constexpr uint8_t feature_bit_ai_sampler      = 2;  // 0xB2/0xB3 background analog-in sampling + logging (AinSampler.h)
+constexpr uint8_t feature_bit_ai_sampler      = 2;  // 0x90/0x91 background analog-in sampling + logging (AinSampler.h)
 constexpr uint8_t feature_bit_panel_reply_check = 3;  // 0xD4/0xD5 panel reply check (PanelReply.h)
 constexpr uint8_t feature_bit_mode4_input     = 4;  // trial-params param[12]: Mode 4 loop input (Analog In 1, or 1 minus 2)
 constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
@@ -423,7 +423,7 @@ constexpr uint8_t  ai_cal_sample_reply_byte_count = 12;
 // flags: bit0 SD mirror written, bit1/bit2 ch1 point A/B held in RAM, bit3/bit4 ch2,
 // bit5 only one of the two EEPROM copies is good (set the deadband again to rewrite both).
 constexpr uint8_t  ai_cal_reply_byte_count = 34;
-// GET_ANALOG_IN_CONFIG (0xB3) reply, little-endian:
+// GET_ANALOG_IN_CONFIG (0x91) reply, little-endian:
 // [ver][active_mask][sample_hz u16][log_hz u16][flags][samples u32][missed u32][log_lost u32][isr_max_us u16].
 constexpr uint8_t  ain_config_reply_version    = 1;
 constexpr uint8_t  ain_config_reply_byte_count = 21;

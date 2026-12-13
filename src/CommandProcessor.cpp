@@ -1324,11 +1324,11 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
     }
 
     case SET_ANALOG_IN_CONFIG_CMD: {
-      // [04 B2 active_mask log_hz_lo log_hz_hi] — see src/AinSampler.h. The
+      // [04 90 active_mask log_hz_lo log_hz_hi] — see src/AinSampler.h. The
       // host sets this from its rig configuration after connecting; it is not
       // stored. Refused during a closed-loop trial, whose input it would restart.
       if (claimed_len != 4) {
-        current_source_->sendResponse(command_byte, 1, "Expected [04 B2 active_mask log_hz_lo log_hz_hi]");
+        current_source_->sendResponse(command_byte, 1, "Expected [04 90 active_mask log_hz_lo log_hz_hi]");
         break;
       }
       if (state_ == ArenaState::CLOSED_LOOP) {
