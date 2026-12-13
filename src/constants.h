@@ -242,9 +242,11 @@ constexpr uint8_t feature_bit_panel_inventory = 0;  // 0xD0/0xD1 panel inventory
 constexpr uint8_t feature_bit_qwiic_i2c       = 1;  // 0xB0/0xB1, only on builds with the jack
 constexpr uint8_t feature_bit_ai_sampler      = 2;  // 0xB2/0xB3 background analog-in sampling + logging (AinSampler.h)
 constexpr uint8_t feature_bit_panel_reply_check = 3;  // 0xD4/0xD5 panel reply check (PanelReply.h)
+constexpr uint8_t feature_bit_mode4_input     = 4;  // trial-params param[12]: Mode 4 loop input (Analog In 1, or 1 minus 2)
 constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
                                                (qwiic_present ? (1u << feature_bit_qwiic_i2c) : 0u) |
                                                (1u << feature_bit_ai_sampler) |
+                                               (1u << feature_bit_mode4_input) |
                                                (1u << feature_bit_panel_reply_check);
 
 // -----------------------------------------------------------------------------
@@ -354,6 +356,10 @@ constexpr float    mode4_ain_filter_alpha   = 0.4f;
 // With the background sampler running (AinSampler.h, 1 kHz) the loop takes
 // every second sample: 500 Hz, as without it.
 constexpr uint32_t mode4_sampler_decimation = 2;
+// Mode 4 loop input, trial-params param[12] (absent = 0):
+//   fps = V_loop * gain / 10, with V_loop = Analog In 1, or Analog In 1 - Analog In 2.
+constexpr uint8_t  mode4_input_ain1            = 0;
+constexpr uint8_t  mode4_input_ain1_minus_ain2 = 1;
 // GET_ANALOG_IN (0xA4) reply: [ain1 int16 LE mV][ain2 int16 LE mV][flags u8].
 // The flags byte was appended in F1; pre-F1 hosts read only the first 4 bytes.
 constexpr uint8_t  ain_flag_ch1_calibrated = 0x01;  // F2: per-board cal applied to ch 1

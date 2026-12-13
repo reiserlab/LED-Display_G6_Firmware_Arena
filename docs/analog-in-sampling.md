@@ -14,7 +14,7 @@ before.
 |---|---|
 | `GET_ANALOG_IN` 0xA4 | the latest lightly filtered value (calibrated mV); no conversion at request time |
 | `GET_ANALOG_IN_RAW` 0xA5 | the latest single conversion (counts) |
-| Mode 4 closed loop | every second sample of Analog In 1 (500 Hz on the sampler's clock), whichever channels are active. It uses the single conversions and its own smoother, so the loop behaves the same with or without the sampler |
+| Mode 4 closed loop | every second sample (500 Hz on the sampler's clock) of its loop input, whichever channels are active. It uses the single conversions and its own smoother |
 | Logging | block means at 10, 50, 100, 250 or 500 Hz into the telemetry ring |
 | Calibration sampling (0xA6) | pauses the sampler for its 200 ms, then restarts it |
 
@@ -77,6 +77,45 @@ Ring budget: a record is 14 bytes. Two channels at 500 Hz write 14 kB per
 second and fill the 64 KiB ring in under 5 s if the host does not drain it; at
 100 Hz it takes about 23 s. Logging stops recording while telemetry events are
 off (`SET_TELEMETRY` 0xA8).
+
+## Closed loop without a separate DAQ
+
+Mode 4 can take its input from one input or from the difference of the two.
+Trial-params (0x08) `param[12]` selects it (0x0E frame length; hosts gate on
+0xC2 feature bit 4):
+
+| `param[12]` | Loop input | Frame rate |
+|---|---|---|
+| 0, or absent | Analog In 1 | `fps = V1 × gain / 10` |
+| 1 | Analog In 1 − Analog In 2 | `fps = (V1 − V2) × gain / 10` |
+
+`gain` is the signed int16 in tenths of fps per volt, so the sign of the gain
+sets the direction. Each input is converted to volts with its own calibration
+before the subtraction. Analog In 1's deadband applies to the loop input in
+both cases. The difference is limited to ±20 V.
+
+For a record of the experiment, set both channels active with a log rate
+(0xB2, mask 3) before the trial: both inputs are then logged whichever loop
+input is used, next to the FRAME records that give the displayed frame index
+and time. Each closed-loop trial also writes a STATE record (kind 19,
+`loop_config`: code = loop input, arg = gain as int16), because the CMD
+record of trial-params keeps only its first 8 parameter bytes.
+
+Limits of the difference:
+
+- **Timing.** With the sampler running, Analog In 2 is converted 0.5 ms after
+  Analog In 1 (without it, about 40 microseconds). A fast signal present on
+  both inputs therefore does not cancel completely: 1 V of 60 Hz hum on both
+  leaves a false difference of roughly 0.1 V after the loop's smoother
+  (calculated, not measured). For slow signals this does not matter.
+- **Calibration.** Calibrate both inputs. An uncalibrated input reads about
+  0.1 V high, which appears directly in the difference as a steady drift.
+- **Range.** Each input clips near +9.8 V. Two clipped (or open) inputs
+  subtract to about zero whatever the real voltages are; the logged samples
+  carry the clipped flag per channel.
+- The logged values are interval means, the loop uses single conversions with
+  its own smoother: the log shows what the inputs did, not the exact numbers
+  the loop used.
 
 ## Still to check on the bench
 

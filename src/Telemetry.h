@@ -158,6 +158,8 @@
 //                              the per-board calibration was applied, bit 6 = a conversion in the interval
 //                              was at an end of the ADC range (input clipped). arg = the interval's mean as
 //                              int16 mV (two's complement), the same conversion GET_ANALOG_IN (0xA4) uses
+//         kind 19 loop_config  at the start of a closed-loop trial: code = loop input (trial-params param[12]:
+//                              0 Analog In 1, 1 Analog In 1 - Analog In 2), arg = gain as int16 (tenths of fps/V)
 //         sd_slow (kind 4) code byte, since ring v2: bits 0-1 = slowest phase of the read (1 seek,
 //                              2 body read, 3 CRC-trailer read), bit7 = the read returned an error
 // ---------------------------------------------------------------------------
@@ -214,6 +216,7 @@ enum StateKind : uint8_t {
                            // that was not a match, arg = class << 12 | min(4095, such replies since the last record)
   ST_PANEL_REPLY_RAW = 17, // follows panel_reply: code = byte 0 of that reply as received, arg = byte 1 | byte 2 << 8
   ST_AIN_SAMPLE      = 18, // logged analog input: code = channel | 0x80 calibrated | 0x40 clipped, arg = int16 mV (mean of the interval)
+  ST_LOOP_CONFIG     = 19, // start of a closed-loop trial: code = loop input, arg = gain (int16, tenths of fps/V)
 };
 // sd_slow (kind 4) code byte: which phase of readFrame was slowest, + error flag.
 constexpr uint8_t kAinCodeCalibrated = 0x80;

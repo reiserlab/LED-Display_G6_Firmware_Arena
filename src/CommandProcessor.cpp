@@ -2141,9 +2141,16 @@ void CommandProcessor::handleGetTelemetryBlock(const ParsedCommand &cmd) {
 //                           mean), 1-255 = display every frame of THIS trial
 //                           at this duty (issue #33; transmit-time only, SD
 //                           untouched)
+//   param[12]   loop_input  uint8, Mode 4 only: which analog input drives the
+//                           loop. 0 = Analog In 1 (default — and what
+//                           messages that omit this byte mean), 1 = Analog
+//                           In 1 minus Analog In 2. Other values are refused.
+//                           Hosts gate on 0xC2 feature bit 4; older firmware
+//                           ignores the byte.
 //
 // Frame length is 0x0C (11 params) for messages that don't declare a duty
-// override, or 0x0D (12 params) to append one; both are accepted.
+// override, 0x0D (12 params) to append one, or 0x0E (13 params) to also name
+// the loop input; all are accepted.
 // ---------------------------------------------------------------------------
 
 void CommandProcessor::handleTrialParams(const ParsedCommand &cmd) {
@@ -2174,6 +2181,13 @@ void CommandProcessor::handleTrialParams(const ParsedCommand &cmd) {
   uint16_t duration   = (uint16_t)p[9] | ((uint16_t)p[10] << 8);
   // Absent field (message omits the byte) == 0 == stored duty.
   uint8_t  duty       = (param_len >= 12) ? p[11] : 0;
+  uint8_t  loop_input = (param_len >= 13) ? p[12] : mode4_input_ain1;
+  if (loop_input > mode4_input_ain1_minus_ain2) {
+    showError(CE_BAD_PARAM);
+    current_source_->sendResponse(TRIAL_PARAMS_CMD, 1,
+                      "TRIAL_PARAMS: loop input must be 0 (Analog In 1) or 1 (Analog In 1 - Analog In 2)");
+    return;
+  }
 
   ArenaState target;
   switch (mode) {
@@ -2188,8 +2202,14 @@ void CommandProcessor::handleTrialParams(const ParsedCommand &cmd) {
   }
 
   trial_duty_ = duty;  // set BEFORE enterPatternMode — loadFrame() applies it
+  loop_input_ = loop_input;   // read by serviceClosedLoop only
 
   if (enterPatternMode(target, pattern_id, frame_rate, gain, init_pos, duration)) {
+    // The CMD record keeps only the first 8 parameter bytes: put the loop
+    // input and the whole gain of a closed-loop trial in the log.
+    if (target == ArenaState::CLOSED_LOOP) {
+      Telemetry::state(Telemetry::ST_LOOP_CONFIG, loop_input, (uint16_t)gain);
+    }
     current_source_->sendResponse(TRIAL_PARAMS_CMD, 0, "");
   } else {
     // enterPatternMode already raised the error glyph (ERROR_DISPLAY; it
@@ -3131,10 +3151,15 @@ void CommandProcessor::serviceClosedLoop() {
     ain_loop_seq_ = latest.seq;
     dt_us = latest.t_us - ain_loop_t_us_;
     ain_loop_t_us_ = latest.t_us;
-    // The single conversion, not the sampler's filtered value: the smoother
-    // below is the loop's own, so the loop behaves the same with or without
-    // the sampler.
+    // The single conversions, not the sampler's filtered values: the smoother
+    // below is the loop's own, so a single-input loop behaves the same with
+    // or without the sampler. Each input is converted to volts with its own
+    // calibration before the two are subtracted. Analog In 2 is taken 0.5 ms
+    // after Analog In 1 here (about 40 us without the sampler), so a fast
+    // signal common to both inputs does not cancel completely
+    // (docs/analog-in-sampling.md).
     v_raw = ainMv(1, (int)latest.raw[0]) / 1000.0f;
+    if (loop_input_ == mode4_input_ain1_minus_ain2) v_raw -= ainMv(2, (int)latest.raw[1]) / 1000.0f;
   } else {
     // No background sampler: convert here, paced by the main loop.
     uint32_t sample_period_us = microseconds_per_second / mode4_sample_rate_hz;
@@ -3143,6 +3168,7 @@ void CommandProcessor::serviceClosedLoop() {
     dt_us = now - last_sample_us_;
     last_sample_us_ = now;
     v_raw = ainMv(1, analogRead(mode4_ain_pin)) / 1000.0f;  // calibrated when a record exists
+    if (loop_input_ == mode4_input_ain1_minus_ain2) v_raw -= ainMv(2, analogRead(ain2_pin)) / 1000.0f;
   }
   // Smoothed with the G3-style EWMA so one noisy conversion cannot step a
   // frame (time constant about 3.9 ms at alpha 0.4 and 500 Hz). The first
@@ -3152,7 +3178,10 @@ void CommandProcessor::serviceClosedLoop() {
   // rest of the trial (frame_accum_ is guarded below; the filter is not
   // otherwise).
   if (!isfinite(v_raw)) v_raw = 0.0f;
-  v_raw = fmaxf(-mode4_ain_input_range_volts, fminf(mode4_ain_input_range_volts, v_raw));
+  // A difference of two ±10 V inputs spans ±20 V.
+  const float v_limit = (loop_input_ == mode4_input_ain1_minus_ain2) ? 2.0f * mode4_ain_input_range_volts
+                                                                      : mode4_ain_input_range_volts;
+  v_raw = fmaxf(-v_limit, fminf(v_limit, v_raw));
   if (!ain_filter_primed_) {
     ain_filtered_v_ = v_raw;
     ain_filter_primed_ = true;
@@ -3161,6 +3190,8 @@ void CommandProcessor::serviceClosedLoop() {
   }
   // Deadband (F2): a static input a few mV off the calibrated zero must not
   // creep the pattern — |v| below the channel's deadband counts as 0 fps.
+  // Analog In 1's deadband is used for either loop input (for the difference
+  // it is the band around "the two inputs are equal").
   float v_eff = (fabsf(ain_filtered_v_) * 1000.0f < (float)ain_cal_.ch[0].deadband_mv)
                     ? 0.0f
                     : ain_filtered_v_;

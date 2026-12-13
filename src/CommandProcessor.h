@@ -93,11 +93,12 @@ class CommandProcessor {
   uint8_t  trial_duty_      = 0;
   uint32_t last_advance_us_ = 0;   // Mode 2 frame-advance clock
   uint32_t last_sample_us_  = 0;   // Mode 4 AIN sample clock
+  uint8_t  loop_input_      = 0;   // Mode 4 input of this trial (constants.h mode4_input_*)
   uint32_t ain_loop_seq_    = 0;   // Mode 4 with the background sampler: sample count at the last step
   uint32_t ain_loop_t_us_   = 0;   // ... and that sample's time
   bool     ain_loop_synced_ = false; // ... and whether that count is valid for this trial
   float    frame_accum_     = 0.0f;// Mode 4 fractional-frame accumulator
-  float    ain_filtered_v_  = 0.0f;// Mode 4 EWMA of the AIN0 input (volts)
+  float    ain_filtered_v_  = 0.0f;// Mode 4 EWMA of the loop input (volts)
   bool     ain_filter_primed_ = false; // first sample seeds the EWMA (no ramp from 0 V)
 
   // Per-board analog-input calibration (F2; constants.h § ai_cal). EEPROM is

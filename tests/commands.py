@@ -76,6 +76,7 @@ FEATURE_PANEL_INVENTORY = 0
 FEATURE_QWIIC_I2C       = 1
 FEATURE_AI_SAMPLER      = 2   # 0xB2/0xB3 background analog-in sampling + logging
 FEATURE_PANEL_REPLY_CHECK = 3
+FEATURE_MODE4_INPUT     = 4   # trial-params param[12]: Mode 4 loop input
 
 
 def controller_features(payload) -> int:

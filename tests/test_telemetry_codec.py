@@ -15,6 +15,7 @@ from .telemetry_codec import (
     ST_PANEL_REPLY,
     ST_PANEL_REPLY_RAW,
     ST_AIN_SAMPLE,
+    ST_LOOP_CONFIG,
     ST_PREV_ISR_COUNT,
     ST_SD_LAYOUT,
     ST_SD_READS,
@@ -192,3 +193,9 @@ def test_ain_sample_records():
     assert (b.fields["channel"], b.fields["mv"]) == (2, -5502)
     assert (c.fields["calibrated"], c.fields["clipped"], c.fields["mv"]) == (False, True, 9713)
     assert c.t_us - a.t_us == 10_000, "100 Hz log interval"
+
+
+def test_loop_config_record():
+    (r,) = _block(_state(50, ST_LOOP_CONFIG, 1, (-250) & 0xFFFF))
+    assert r.fields["kind_name"] == "loop_config"
+    assert (r.fields["loop_input"], r.fields["gain"]) == (1, -250)
