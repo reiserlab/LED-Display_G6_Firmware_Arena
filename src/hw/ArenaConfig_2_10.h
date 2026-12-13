@@ -60,3 +60,20 @@ constexpr uint8_t panel_set_cs_pin_count = panel_set_count;
 constexpr uint8_t cs_decode_tie_high_pins[] = { 3, 4, 7, 8, 24, 25, 30, 31, 22, 21 };
 constexpr uint8_t cs_decode_tie_high_count =
     sizeof(cs_decode_tie_high_pins) / sizeof(cs_decode_tie_high_pins[0]);
+
+// DIO3/DIO4 direction (arena_10-10 v2 only; teensy.kicad_sch / DIO.kicad_sch).
+//
+// The 10-10 v2 board adds DIO3/DIO4 the same way as the arena_10-14: data on
+// D41/D39, and D40 as the shared DIR input of both SN74LVC1T45 level shifters,
+// with no pull-down (LED-Display_G6_Hardware_Arena issue 8; net-traced at
+// commit 1e6c2aba317d2b4b267caac8b15ca6b42466035e). setup() drives D40 LOW as
+// early as it can so both BNCs come up as inputs; see hw/ArenaConfig_10_14.h.
+// This build targets the v1 board, but a 2-row v2 board would run it too.
+// On the 10-10 v1 board D40 is not connected, so driving it LOW there does
+// nothing.
+#define ARENA_HW_DIO34_DIR_PIN 1
+constexpr uint8_t dio34_dir_pin = 40;
+// Data pins (net-traced on arena_10-14 v1.0: /Teensy/DIO3/A = D41 -> U80,
+// /Teensy/DIO4/A = D39 -> U79). Used by src/DioPair.cpp.
+constexpr uint8_t dio3_data_pin = 41;
+constexpr uint8_t dio4_data_pin = 39;

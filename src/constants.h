@@ -47,14 +47,21 @@ constexpr uint16_t panel_pixel_count
 #if defined(ARENA_HW_10_10)
 constexpr uint8_t panel_count_per_frame_row = 4;   // G6_4x10 arena (arena_10-10)
 constexpr uint8_t panel_count_per_frame_col = 10;
+constexpr bool    qwiic_present = false;           // no Qwiic/STEMMA QT jack on arena_10-10
+#elif defined(ARENA_HW_10_14)
+constexpr uint8_t panel_count_per_frame_row = 4;   // G6_4x10 arena (arena_10-14)
+constexpr uint8_t panel_count_per_frame_col = 10;
+constexpr bool    qwiic_present = true;            // J2 Qwiic/STEMMA QT jack (arena_10-14), same pins as arena_12-18
 #elif defined(ARENA_HW_12_18)
 constexpr uint8_t panel_count_per_frame_row = 4;   // G6_4x12 arena (arena_12-18)
 constexpr uint8_t panel_count_per_frame_col = 12;
+constexpr bool    qwiic_present = true;            // J2 Qwiic/STEMMA QT jack (arena_12-18 v1.0)
 #elif defined(ARENA_HW_2_10)
 constexpr uint8_t panel_count_per_frame_row = 2;   // G6_2x10 arena — the CSHL course controllers
 constexpr uint8_t panel_count_per_frame_col = 10;
+constexpr bool    qwiic_present = false;           // no Qwiic/STEMMA QT jack on the 2x10 board
 #else
-#error "Define ARENA_HW_10_10, ARENA_HW_12_18 or ARENA_HW_2_10 in build_flags (see platformio.ini)"
+#error "Define ARENA_HW_10_10, ARENA_HW_10_14, ARENA_HW_12_18 or ARENA_HW_2_10 in build_flags (see platformio.ini)"
 #endif
 
 constexpr uint8_t panel_count_per_frame
@@ -88,6 +95,13 @@ constexpr uint32_t spi_clock_speed = 25'000'000;
 // and drop everything, the setup() blanks included, for their 3 s error window
 // (panel ERROR_DISPLAY_DURATION_US); without the repeat they stay lit.
 constexpr uint32_t panel_late_boot_blank_ms = 3500;
+// The boot panel-inventory scan runs right after that late blank; if it finds
+// panels absent, blank + rescan once more this much later. A display the host
+// started before either step cancels it: the host owns the inventory from
+// then on (0xD0 when idle), because a deferred scan would land in the
+// display's first inter-trial ALL_OFF and delay the next trial by up to
+// ~2.4 s (48 absent panels). 0xD1 reports presence_valid clear meanwhile.
+constexpr uint32_t panel_boot_inventory_retry_ms = 4000;
 
 constexpr uint8_t  spi_bit_order   = MSBFIRST;
 constexpr uint8_t  spi_data_mode   = SPI_MODE3;
@@ -117,6 +131,36 @@ constexpr uint32_t cs_setup_delay_ns
     = (uint32_t)((1'000'000'000ULL * cs_setup_sck_periods) / spi_clock_speed);
 constexpr uint32_t cs_hold_delay_ns
     = (uint32_t)((1'000'000'000ULL * cs_hold_sck_periods)  / spi_clock_speed);
+
+// Panel power-up settle delay: how long SpiManager::begin() waits, before
+// touching the SPI peripherals or any CS line, so panel-side supplies have
+// time to come up. Closes the electrical issue where the controller starts
+// driving CS (and bringing up SPI/SCK) before an unpowered/still-rising panel
+// is ready for it, putting the panel into an undefined state (bench
+// workaround to date has been cutting a power trace). 500 ms is a starting
+// value, not a measured minimum -- bench-verify against the panel's own
+// power-on time (see the boot-sequence test plan) and adjust.
+constexpr uint32_t panel_power_settle_ms = 500;
+
+// Boot-time panel presence sweep (IspController::checkPanelPresent): poll
+// cadence and per-panel ceiling for the one-shot COMM_CHECK liveness probe
+// run once at startup across every panel_count_per_frame index. Deliberately
+// much shorter than kAlivePollMs/kAliveTimeoutMs (IspController.h), which
+// waits out a panel's post-OTA reboot -- here a missing/unpopulated panel
+// should cost this sweep only tens of ms, not seconds, so 40+ absent panels
+// still finish in about a second. Starting values; bench-tune if the sweep
+// either misses populated panels or runs longer than desired.
+constexpr uint32_t panel_boot_scan_poll_ms    = 5;
+constexpr uint32_t panel_boot_scan_timeout_ms = 50;
+
+// Panel firmware fingerprint length when the SD card has no reference image
+// (/firmware/panel.bin): CRC only this prefix of each panel's app flash. Kept
+// well under every panel image seen to date (~96-130 KB), so the range is a
+// subset of what g6-verify-panel already CRCs and never runs past the end of
+// the installed image into stale flash. A prefix CRC is one-sided evidence:
+// differing CRCs prove different firmware, equal CRCs only suggest the same.
+// With a reference image present the full image length is used instead.
+constexpr uint32_t panel_fingerprint_prefix_bytes = 64UL * 1024UL;
 
 // Two SPI buses (B0 = Teensy SPI, B1 = Teensy SPI1).
 constexpr uint8_t region_count_per_frame = 2;
@@ -189,6 +233,19 @@ constexpr uint8_t controller_info_version = 1;  // G6 controller protocol v1
 // Advertises g6_mode + v2_local_storage + io_ext + ai_cal + health.
 constexpr uint8_t controller_capability_bitmap = 0xE3;
 
+// Feature bitmap, appended to the 0xC2 reply after the MAC as
+// [controller_feature_byte_count, features[0..N)]; bit k = feature k, LSB of
+// features[0] first (g6_03 § 0xC2). The capability byte above is full, so new
+// command families are advertised here only. Bits are never reused.
+constexpr uint8_t controller_feature_byte_count = 4;
+constexpr uint8_t feature_bit_panel_inventory = 0;  // 0xD0/0xD1 panel inventory
+constexpr uint8_t feature_bit_qwiic_i2c       = 1;  // 0xB0/0xB1, only on builds with the jack
+constexpr uint8_t feature_bit_ai_stream       = 2;  // reserved: sampled analog-in stream
+constexpr uint8_t feature_bit_panel_reply_check = 3;  // 0xD4/0xD5 panel reply check (PanelReply.h)
+constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
+                                               (qwiic_present ? (1u << feature_bit_qwiic_i2c) : 0u) |
+                                               (1u << feature_bit_panel_reply_check);
+
 // -----------------------------------------------------------------------------
 // SD pattern backend — Modes 2/3/4 load .pat files from the built-in SD slot.
 // File format per g6_04-pattern-file-format.md (v2 18-byte G6PT header).
@@ -227,7 +284,7 @@ constexpr uint8_t display_mode_closed_loop = 4;
 constexpr uint8_t display_mode_streaming   = 5;
 
 // -----------------------------------------------------------------------------
-// Mode 4 closed-loop velocity — samples AIN0 (Teensy D14, BNC J28) at 500 Hz.
+// Mode 4 closed-loop velocity — samples AIN0 (Teensy D14, BNC "Analog In 1") at 500 Hz.
 //
 //   fps = V_ain * mode4_unity_fps_per_volt * gain / 10
 //
@@ -243,14 +300,33 @@ constexpr uint8_t display_mode_streaming   = 5;
 
 // Digital outputs — bidirectional 5 V via SN74LVC1T45 level translators.
 // DIR pin HIGH = A→B (Teensy drives BNC); LOW = B→A (BNC drives Teensy).
-// Firmware initialises both channels as outputs driving LOW.
+// main.cpp's setup() drives both DIR pins LOW first thing (the boards have no
+// pull-down on them); CommandProcessor::begin() then applies the boot roles:
+// port 1 out_programmable (output driving LOW), port 2 in_trigger (input).
 constexpr uint8_t do1_data_pin = 37;  // DO1 BNC J3 data  (D37, Teensy pad 29, via U2)
 constexpr uint8_t do1_dir_pin  = 36;  // DO1 U2 direction (D36, Teensy pad 28)
 constexpr uint8_t do2_data_pin = 35;  // DO2 BNC J4 data  (D35, Teensy pad 27, via U3)
 constexpr uint8_t do2_dir_pin  = 34;  // DO2 U3 direction (D34, Teensy pad 26)
 
-constexpr uint8_t  mode4_ain_pin        = 14;     // AIN0 / Teensy D14 — BNC "Analog In 1 (±10V)" (J28)
-constexpr uint8_t  ain2_pin             = 15;     // AIN1 / Teensy D15 — BNC "Analog In 2 (±10V)" (J29, g6_03: experimenter-available)
+// Analog BNC connector designators differ per board (from the KiCad netlists):
+//                  Analog Out   Analog In 1 (D14)   Analog In 2 (D15)
+//   arena_10-10    J27          J29                 J28      (v1.1.7 and v2r1)
+//   arena_10-14    J29          J30                 J31      (v1.0)
+// Code and docs name the BNCs by their silkscreen label, not the designator.
+constexpr uint8_t  mcp4725_i2c_addr     = 0x60;   // "Analog Out" DAC on Wire (A0 strapped to GND)
+constexpr uint8_t  mcp4725_cmd_write_dac_eeprom = 0x60;  // C2:C0 = 011, PD1:PD0 = 00 (same value as the address, different meaning)
+constexpr uint32_t mcp4725_eeprom_write_timeout_ms = 100;  // datasheet: 25 ms typical, 50 ms maximum
+constexpr uint8_t  mcp4725_boot_zero_attempts = 3;         // write 0 + read back, at boot
+// Boot status byte, reported in the GET_AO_VOLTAGE (0xA1) reply (byte 2).
+// A healthy board reads 0x87 (default was already 0 V) or 0x9B (stored on this boot).
+constexpr uint8_t  ao_boot_dac_answered          = 0x01;  // the MCP4725 answered a read
+constexpr uint8_t  ao_boot_live_zero_verified    = 0x02;  // output register read back as 0 V, normal mode
+constexpr uint8_t  ao_boot_eeprom_was_zero       = 0x04;  // power-on default already 0 V; nothing stored
+constexpr uint8_t  ao_boot_eeprom_write_tried    = 0x08;  // default was not 0 V; a store was started
+constexpr uint8_t  ao_boot_eeprom_write_verified = 0x10;  // the store finished and read back as 0 V
+constexpr uint8_t  ao_boot_ran                   = 0x80;  // initAnalogOut() ran. Older firmware sends a 2-byte reply with no status byte.
+constexpr uint8_t  mode4_ain_pin        = 14;     // AIN0 / Teensy D14 — BNC "Analog In 1 (±10V)"
+constexpr uint8_t  ain2_pin             = 15;     // AIN1 / Teensy D15 — BNC "Analog In 2 (±10V)" (g6_03: experimenter-available)
 constexpr uint32_t mode4_sample_rate_hz = 500;
 // ADC configuration (CommandProcessor::begin). The Teensy 4.1 ADC does 8/10/12
 // bits with hardware averaging of 4/8/16/32 samples; 12-bit + 16x averaging
@@ -311,6 +387,34 @@ constexpr uint8_t  ai_cal_action_clear        = 0xFF;   // forget this channel's
 constexpr uint8_t  ai_cal_source_none   = 0;            // defaults (nothing stored / stale scale)
 constexpr uint8_t  ai_cal_source_eeprom = 1;
 constexpr uint8_t  ai_cal_flag_sd_mirror_ok = 0x01;     // the last EEPROM save also reached the SD
+
+// -----------------------------------------------------------------------------
+// Qwiic / STEMMA QT jack (J2 on arena_12-18 v1.0 and on arena_10-14, both
+// net-traced from teensy.kicad_sch; 10-14 at hardware commit 1e6c2ab): pin 1 GND, pin 2 +3.3V, pin 3 SDA -> Teensy D17 (SDA1),
+// pin 4 SCL -> Teensy D16 (SCL1) — i.e. Wire1, a separate bus from the MCP4725
+// DAC on Wire (D18/D19). Neither board has pull-ups on this bus; the Teensy's
+// 22k pad pull-ups keep it idle-high when nothing is plugged in, and the
+// Adafruit breakouts carry 10k each. 100 kHz for bring-up: tolerant of long
+// (200 mm) cables and a PCA9548 mux in the chain.
+// -----------------------------------------------------------------------------
+
+constexpr uint8_t  qwiic_sda_pin              = 17;
+constexpr uint8_t  qwiic_scl_pin              = 16;
+// Build-time override for bench work on the bus speed, e.g.
+//   PLATFORMIO_BUILD_FLAGS=-DQWIIC_I2C_CLOCK_HZ=400000 pixi run deploy-12-18
+// Every LAB-211/214 part supports 400 kHz; the default stays 100 kHz until the
+// long-cable / many-device case is measured (docs/development/qwiic-bench-*.md).
+#ifndef QWIIC_I2C_CLOCK_HZ
+#define QWIIC_I2C_CLOCK_HZ 100000
+#endif
+constexpr uint32_t qwiic_i2c_clock_hz         = QWIIC_I2C_CLOCK_HZ;
+constexpr uint8_t  qwiic_i2c_addr_min         = 0x08;   // 0x00-0x07 reserved
+constexpr uint8_t  qwiic_i2c_addr_max         = 0x77;   // 0x78-0x7F reserved
+constexpr uint8_t  qwiic_i2c_read_byte_count_max = 64;  // < Wire BUFFER_LENGTH (136) and response max
+// Wire's own timeouts cost up to ~66 ms per address on a stuck bus (16 ms
+// idle wait + 50 ms transfer), so a 112-address scan could outlast the 2 s
+// watchdog. The scan stops at the first bus error or after this budget.
+constexpr uint32_t qwiic_i2c_scan_budget_ms   = 500;
 
 // -----------------------------------------------------------------------------
 // Controller error display (g6_03 § 6) — "CE / NN" glyph held >= this long.
