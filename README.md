@@ -774,6 +774,53 @@ a dead panel cannot fill the ring. Codec:
 `tests/panel_reply_codec.py`; tests: `tests/test_panel_reply_codec.py` (no
 hardware), `tests/test_panel_reply.py`.
 
+### Panel diagnostics query (`GET_PANEL_DIAG` 0xD6)
+
+Asks **one** panel for its diagnostics record (temperature and counters).
+Hosts gate on feature bit 6 (`panel_diag`) of the `GET_CONTROLLER_INFO` (0xC2)
+feature bitmap.
+
+| Request | Reply |
+|---|---|
+| `[02 D6 panel]` (panel 1-based) | status 0: `[panel status, payload[20]]` |
+
+- **Only for a panel whose firmware has the query.** Panel firmware without
+  it takes the query as a wrong protocol version and shows the `PE04` glyph.
+  The controller cannot tell which firmware a panel runs; the host decides
+  which positions to ask.
+- **The display must be stopped** (status 10 otherwise), and the background
+  fingerprint sweep of the panel inventory must have ended (status 1).
+- On the wire: a 5-byte query to that panel (header `03`/`83`, opcode `02`,
+  three zero bytes), 2 ms, then a 24-byte read at 2 MHz. The panel's answer
+  is `[status, payload[20], CRC-8]`; the controller checks the CRC-8 and
+  drops it.
+- Status 1 with `no valid reply:` and 48 hex digits (the 24 bytes as read):
+  no reply with a valid CRC-8, for example an empty position or a panel on
+  older firmware.
+  The controller reads once and does not retry. After a failed query the
+  panel may still be waiting for its read and would take the next block sent
+  to it as that read: send `STOP_DISPLAY` (three dark frames) before the next
+  query or display command.
+- The payload belongs to the panel firmware and is not interpreted by the
+  controller. Format 1, little-endian (`tests/panel_diag_codec.py`):
+
+| Offset | Type | Field | Meaning |
+|---|---|---|---|
+| 0 | u8 | `format` | 1 |
+| 1 | i16 | `temp_avg` | average temperature, 0.1 °C; -32768 = no sample yet |
+| 3 | i16 | `temp_last` | last temperature sample, 0.1 °C |
+| 5 | u16 | `samples` | temperature samples taken |
+| 7 | u32 | `msg_count` | messages received |
+| 11 | u16 | `queue_drops` | |
+| 13 | u16 | `errors_shown` | |
+| 15 | u16 | `frames_skipped` | |
+| 17 | u8 | `sample_us_max` | longest sample time, µs |
+| 18 | u16 | `scan_faults` | |
+
+- The query is not confirmed by the panel the way a frame is: the panel's
+  reply to the first frame after a query is not judged by the panel reply
+  check.
+
 ### Telemetry ring (`SET_TELEMETRY` 0xA8 / `GET_TELEMETRY_BLOCK` 0xA9)
 
 The breadcrumb above says what the controller was doing at the instant it wedged; the telemetry

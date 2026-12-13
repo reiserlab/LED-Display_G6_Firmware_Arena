@@ -749,6 +749,14 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       break;
     }
 
+    case GET_PANEL_DIAG_CMD:
+      if (claimed_len != 2) {
+        current_source_->sendResponse(command_byte, 1, "Expected [02 D6 panel]");
+        break;
+      }
+      handleGetPanelDiag(buf[pos]);
+      break;
+
     case GET_PANEL_REPLY_STATS_CMD: {
       // [01 D4] summary, [02 D4 panel] one panel (1-based). Layout at handleGetPanelReplyStats.
       if (claimed_len != 1 && claimed_len != 2) {
@@ -3332,6 +3340,53 @@ FLASHMEM void CommandProcessor::handlePanelInventoryScan(uint8_t action) {
   inventory_.scanPresence();
   if (action == 1) inventory_.startFingerprints(/*log_when_done=*/false);
   sendInventoryPage(PANEL_INVENTORY_SCAN_CMD, 0);
+}
+
+// GET_PANEL_DIAG (0xD6): [02 D6 panel], panel 1-based. Sends the panel
+// diagnostics query (G6PanelProtocol.h, header 0x03 opcode 0x02) to that one
+// panel and reads its answer in the next transaction.
+//   status 0: payload = [panel status, 20 payload bytes] (CRC-8 verified and
+//             dropped). The 20 bytes are the panel firmware's record; the
+//             controller does not interpret them.
+//   status 1: payload = an ASCII reason, then for "no valid reply" a colon and
+//             the 24 bytes as read, in hex.
+//   status CE_DISPLAY_ACTIVE: the display is running.
+// The display must be stopped: between the query and the read nothing else
+// may address the panel, or the panel takes that as the read. The background
+// fingerprint sweep addresses panels too, so the command waits for it to end.
+// Send it only to a panel whose firmware has the query: older panel firmware
+// takes the header as a wrong protocol version and shows the PE04 glyph.
+// One read, no retry: after "no valid reply" the panel may still wait for its
+// read; the host sends STOP_DISPLAY (three dark frames) to bring it back.
+// The query arms no confirmation; the reply check does not judge the panel's
+// next reply (SpiManager::transferSinglePanel forgets it).
+FLASHMEM void CommandProcessor::handleGetPanelDiag(uint8_t panel_number) {
+  if (panel_number < 1 || panel_number > ArenaRows::panels()) {
+    current_source_->sendResponse(GET_PANEL_DIAG_CMD, 1, "Panel number out of range");
+    return;
+  }
+  if (state_ != ArenaState::ALL_OFF) {
+    current_source_->sendResponse(GET_PANEL_DIAG_CMD, CE_DISPLAY_ACTIVE,
+                                  "Stop display before querying a panel");
+    return;
+  }
+  if (inventory_.fingerprintActive()) {
+    current_source_->sendResponse(GET_PANEL_DIAG_CMD, 1, "Panel fingerprint sweep in progress");
+    return;
+  }
+  uint8_t reply[G6::panel_diag_reply_byte_count];
+  uint8_t raw[G6::panel_diag_read_byte_count];
+  const char *err = "";
+  if (isp_.readPanelDiag((uint8_t)(panel_number - 1), reply, raw, &err)) {
+    current_source_->sendResponse(GET_PANEL_DIAG_CMD, 0, reply, sizeof(reply) - 1);
+    return;
+  }
+  char msg[24 + 2 * sizeof(raw) + 1];
+  int n = snprintf(msg, sizeof(msg), "%s:", err);
+  for (size_t i = 0; i < sizeof(raw) && n > 0 && (size_t)n + 2 < sizeof(msg); ++i) {
+    n += snprintf(msg + n, sizeof(msg) - (size_t)n, "%02x", raw[i]);
+  }
+  current_source_->sendResponse(GET_PANEL_DIAG_CMD, 1, msg);
 }
 
 FLASHMEM void CommandProcessor::handleGetPanelInventory(uint8_t first) {

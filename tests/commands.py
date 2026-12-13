@@ -58,6 +58,7 @@ GET_ACTIVE_ROWS_CMD         = 0xD2   # [01 D2] returns [active rows, rows of thi
 SET_ACTIVE_ROWS_CMD         = 0xD3   # [02 D3 rows] store + apply the active panel rows (EEPROM), 0 = erase the setting; display must be stopped; reply as 0xD2
 GET_PANEL_REPLY_STATS_CMD   = 0xD4   # [01 D4] panel reply check summary; [02 D4 panel] one panel's counters (panel 1-based) (feature bit 3)
 SET_PANEL_REPLY_CHECK_CMD   = 0xD5   # [02 D5 flags] bit0 = check panel replies (default on), bit1 = clear the counters; reply as [01 D4]
+GET_PANEL_DIAG_CMD          = 0xD6   # [02 D6 panel] diagnostics record of ONE panel (1-based): [panel status, 20 payload bytes]; display stopped; only for panel firmware with the query (feature bit 6)
 SET_SD_DIAG_CMD             = 0xCE   # [02 CE flags] bench A/B: bit0 legacy seek (next open), bit1 no same-index skip; echoes flags; readback 0xCD byte 29
 G6_VERIFY_PANEL_CMD         = 0xC9   # [02 C9 panel_number] CRC running app vs /firmware/panel.bin
 PANEL_INVENTORY_SCAN_CMD    = 0xD0   # [02 D0 action] 0 presence (keeps fingerprints), 1 presence + fresh fingerprints; replies with page 0 (src/PanelInventory.h)
@@ -71,6 +72,7 @@ FEATURE_PANEL_INVENTORY = 0
 FEATURE_QWIIC_I2C       = 1
 FEATURE_AI_STREAM       = 2
 FEATURE_PANEL_REPLY_CHECK = 3
+FEATURE_PANEL_DIAG      = 6   # 0xD6 panel diagnostics query
 FEATURE_PSRAM_DUTY      = 5   # 0x3A takes [index u16, duty u8]; without it the firmware ignores a duty byte
 
 

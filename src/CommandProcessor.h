@@ -309,6 +309,7 @@ class CommandProcessor {
   void handleVerifyPanel(const ParsedCommand &cmd);      // g6-verify-panel (0xC9) — CRC running app flash
   void handlePanelInventoryScan(uint8_t action);  // panel-inventory-scan (0xD0)
   void handleGetPanelInventory(uint8_t first);     // get-panel-inventory (0xD1)
+  void handleGetPanelDiag(uint8_t panel_number);   // 0xD6: diagnostics record of one panel
   void sendInventoryPage(uint8_t echo_cmd, uint8_t first);
   void drainBulkData(uint32_t remaining_bytes);
   // Qwiic I2C bridge (0xB0/0xB1): a request started in QwiicBus whose reply

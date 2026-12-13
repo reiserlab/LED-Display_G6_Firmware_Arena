@@ -56,6 +56,18 @@ constexpr uint16_t block_byte_count_psram      = 4;
 constexpr uint16_t block_byte_count_psram_duty = 5;
 // build_psram_index_block() is defined below, after stamp_header_parity().
 
+// ---- V3 (header 0x03/0x83) — panel diagnostics query ----
+// A 5-byte query [hdr, 0x02, 00 00 00]. The panel answers on the NEXT
+// transaction to it, two-phase like ISP: [status][20 payload][CRC-8/AUTOSAR
+// over status + payload] = 22 bytes, followed by 2 filler bytes; the reader
+// must clock all 24. Only panel firmware with the query answers it; older
+// firmware takes the header as a wrong protocol version and shows PE04.
+constexpr uint8_t  header_version_v3            = 0x03;
+constexpr uint8_t  cmd_panel_diag               = 0x02;
+constexpr uint16_t block_byte_count_panel_diag  = 5;
+constexpr uint16_t panel_diag_reply_byte_count  = 22;  // status + 20 + crc
+constexpr uint16_t panel_diag_read_byte_count   = 24;  // reply + 2 fillers
+
 // Compute the parity bit (0 or 1) over a candidate message. The header byte
 // is passed *without* its own parity bit (i.e. version bits only); the parity
 // is set so the popcount across {version_bits, cmd, payload} is even.
