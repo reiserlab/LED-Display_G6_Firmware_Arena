@@ -100,13 +100,20 @@ When both points are in, **commit**. The controller checks the pair and stores i
   swapped, or the board has a fault.
 
 Nothing is stored until the commit, so an interrupted calibration leaves the old record
-in force (issue 64).
+in force (issue 64). The held points stay in RAM until a commit, a discard or a reset, so
+**start every calibration with a discard**: a point left by an abandoned attempt must not
+pair with a new one. The record is kept in two EEPROM copies; the copy in use is replaced
+only after the other copy holds the new record, so a power loss or a failed write during
+a commit leaves either the old record or the new one, and the reply says which. If the
+record flags show "only one good EEPROM copy", set the deadband again (same value)
+to rewrite both.
 
 Commands: `SET_ANALOG_CAL` 0xA6 with actions *sample point A*, *sample point B* (each
 with the true voltage as int16 mV), *commit* (with the date as Unix time), *discard*,
 *set deadband*, *clear*. `GET_ANALOG_CAL` 0xA7 returns the record. `GET_ANALOG_IN` 0xA4
 has flag bits for "channel at the end of its range". With the tool:
 
+    scripts/analog_cal.py PORT discard 1            # drop points left by an earlier attempt
     scripts/analog_cal.py PORT sample 1 A -5502     # meter reads -5.502 V
     scripts/analog_cal.py PORT sample 1 B 5498
     scripts/analog_cal.py PORT commit 1
@@ -114,7 +121,7 @@ has flag bits for "channel at the end of its range". With the tool:
 
 ## 5. Verification and pass limits
 
-With the calibration applied, read each channel (mean of 1,024) at these inputs, typing
+With the calibration applied, read each channel (the tool takes the mean of 300 reads) at these inputs, typing
 the meter reading each time: **−8, −4, 0 (ground cap), +4, +8 V**, and once with the input
 open to confirm the over-range flag is set.
 

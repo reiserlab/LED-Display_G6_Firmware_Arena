@@ -37,7 +37,8 @@ def parse_record(p):
 
 def show(rec):
     print(f"record v{rec['version']}, {rec['adc_bits']}-bit, source {'EEPROM' if rec['source'] else 'none'}, "
-          f"SD copy {'written' if rec['flags'] & 1 else 'not written'}")
+          f"SD copy {'written' if rec['flags'] & 1 else 'not written'}"
+          f"{'   WARNING: only one good EEPROM copy' if rec['flags'] & 0x20 else ''}")
     for i, c in enumerate(rec["ch"]):
         held = (rec["flags"] >> (1 + 2 * i)) & 3
         line = f"  Analog In {i + 1}: {'CALIBRATED' if c['valid'] else 'not calibrated'}, deadband {c['deadband_mv']} mV"
@@ -58,18 +59,19 @@ def cmd(t, op, data=b""):
 
 
 def read_stats(t, n):
-    mv, raw, flags = [], [], 0
+    mv, raw, flags, cal_all = [], [], 0, 0xFF
     for _ in range(n):
         a = cmd(t, GET_AIN)
         mv.append(struct.unpack_from("<hh", a))
         flags |= a[4] if len(a) > 4 else 0
+        cal_all &= a[4] if len(a) > 4 else 0   # calibrated only if every read says so
         raw.append(struct.unpack("<HH", cmd(t, GET_RAW)))
     out = []
     for ch in (0, 1):
         m = [x[ch] for x in mv]
         r = [x[ch] for x in raw]
         out.append({"mv": st.mean(m), "mv_sd": st.pstdev(m), "raw": st.mean(r), "raw_sd": st.pstdev(r),
-                    "calibrated": bool(flags & (1 << ch)), "over_range": bool(flags & (8 << ch))})
+                    "calibrated": bool(cal_all & (1 << ch)), "over_range": bool(flags & (8 << ch))})
     return out
 
 
@@ -120,15 +122,23 @@ def main():
             show(parse_record(cmd(t, SET_CAL, bytes([int(args[0]), A_DEADBAND]) + struct.pack("<H", int(args[1])))))
         elif verb == "verify":
             ch, applied = int(args[0]), float(args[1])
-            s = read_stats(t, 300)[ch - 1]
+            n_reads = 300
+            s = read_stats(t, n_reads)[ch - 1]
+            residual = s["mv"] - applied
+            # Limits of docs/analog-calibration.md section 5: 10 mV at 0 V (ground cap), 20 mV at a driven point.
+            limit = 10.0 if applied == 0 else 20.0
             row = {"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "firmware": fw, "ch": ch, "applied_mv": applied,
-                   "read_mv": round(s["mv"], 1), "residual_mv": round(s["mv"] - applied, 1), "sd_mv": round(s["mv_sd"], 1),
-                   "raw": round(s["raw"], 2), "calibrated": s["calibrated"], "over_range": s["over_range"]}
+                   "read_mv": round(s["mv"], 1), "residual_mv": round(residual, 1), "sd_mv": round(s["mv_sd"], 1),
+                   "raw": round(s["raw"], 2), "calibrated": s["calibrated"], "over_range": s["over_range"], "n": n_reads}
+            row["limit_mv"] = limit
+            row["pass"] = bool(s["calibrated"] and not s["over_range"] and abs(residual) <= limit)
             print(f"Analog In {ch}: applied {applied:.0f} mV, read {row['read_mv']} mV, residual {row['residual_mv']:+.1f} mV, "
                   f"sd {row['sd_mv']} mV{'' if s['calibrated'] else '  (UNCALIBRATED)'}{'  OVER RANGE' if s['over_range'] else ''}")
             if log:
                 with open(log, "a") as f:
                     f.write(json.dumps(row) + "\n")
+            if not row["pass"]:
+                sys.exit(f"FAIL: uncalibrated, over range, or residual beyond {limit:.0f} mV")
         else:
             sys.exit(__doc__)
     finally:

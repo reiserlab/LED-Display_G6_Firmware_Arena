@@ -2762,10 +2762,45 @@ void CommandProcessor::ainCalDefaults() {
   ain_cal_.crc = 0;
   ain_cal_source_ = ai_cal_source_none;
   ain_cal_mirror_ok_ = false;
+  ain_cal_one_copy_ = false;
 }
 
 static uint16_t ainCalCrc(const void *rec, size_t len_without_crc) {
   return G6::crc16_ccitt_false((const uint8_t *)rec, len_without_crc);
+}
+
+// One stored copy: does it hold a complete AIC2 record? (Templates: the
+// record type is private to CommandProcessor.)
+template <typename Rec> static bool ainCalSlotValid(int addr) {
+  Rec r;
+  EEPROM.get(addr, r);
+  return memcmp(r.magic, "AIC2", 4) == 0 && r.version == ai_cal_record_version &&
+         r.crc == ainCalCrc(&r, sizeof(Rec) - sizeof(uint16_t));
+}
+
+// Write one copy so that it is never loadable while incomplete: spoil it first
+// (first magic byte cleared, read back), write everything after that byte,
+// read it back, and only then write the first magic byte. A reset or a failed
+// write anywhere in between leaves a copy the loader rejects, not a mix of the
+// old and new records that happens to pass the CRC.
+template <typename Rec> static bool ainCalSlotWrite(int addr, const Rec &rec) {
+  const uint8_t *src = (const uint8_t *)&rec;
+  Rec back;
+  EEPROM.get(addr, back);
+  if (memcmp(&back, &rec, sizeof(Rec)) == 0) return true;   // already holds it: no wear
+  EEPROM.write(addr, 0);
+  if (EEPROM.read(addr) != 0) return false;
+  for (size_t i = 1; i < sizeof(Rec); ++i) EEPROM.update(addr + (int)i, src[i]);
+  bool ok = true;
+  for (size_t i = 1; i < sizeof(Rec); ++i) ok &= EEPROM.read(addr + (int)i) == src[i];
+  if (!ok) return false;                       // stays spoiled
+  EEPROM.write(addr, src[0]);
+  // Read the whole copy again: on this core a byte write can rebuild a flash
+  // sector, so the body is checked once more after the marker is in.
+  EEPROM.get(addr, back);
+  if (memcmp(&back, &rec, sizeof(Rec)) == 0) return true;
+  EEPROM.write(addr, 0);
+  return false;
 }
 
 void CommandProcessor::ainCalLoad() {
@@ -2806,6 +2841,9 @@ void CommandProcessor::ainCalLoad() {
     ain_cal_ = r;
     ain_cal_source_ = ai_cal_source_eeprom;
     ain_cal_mirror_ok_ = false;  // unknown until the next save
+    // `ok` came from one copy; say so if the other one is not also good.
+    ain_cal_one_copy_ = !(ainCalSlotValid<AinCalRecord>(ai_cal_eeprom_addr) &&
+                          ainCalSlotValid<AinCalRecord>(ai_cal_eeprom_addr_b));
     DBG_PRINTF("[ain] cal loaded: ch1 valid=%u db=%u | ch2 valid=%u db=%u\n",
                (unsigned)r.ch[0].valid, (unsigned)r.ch[0].deadband_mv,
                (unsigned)r.ch[1].valid, (unsigned)r.ch[1].deadband_mv);
@@ -2819,14 +2857,34 @@ bool CommandProcessor::ainCalSave() {
   memcpy(ain_cal_.magic, "AIC2", 4);
   ain_cal_.version = ai_cal_record_version;
   ain_cal_.crc = ainCalCrc(&ain_cal_, sizeof(AinCalRecord) - sizeof(uint16_t));
-  // Copy A completely, then copy B: a reset during A leaves B (the old record),
-  // a reset during B leaves A (the new one). put() writes only changed bytes.
-  for (int addr : { ai_cal_eeprom_addr, ai_cal_eeprom_addr_b }) {
-    EEPROM.put(addr, ain_cal_);
-    AinCalRecord back;
-    EEPROM.get(addr, back);
-    if (memcmp(&back, &ain_cal_, sizeof(AinCalRecord)) != 0) return false;
+  // The loader takes copy A when it is good, else copy B. So the copy the
+  // loader would use now (the old record) is written LAST: it stays intact
+  // until the other copy holds the new record, complete and read back.
+  //   A good:  write B, then A.   A bad: write A, then B.
+  // The result is true exactly when the next boot loads the new record, and
+  // false exactly when it loads the old one (or none), so the caller's RAM
+  // rollback on false always matches what is stored.
+  const bool a_good = ainCalSlotValid<AinCalRecord>(ai_cal_eeprom_addr);
+  const int first  = a_good ? ai_cal_eeprom_addr_b : ai_cal_eeprom_addr;
+  const int second = a_good ? ai_cal_eeprom_addr   : ai_cal_eeprom_addr_b;
+  // Whatever the outcome, report afterward whether both copies are good.
+  auto copies = [this]() {
+    ain_cal_one_copy_ = !(ainCalSlotValid<AinCalRecord>(ai_cal_eeprom_addr) &&
+                          ainCalSlotValid<AinCalRecord>(ai_cal_eeprom_addr_b));
+  };
+  if (!ainCalSlotWrite(first, ain_cal_)) { copies(); return false; }   // old copy untouched
+  if (!ainCalSlotWrite(second, ain_cal_)) {
+    // `second` is spoiled, `first` holds the new record. If `second` is copy A
+    // and it still reads as a good (old) record, the loader would prefer it:
+    // withdraw the new copy too and report the failure.
+    if (second == ai_cal_eeprom_addr && ainCalSlotValid<AinCalRecord>(second)) {
+      EEPROM.write(first, 0);
+      copies();
+      return false;
+    }
+    DBG_PRINTF("[ain] cal saved in one EEPROM copy only (addr %d failed)\n", second);
   }
+  copies();
   ain_cal_source_ = ai_cal_source_eeprom;
   ain_cal_mirror_ok_ = ainCalMirrorSd();
   return true;
@@ -2931,6 +2989,7 @@ void CommandProcessor::ainCalReply(uint8_t command_byte) {
   p[1] = ain_cal_.adc_bits;
   p[2] = ain_cal_source_;
   p[3] = (uint8_t)((ain_cal_mirror_ok_ ? ai_cal_flag_sd_mirror_ok : 0) |
+                   (ain_cal_one_copy_ ? ai_cal_flag_one_eeprom_copy : 0) |
                    ((ain_pending_mask_[0] & 0x03) << 1) | ((ain_pending_mask_[1] & 0x03) << 3));
   for (int i = 0; i < 2; ++i) {
     const AinCalChannel &c = ain_cal_.ch[i];

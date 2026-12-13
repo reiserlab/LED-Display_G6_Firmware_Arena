@@ -121,6 +121,7 @@ class CommandProcessor {
   uint8_t  ain_pending_mask_[2] = {0, 0};  // bit0 point A held, bit1 point B held
   uint8_t  ain_cal_source_ = 0;       // ai_cal_source_none | ai_cal_source_eeprom
   bool     ain_cal_mirror_ok_ = false; // last save reached /config/analog_cal.json
+  bool     ain_cal_one_copy_  = false; // only one of the two EEPROM copies is good
   void     ainCalDefaults();
   void     ainCalLoad();
   bool     ainCalSave();

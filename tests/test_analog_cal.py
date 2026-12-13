@@ -56,7 +56,7 @@ def test_get_analog_cal_shape(transport):
     assert rec["version"] == 2
     assert rec["adc_bits"] == 12, "F1 moved the raw scale to 12-bit; the record must say so"
     assert rec["source"] in (0, 1), f"source must be 0 (none) or 1 (eeprom), got {rec['source']}"
-    assert not (rec["flags"] & ~0x1F), f"unknown record flag bits: 0x{rec['flags']:02x}"
+    assert not (rec["flags"] & ~0x3F), f"unknown record flag bits: 0x{rec['flags']:02x}"
     for c in rec["ch"]:
         assert c["valid"] in (0, 1)
         assert c["deadband_mv"] <= 2000

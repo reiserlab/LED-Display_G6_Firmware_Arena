@@ -408,10 +408,12 @@ constexpr uint8_t  ai_cal_sample_reply_byte_count = 12;
 // GET_ANALOG_CAL reply, also sent for every other accepted SET action (34 B):
 // [version][adc_bits][source][flags] then per channel (15 B)
 // [valid][raw_a x16 u16][mv_a i16][raw_b x16 u16][mv_b i16][deadband_mv u16][unix time u32].
-// flags: bit0 SD mirror written, bit1/bit2 ch1 point A/B held in RAM, bit3/bit4 ch2.
+// flags: bit0 SD mirror written, bit1/bit2 ch1 point A/B held in RAM, bit3/bit4 ch2,
+// bit5 only one of the two EEPROM copies is good (set the deadband again to rewrite both).
 constexpr uint8_t  ai_cal_reply_byte_count = 34;
 constexpr uint8_t  ai_cal_source_none   = 0;            // defaults (nothing stored / stale scale)
 constexpr uint8_t  ai_cal_source_eeprom = 1;
+constexpr uint8_t  ai_cal_flag_one_eeprom_copy = 0x20;  // one of the two EEPROM copies is not good
 constexpr uint8_t  ai_cal_flag_sd_mirror_ok = 0x01;     // the last EEPROM save also reached the SD
 
 // -----------------------------------------------------------------------------
