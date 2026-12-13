@@ -3039,9 +3039,8 @@ void CommandProcessor::serviceClosedLoop() {
   float v_eff = (fabsf(ain_filtered_v_) * 1000.0f < (float)ain_cal_.ch[0].deadband_mv)
                     ? 0.0f
                     : ain_filtered_v_;
-  // G3-faithful coupling: fps = V * 100 fps/V * (gain / 10); gain 10 = unity,
-  // gain 2..5 = the everyday 20..50 fps/V (constants.h § Mode 4).
-  float fps = v_eff * mode4_unity_fps_per_volt * ((float)gain_ / 10.0f);
+  // gain is in tenths of fps per volt: fps = V * gain / 10 (constants.h § Mode 4).
+  float fps = v_eff * ((float)gain_ / mode4_gain_counts_per_fps_per_volt);
   frame_accum_ += fps * ((float)dt_us / (float)microseconds_per_second);
 
   bool changed = false;

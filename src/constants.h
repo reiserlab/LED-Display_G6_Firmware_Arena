@@ -286,16 +286,17 @@ constexpr uint8_t display_mode_streaming   = 5;
 // -----------------------------------------------------------------------------
 // Mode 4 closed-loop velocity — samples AIN0 (Teensy D14, BNC "Analog In 1") at 500 Hz.
 //
-//   fps = V_ain * mode4_unity_fps_per_volt * gain / 10
+//   fps = V_ain * gain / mode4_gain_counts_per_fps_per_volt   (= V * gain / 10)
 //
-// G3-faithful (decided 2026-09-07, webDisplayTools docs/development/
-// analog-input-plan.md § 0/§ 6): the trial-params `gain` (int16) is 10x the
-// gain, exactly as the G3 controller's set_gain_bias byte was, and unity gain
-// (gain = 10) is 100 fps per volt — the G3 XmegaController's HzFromAdc()
-// mapped 1 V to 100 Hz. The everyday G3 gains of 0.2–0.5 (gain 2–5) are thus
-// 20–50 fps/V. Negative gain reverses the coupling. A ±10 V input at unity
-// gain would ask for ±1000 fps, which the SD frame path cannot deliver — pick
-// the gain for the pattern's frame count and the expected signal amplitude.
+// The trial-params `gain` (signed int16) is in tenths of a frame per second
+// per volt (decided 2026-12-13; this replaces the G3 convention of
+// 2026-09-07, in which gain 10 meant 100 fps/V). gain 10 = 1 fps/V,
+// gain 100 = 10 fps/V, gain 1000 = 100 fps/V (the old G3 "unity"). The range
+// is 0.1 to 3276.7 fps/V in 0.1 fps/V steps, so both a slow drift from a
+// ±10 V signal and a fast pattern from a ±1 V signal are reachable. Negative
+// gain reverses the coupling. The SD frame path limits the frame rate the
+// display can follow — pick the gain for the pattern's frame count and the
+// expected signal amplitude.
 // -----------------------------------------------------------------------------
 
 // Digital outputs — bidirectional 5 V via SN74LVC1T45 level translators.
@@ -343,10 +344,11 @@ constexpr float    adc_ref_volts         = 3.3f;
 // +100 mV and +1 % high on an ideal board; the calibration removes it.
 // NOTE: boards without the stage-2 resistor rework (LAB-209) saturate above 0 V.
 constexpr float    mode4_ain_input_range_volts = 10.0f;
-// Unity-gain coupling (G3 heritage, see above) and the Mode 4 input smoother:
-// an EWMA with this weight on the new sample (G3 used 0.6 prev + 0.4 new at a
-// 400 Hz update) so a single noisy read cannot step a frame.
-constexpr float    mode4_unity_fps_per_volt = 100.0f;
+// Gain scale (see above: gain is in tenths of fps per volt) and the Mode 4
+// input smoother: an EWMA with this weight on the new sample (G3 used
+// 0.6 prev + 0.4 new at a 400 Hz update) so a single noisy read cannot step a
+// frame.
+constexpr float    mode4_gain_counts_per_fps_per_volt = 10.0f;
 constexpr float    mode4_ain_filter_alpha   = 0.4f;
 // GET_ANALOG_IN (0xA4) reply: [ain1 int16 LE mV][ain2 int16 LE mV][flags u8].
 // The flags byte was appended in F1; pre-F1 hosts read only the first 4 bytes.
