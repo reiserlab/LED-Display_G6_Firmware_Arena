@@ -1,6 +1,12 @@
 """scripts/arena_port.py: candidate ordering and the fail-closed rule (issue #61). No hardware —
 `serial.tools.list_ports.comports` is replaced by a fake, and the `transport` fixture is not used."""
 
+import importlib.util
+import os
+import pathlib
+import signal
+import subprocess
+
 import pytest
 
 from scripts import arena_port
@@ -60,10 +66,95 @@ def test_two_named_arenas_fail_closed(monkeypatch):
         arena_port.find_arena_port()
 
 
-def test_scripts_conftest_resolves_port_lazily():
+SCRIPTS = pathlib.Path(__file__).resolve().parents[1] / "scripts"
+
+
+def _load_script(monkeypatch, name):
+    """Import scripts/<name>.py the way it runs: with scripts/ on sys.path."""
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    spec = importlib.util.spec_from_file_location(f"{name}_under_test", SCRIPTS / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_scripts_conftest_resolves_port_lazily(monkeypatch):
     """scripts/conftest.py must not run port detection while pytest registers options —
     an ambiguous bench would crash startup before an explicit --port could be parsed."""
-    import pathlib
-    src = pathlib.Path(__file__).resolve().parents[1].joinpath("scripts", "conftest.py").read_text()
-    assert "default=None" in src and "default=find_arena_port()" not in src
-    assert "AmbiguousArenaPort" in src
+    mod = _load_script(monkeypatch, "conftest")
+
+    def detect():
+        raise AssertionError("port detection ran while registering options")
+
+    monkeypatch.setattr(mod, "find_arena_port", detect)
+    added = {}
+
+    class Parser:
+        def addoption(self, name, **kw):
+            added[name] = kw
+
+    mod.pytest_addoption(Parser())
+    assert added["--port"]["default"] is None
+
+
+class _Proc:
+    """A stand-in for the pio subprocess: exits after `exits_after` stop requests."""
+
+    def __init__(self, exits_after, interrupt_wait=False):
+        self.exits_after, self.calls, self.interrupt_wait = exits_after, [], interrupt_wait
+
+    def poll(self):
+        return 0 if len(self.calls) >= self.exits_after else None
+
+    def send_signal(self, sig):
+        assert sig == signal.SIGINT
+        self.calls.append("interrupt")
+
+    def terminate(self):
+        self.calls.append("terminate")
+
+    def kill(self):
+        self.calls.append("kill")
+
+    def communicate(self, timeout=None):
+        if self.interrupt_wait and "kill" not in self.calls:
+            raise KeyboardInterrupt
+        if self.poll() is None:
+            raise subprocess.TimeoutExpired("pio", timeout)
+        return b"last words", None
+
+
+posix_only = pytest.mark.skipif(os.name != "posix", reason="the interrupt step is POSIX only")
+
+
+@posix_only
+@pytest.mark.parametrize("exits_after, expected", [
+    (0, []),                                   # already gone: nothing is sent
+    (1, ["interrupt"]),                        # orderly exit: the terminal is restored by pio
+    (2, ["interrupt", "terminate"]),
+    (3, ["interrupt", "terminate", "kill"]),
+])
+def test_monitor_stops_pio_gentlest_first(monkeypatch, exits_after, expected):
+    monitor = _load_script(monkeypatch, "monitor")
+    proc = _Proc(exits_after)
+    tail = monitor.stop_monitor(proc, grace=0)
+    assert proc.calls == expected
+    assert tail == (b"last words" if expected else b""), "output written during shutdown is returned"
+
+
+@posix_only
+def test_second_interrupt_kills_the_monitor(monkeypatch):
+    """Ctrl-C again while waiting: give up waiting, but never leave pio holding the port."""
+    monitor = _load_script(monkeypatch, "monitor")
+    proc = _Proc(exits_after=9, interrupt_wait=True)
+    with pytest.raises(KeyboardInterrupt):
+        monitor.stop_monitor(proc, grace=0)
+    assert proc.calls == ["interrupt", "kill"]
+
+
+def test_monitor_gives_up_waiting_only_after_kill(monkeypatch):
+    monitor = _load_script(monkeypatch, "monitor")
+    proc = _Proc(exits_after=9)
+    with pytest.raises(subprocess.TimeoutExpired):
+        monitor.stop_monitor(proc, grace=0)
+    assert proc.calls[-2:] == ["terminate", "kill"]
