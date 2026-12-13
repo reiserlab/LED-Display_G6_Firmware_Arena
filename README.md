@@ -54,6 +54,10 @@ pixi run build-10-10     # compile (arena_10-10)
 pixi run deploy-10-10    # compile and upload (arena_10-10)
 pixi run monitor-10-10   # USB serial monitor (logs to log/)
 
+pixi run build-10-14     # compile (arena_10-14)
+pixi run deploy-10-14    # compile and upload (arena_10-14)
+pixi run monitor-10-14   # USB serial monitor (logs to log/)
+
 pixi run build-12-18     # compile (arena_12-18)
 pixi run deploy-12-18    # compile and upload (arena_12-18)
 pixi run monitor-12-18   # USB serial monitor (logs to log/)
@@ -64,7 +68,7 @@ pixi run monitor-2-10    # USB serial monitor (logs to log/)
 ```
 
 Each hardware target also has a `-performance` variant (`deploy-10-10-performance`,
-`deploy-12-18-performance`, `deploy-2-10-performance`) that builds without `DEBUG_SERIAL`.
+`deploy-10-14-performance`, `deploy-12-18-performance`, `deploy-2-10-performance`) that builds without `DEBUG_SERIAL`.
 
 The `monitor-*` tasks work on Linux, macOS and Windows and pick the arena's serial port
 automatically. If more than one Teensy is attached, name the port explicitly:
@@ -83,7 +87,11 @@ All source files live in `src/`.
 | `SpiManager.h/.cpp` | Dual SPI bus setup, panel-set table iteration, parallel transfers |
 | `SdManager.h/.cpp` | SD mount, `/patterns/*.pat` listing, v2 header + frame CRC validation |
 | `CommandProcessor.h/.cpp` | Arena state machine, command dispatch, Mode 2/3/4/5 service, refresh timer |
-| `Crc.h` | CRC-8/AUTOSAR (header) + CRC-16/CCITT (per-frame) |
+| `IspController.h/.cpp` | Single-panel SPI in-system programming, verify, presence probe, fingerprint |
+| `PanelInventory.h/.cpp` | Boot fleet inventory (presence + firmware fingerprint); `0xD0`/`0xD1` wire format |
+| `BootDiag.h` | Sentinel-prefixed boot diagnostics that can't corrupt the USB-CDC response stream |
+| `Crc.h` | CRC-8/AUTOSAR (header, panel reply check) + CRC-16/CCITT (per-frame) |
+| `PanelReply.h/.cpp` | Panel reply check: compares what every panel answers on every frame with the block it was sent, counts the result (`GET_PANEL_REPLY_STATS` 0xD4 / `SET_PANEL_REPLY_CHECK` 0xD5), logs to the telemetry ring |
 | `ErrorGlyph.h/.cpp` | Composes the 20x20 "CE / NN" controller error frame |
 | `G6PanelProtocol.h` | G6 v1 header/parity, opcodes, block sizes |
 | `ArenaConfig.h` | Hardcoded G6_2x10 panel-set table |
@@ -107,6 +115,27 @@ The full, current opcode list (host→controller and controller→panel) lives i
 § Command Registry — not duplicated here, so it can't drift out of sync with `commands.h` the
 way an inline table would. `commands.h` is the source of truth for opcode values; the spec doc
 tracks it and is updated alongside firmware changes.
+
+### Boot sequence and panel inventory
+
+1. **Power settle.** `SpiManager::begin()` waits `panel_power_settle_ms` before touching the SPI
+   peripherals or any CS line, so panel supplies are up before the controller drives the bus.
+2. **Presence scan.** About 3.5 s after reset (with the late boot blank), every panel gets a
+   `COMM_CHECK` liveness probe; an absent panel costs ~50 ms, not a stall. A host that starts
+   a display before that step cancels the boot scan and owns the inventory from then on: `0xD1`
+   reports `presence_valid` clear until the host rescans with `0xD0` when idle, so a pending
+   boot scan never lands in an inter-trial gap.
+3. **Fingerprint sweep.** From the main loop, one panel per pass, and only
+   while the display is stopped: `ISP_ENTER` + `ISP_VERIFY_CRC` CRCs each panel's running app
+   flash, over `/firmware/panel.bin`'s length when that image is on SD (so it doubles as a
+   match check), else over a 64 KB prefix. No panel reboot. Each step runs inside the
+   long-operation watchdog window (a step on an unresponsive panel can take ~3.4 s).
+
+`DEBUG_SERIAL` builds log the result at boot, e.g.
+`[boot] panel fw: all 40 panels identical, crc 0x1A2B3C4D over 131072 B (= SD panel.bin)`.
+Hosts read it with **`GET_PANEL_INVENTORY` (0xD1)** and rescan with **`PANEL_INVENTORY_SCAN`
+(0xD0)**, both gated on feature bit 0 (`panel_inventory`) of the `GET_CONTROLLER_INFO` feature
+bitmap; the request/reply layout is specified in `src/PanelInventory.h`.
 
 ### Display modes
 
@@ -287,7 +316,28 @@ from interrupt context (under a brief IRQ mask so nested ISRs cannot leave a sta
 harvested at boot independently of the breadcrumb: a main loop caught mid-`mark()` (checksummed
 fields dirty) can no longer invalidate the PC capture, and vice versa. SdFat/USB ISRs live in the
 core and are not hooked.
-`GET_HEALTH` is now **ver 5, 114 B** — offsets never move; tails appended (ver 2: 66–88, ver 3: 89–96, ver 4: 97–105, ver 5: 106–113):
+`GET_HEALTH` is now **ver 6, 140 B** — offsets never move; tails appended (ver 2: 66–88, ver 3: 89–96, ver 4: 97–105, ver 5: 106–113, ver 6: 114–139).
+
+**CPU load estimate (ver 6, always on).** `loop()` never sleeps, so the load is the share of each
+window spent above the idle floor: per section, cycles minus passes × the shortest pass seen this
+boot. It includes time spent waiting inside a section (SPI transfer, slow SD read) and interrupt
+time. It shows how much of the loop is still free and where the rest goes; it is not a deadline
+check. Limits (no idle floor after a boot straight into streaming, sections follow `loop()` not
+subsystems, long operations drop a window) are in `src/Health.h`, "CPU load ESTIMATE". Values are
+for the last completed window.
+
+| Off | Type | Field | Meaning |
+|---|---|---|---|
+| 114 | u16 | `busy_permille` | all sections together, permille of the window; 1000 = no time at the idle floor |
+| 116 | u16 | `busy_permille_max` | highest window since boot |
+| 118 | u16 | `isr_permille` | time inside wrapped interrupts (already included in `busy`) |
+| 120 | u16 ×5 | `section_permille` | busy share of: input, commands, display (SD + SPI), background, output |
+| 130 | u32 | `loops_per_s` | loop passes per second |
+| 134 | u16 | `window_ms` | length of that window; 1000 when the loop is healthy, longer under heavy load |
+| 136 | u16 | `windows` | completed windows since boot (saturates); 0 = nothing published yet |
+| 138 | u16 | `windows_dropped` | windows dropped because one section ran over 6 s (cycle counter wrap) |
+
+Ver 2–5 tails:
 
 | Off | Type | Field | Meaning |
 |---|---|---|---|
@@ -506,14 +556,14 @@ Every build embeds the git identity of the checkout it was compiled from, so a c
 field can be pinned to an exact build (issue #50 could not be: `GET_CONTROLLER_INFO` 0xC2 carries
 only a protocol version byte — always `1` — plus the capability bitmap and MAC, and 0xE3 describes
 the *panel* image on the SD card, not the controller). Request `[01 CB]`; framed reply `status 0`
-+ a **46-byte** payload. Read-only, O(1), no SD I/O — every field is a compile-time constant
++ a **46-byte** payload. Read-only, O(1), no SD I/O — every field except `rows` is a compile-time constant
 (`src/Version.h`, `CommandProcessor::handleGetFirmwareVersion`; Python decoder in
 `tests/test_firmware_version.py`). ASCII fields are right-padded with spaces, never NUL-terminated:
 
 | Off | Type | Field | Meaning |
 |---|---|---|---|
-| 0 | u8 | `ver` | payload schema version, `1` |
-| 1 | u8 | `rows` | `panel_count_per_frame_row` this build was compiled for |
+| 0 | u8 | `ver` | payload schema version, `2` (2: `rows` is the active row count and `GET/SET_ACTIVE_ROWS` 0xD2/0xD3 answer — **hosts gate 0xD2/0xD3 on `ver` ≥ 2**) |
+| 1 | u8 | `rows` | the **active** panel rows (see Active panel rows); the row count the build was compiled for is `GET_ACTIVE_ROWS` byte 1. Re-read after `SET_ACTIVE_ROWS` |
 | 2 | u8 | `cols` | `panel_count_per_frame_col` |
 | 3 | u8 | `flags` | bit0 `dirty` (tracked files modified at build time), bit1 `debug` (`DEBUG_SERIAL` build), bit2 `telemetry` (telemetry ring compiled in — `SET_TELEMETRY` 0xA8 / `GET_TELEMETRY_BLOCK` 0xA9 answer; **hosts gate 0xA8 on this bit**, not on 0xC2 bit 7), bit3 `crashreport` (`GET_CRASHREPORT` 0xCC + `GET_HEALTH` ver ≥ 2 present; **hosts gate 0xCC on this bit** — a rollback to c47ee68 has bit2 but not bit3), bit4 `freerun_refresh` (free-running refresh timer: a valid steady-state `SET_FRAME_POSITION` never disarms/re-arms the PIT; transitions/glyph/rate changes use the guarded disarm — variant marker so run logs can tell which build ran), bit5 `sd_fastpath` (contiguous-file O(1) seeks, same-index `SET_FRAME_POSITION` skips the SD read, FRAME records 26 B = ring v2, STATE kinds 11–13, `GET_SD_INFO` 0xCD answers — **hosts gate 0xCD on this bit**), bit6 `sd_diag` (`SET_SD_DIAG` 0xCE + STATE kind 14 — **hosts gate 0xCE on this bit**) |
 | 4 | char[8] | `sha` | short git SHA, lowercase hex (`git rev-parse --short=8`); `unknown ` when git was unavailable |
@@ -535,6 +585,162 @@ Hosts: Arena Studio reads 0xCB at connect and records it in every run log as
 `run_metadata.firmware`. 0xCB is gated by the same **capability bit 7 (`health`)** in 0xC2 as
 `GET_HEALTH` — both shipped in the same build, and older firmware flashes a `CE 01` error glyph
 on any unknown opcode, so a host must check the bit before asking.
+
+### Active panel rows (`GET_ACTIVE_ROWS` 0xD2 / `SET_ACTIVE_ROWS` 0xD3)
+
+One build serves an arena that is populated with fewer panel rows than the
+board has positions for, for example 3 of the 4 rows on arena_10-14. The row
+count is a stored setting, not a build variant (`src/ArenaRows.h`).
+
+| Command | Request | Reply payload |
+|---|---|---|
+| `GET_ACTIVE_ROWS` | `[01 D2]` | `[active rows, rows of this build, cols, source]` |
+| `SET_ACTIVE_ROWS` | `[02 D3 rows]` | same four bytes, after the change |
+
+- `rows` is 1 to the row count of the build; `rows` = 0 erases the setting.
+  `source` is 0 when no setting is stored (all rows of the build, the behavior
+  before this setting existed), 1 when the value comes from the EEPROM, and 2
+  when a record was found but is damaged (all rows of the build).
+- The setting lives in the Teensy's EEPROM. It survives power cycles and
+  firmware uploads and stays with the controller, not with the SD card. It is
+  written as two copies, so a reset in the middle of a write leaves the old or
+  the new value, never a different one. A firmware without the setting
+  ignores the record; flashing this firmware again brings it back.
+- `SET_ACTIVE_ROWS` is refused while the display runs (`CE_DISPLAY_ACTIVE`) or
+  an SD transfer is in flight. Send `STOP_DISPLAY` first.
+- Everything follows the setting: a frame carries `active rows x cols` panel
+  blocks (row-major, so it is the first rows of the full frame); a streamed
+  frame (0x32) must have exactly that size; an SD pattern must declare exactly
+  that geometry or it is refused (`CE_ARENA_MISMATCH`); `GET_FIRMWARE_VERSION`
+  (0xCB) reports the active rows.
+- Rows above the setting are never addressed: no frames, no blanking, no
+  single-panel transfer (so no panel programming or verify there either).
+  Their chip selects stay driven HIGH. The setting describes which rows are
+  populated; it is not a way to switch off panels that are present.
+- Hosts gate both commands on `GET_FIRMWARE_VERSION` `ver` ≥ 2. Do not probe
+  with 0xD2: an older firmware answers an unknown command with the error
+  display.
+
+Fewer rows cost less: on arena_10-14 at 25 MHz a 16-level frame takes about
+1.17 ms to send to 3 rows against 1.55 ms to 4.
+
+### Panel reply check (`GET_PANEL_REPLY_STATS` 0xD4 / `SET_PANEL_REPLY_CHECK` 0xD5)
+
+In every SPI transaction a panel returns 3 bytes that confirm the previous
+message it received: `{header, cmd, chk}`, where `chk` is CRC-8/AUTOSAR over
+that message with the header's parity bit cleared and the header carries even
+parity over the three. A panel that rejected the previous message, or
+restarted, returns `81 00 00`.
+
+The controller receives those bytes from every panel on every frame and compares them with what it
+computed for the block it sent that panel one transaction earlier
+(`src/PanelReply.h`). **The check only counts and logs: a bad reply never
+stops or changes a frame.** The check itself costs CPU time on every frame (a
+CRC-8 over every block before the send, two compares per panel set), the same
+for good and bad replies; `SET_PANEL_REPLY_CHECK` switches it off for a
+comparison. It is on at boot.
+
+Each checked reply falls in one class:
+
+| Class | Value | Meaning |
+|---|---|---|
+| match | 0 | the 3 bytes are the expected ones, with the received bytes shifted left by 0, 1 or 2 bits (the buffered return path delays the reply by one bit at 20 MHz and more) |
+| empty | 1 | `81 00 00`: the panel rejected the previous block (parity, length, unknown command, or its error display was up), restarted, or had not finished handling the block when the next transaction began |
+| none | 2 | the first 4 received bytes are all `00` or all `FF`: nothing drove the return line (no panel, no power, a return-path fault) |
+| mismatch | 3 | anything else: the panel confirmed a different message than was sent, or the reply was corrupted |
+| psram_empty, psram_none, psram_mismatch | 5, 6, 7 | the same three classes (value + 4) when the previous block was a 4- or 5-byte PSRAM index block. Counted apart and **not error counts**: the reply to these short blocks does not line up with the expected bytes (Known limits, below) |
+
+A match says the panel accepted a block with this command and CRC-8. It does
+not identify the transaction (a panel that confirms the same block twice looks
+the same) and says nothing about the light output.
+
+empty, none and mismatch are the "bad" replies. A reply is **not judged**
+(counted as `unchecked`) when the controller does not know what the panel
+received last: the first transaction after boot or after the check was
+switched on, the first frame after a single-panel transaction (ISP,
+COMM_CHECK, verify; both panels of that chip select). A panel in a row above the
+active-rows setting is never addressed, so never checked.
+
+A "none" reply from a panel that the panel inventory's last presence scan
+found absent is counted as `absent`, not as a bad reply, and is not logged, so
+an arena with empty positions does not report an error per frame. The mark
+is dropped as soon as the position drives the return line; from then on a
+"none" from it is a bad reply. Without a valid inventory (a display started
+before the boot scan, or the active rows changed) no panel is marked absent;
+`PANEL_INVENTORY_SCAN` (0xD0) sets it. The inventory cannot tell an empty
+position from a fitted panel without power or with a broken return line, so
+check `absent` and the inventory page against the arena you expect.
+
+**Known limits** (arena 10-14, 20 panels, 2026-12-12, 100 to 500 frames per
+second; the same results with this blocking send and with the non-blocking
+send of the performance branch):
+
+- **SPI clock.** The check reads replies correctly at 20 and 25 MHz (every
+  reply a match, at a 1-bit shift). At 10 MHz about a third of the replies
+  are read with single bits smeared into the next bit and count as
+  `mismatch`, very unevenly per panel: the reply is sampled on its edge.
+  That is a limit of the return path, not a sign that the panels displayed
+  wrong frames. At 30 MHz no reply matches and most read like the empty
+  reply, so the panels may reject the frames there. Use the counters as
+  error counts at 20 and 25 MHz only.
+- **PSRAM playback.** The reply to a 4- or 5-byte PSRAM index block does not
+  line up with the expected bytes, so nearly all of them land in the
+  `psram_*` counters, which are not error counts. Each panel also returns one
+  or two `empty` replies when PSRAM playback starts and one when it stops;
+  these are counted as bad replies. Whether the panel or the check causes
+  them is open.
+- **Empty positions** need a valid inventory (above) to stay out of the
+  `none` count.
+
+| Command | Request | Reply |
+|---|---|---|
+| `GET_PANEL_REPLY_STATS` | `[01 D4]` | summary, below |
+| `GET_PANEL_REPLY_STATS` | `[02 D4 panel]` (panel 1-based) | one panel, below |
+| `SET_PANEL_REPLY_CHECK` | `[02 D5 flags]`: bit0 check on, bit1 clear the counters | summary |
+
+Hosts gate both on feature bit 3 (`panel_reply_check`) of the
+`GET_CONTROLLER_INFO` (0xC2) feature bitmap. Nothing is
+clear-on-read. `SET_PANEL_REPLY_CHECK` is allowed while the display runs.
+
+Summary, 69 + 2 × `panels_max` bytes, little-endian. The counters are 32-bit
+and wrap; pollers take differences:
+
+| Off | Type | Field | Meaning |
+|---|---|---|---|
+| 0 | u8 | `ver` | `1` |
+| 1 | u8 | `flags` | bit0 the check is on |
+| 2 | u8 | `panels` | panels the controller addresses (active rows × cols) |
+| 3 | u8 | `panels_max` | panels of this build |
+| 4 | u32 | `checked` | replies judged = the sum of the eight counters that follow |
+| 8 | u32 | `match` | |
+| 12 | u32 | `empty` | |
+| 16 | u32 | `none` | |
+| 20 | u32 | `mismatch` | |
+| 24 | u32 | `psram_empty` | |
+| 28 | u32 | `psram_none` | |
+| 32 | u32 | `psram_mismatch` | |
+| 36 | u32 | `absent` | "none" from a panel the inventory found absent (not an error) |
+| 40 | u32 | `unchecked` | replies not judged |
+| 44 | u32 × 3 | `shift` | matches by bit shift 0, 1, 2 |
+| 56 | u8 | `last_bad_panel` | 0-based panel of the last bad reply; `0xFF` = none |
+| 57 | u8 | `last_bad_class` | 1, 2 or 3; `0xFF` = none |
+| 58 | u8 × 4 | `last_bad_raw` | its first 4 bytes as received (not realigned) |
+| 62 | u8 × 3 | `last_bad_exp` | the 3 bytes that were expected |
+| 65 | u32 | `last_bad_ms` | `millis()` of that reply |
+| 69 | u16 × `panels_max` | `bad` | empty + none + mismatch per panel, row-major, saturating at 65535 |
+
+One panel, 43 bytes: `ver` u8, `panel` u8, `flags` u8 (bit0 the controller
+addresses this panel, bit1 its expected reply is known, bit2 the inventory
+found it absent), `last_class` u8
+(class of its last reply that was not a match, `0xFF` = none), then u32
+`match`, `empty`, `none`, `mismatch`, `psram_empty`, `psram_none`,
+`psram_mismatch`, `absent`, then `last_raw[4]` and `last_exp[3]`.
+
+The telemetry ring gets STATE records of kinds 16 and 17 (below): the first
+reply that is not a match is logged at once, then at most once per second, so
+a dead panel cannot fill the ring. Codec:
+`tests/panel_reply_codec.py`; tests: `tests/test_panel_reply_codec.py` (no
+hardware), `tests/test_panel_reply.py`.
 
 ### Telemetry ring (`SET_TELEMETRY` 0xA8 / `GET_TELEMETRY_BLOCK` 0xA9)
 
@@ -622,7 +828,9 @@ Record: len u8 (total incl. this byte), type u8, seq u32, t_us u32 (micros()), p
              11 sd_layout (after every sd_open: code bit0 = pattern file contiguous, bit1 = exFAT, bit2 = legacy seek forced (0xCE), bit3 = same-index skip disabled (0xCE); arg = sectors per cluster),
              12 sd_slow_ctx (follows every sd_slow: code = SdFat card errorCode() — sticky, 0 = no driver error this boot; arg = errorData() >> 16 = USDHC IRQSTAT error bits 16-31 saved at the driver's LAST error, may predate this read),
              13 sd_reads (at STOP / next trial start: reads = arg << code, readFrame calls while that pattern was open),
-             14 sd_reads_ckpt (every 30k reads while a pattern is open: cumulative so far = arg << code — a lower bound if the run dies before kind 13)
+             14 sd_reads_ckpt (every 30k reads while a pattern is open: cumulative so far = arg << code — a lower bound if the run dies before kind 13),
+             16 panel_reply (panel reply check: the first reply that is not a match is logged at once, then at most once per second. code = panel (0-based) of the first such reply since the last record, arg bits 15-12 = its class (1 empty, 2 none, 3 mismatch; 5, 6, 7 = the same after a PSRAM index block), bits 11-0 = min(4095, replies of that group since the last record, all panels); the bad replies (1-3) and the replies after a PSRAM block (5-7) are two groups, each with its own record),
+             17 panel_reply_raw (follows every panel_reply: code = byte 0 of that first reply as received, arg = byte 1 | byte 2 << 8)
       sd_slow code byte (ring v2): bits 0-1 = slowest phase of the read (1 seek, 2 body, 3 CRC trailer), bit7 = the read returned an error; threshold 10 ms (was 20 ms)
 ```
 
@@ -757,6 +965,45 @@ events are disabled. Ring capacity: 65,504 B ≈ 3,000–4,000 records ≈ 6 s a
 record as a JSON line, tracks seq gaps, and summarises on Ctrl-C (`--raw-out` also writes the raw
 blocks with a host receive stamp — the proposal's § 7 sidecar); `tests/telemetry_codec.py` is the
 decoder both it and the HIL tests use.
+### Qwiic / STEMMA QT jack (I2C bridge)
+
+arena_12-18 has a Qwiic jack, J2: GND, +3.3 V, SDA → Teensy D17 (SDA1), SCL → D16 (SCL1),
+i.e. `Wire1` — separate from the MCP4725 AO DAC on `Wire` (D18/D19). The board has no pull-ups
+on it (the breakouts carry 10k each); the firmware runs it at 100 kHz. Two commands expose the
+bus to a host so sensors can be validated without sensor-specific firmware:
+
+- `GET_I2C_SCAN` (0xB0): `[01 B0]` → `[count, addr...]`, the 7-bit addresses (0x08–0x77) that ACK.
+  A bus error, or a scan running past 500 ms, returns `status = 4` instead.
+- `I2C_TRANSFER` (0xB1): `[len B1 addr wlen w... rlen]` → the `rlen` bytes read. Writes `wlen`
+  bytes, then reads `rlen` under a repeated start; `wlen = 0` is a plain read, `rlen = 0` a plain
+  write, both zero an ACK probe. `rlen ≤ 64`. Status: 1 bad framing, 2 address NACK, 3 data NACK,
+  4 bus error/timeout, 5 short read.
+
+Builds with the jack set feature bit 1 (`qwiic_i2c`) in the `0xC2` feature bitmap; hosts gate
+0xB0/0xB1 on it. arena_10-10 and 2x10 builds (no jack) leave it clear and answer both with
+`status = 1`. Both block the control loop for the
+transaction (≲ 12 ms for a full scan) — bench use, not the display hot path. `pixi run qwiic-probe`
+(`scripts/qwiic_probe.py`) scans the bus, maps PCA9548 mux channels, identifies the LAB-211 sensors
+(AS7343, TSL2591, VEML7700) and takes readings; `pixi run qwiic-read` streams all of them
+continuously (paced to the slowest integration, ~6.7 Hz with the AS7343, Ctrl-C for stats);
+`tests/test_qwiic_i2c.py` covers the same under pytest and skips whatever is not plugged in.
+
+The LAB-214 peripherals are host-side too — register maps in `tests/qwiic_peripherals.py`, nothing
+sensor-specific in firmware: SHT4x temperature/humidity (0x44), LSM6DSOX 6-axis IMU (0x6A; tilt
+from the gravity vector plus a latched "bumped since last read" flag via the wake-up detector), and
+the PCA9685 servo driver (0x40; also answers all-call 0x70, reads included, until `configure()`
+clears it, which collides with a PCA9548 mux's default — `locate_devices()` reads MODE1 to tell them
+apart; the SparkFun pHAT's logic needs its own USB-C power, it is not fed by the Qwiic 3.3 V). `pixi run qwiic-probe` identifies and reads them alongside
+the light sensors; `pixi run qwiic-env` is a 1 Hz temperature / humidity / tilt / bump readout
+(`-- --csv`); `pixi run qwiic-servo -- --channel 0 --us 1500` positions a servo (servo power from
+the driver board's own supply, never the Qwiic 3.3 V); `pixi run qwiic-soak` hammers every attached
+device with read-only transfers and reports error counts, latency and the controller's
+`loop_max_1s_us` — the bus-limit check for device count, cable length and clock; `pixi run
+qwiic-display-soak` runs the same traffic against an ALL_ON display and reports frames pushed
+vs. expected (bench 2026-10-12: 400 fps held, no frame lost, loop gap grows by the wire time).
+`tests/test_qwiic_peripherals.py` covers all of it under pytest. The bus clock is a build-time
+constant with an override for bench work: `PLATFORMIO_BUILD_FLAGS=-DQWIIC_I2C_CLOCK_HZ=400000
+pixi run deploy-12-18`. Bench results: `docs/development/qwiic-bench-2026-10-12.md`.
 
 ## SD pattern playback (Modes 2/3/4)
 

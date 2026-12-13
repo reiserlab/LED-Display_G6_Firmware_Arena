@@ -1,25 +1,86 @@
 #include "CommandProcessor.h"
+#include "ArenaRows.h"
 #include "Crc.h"
 #include "ErrorGlyph.h"
 #include "Health.h"
+#include "QwiicBus.h"
 #include "Version.h"
 #include "Telemetry.h"
+#include "PanelReply.h"
+#include "BootDiag.h"
+#include "DioPair.h"
 #include <Wire.h>
 
 using namespace AC;
 using namespace AC::constants;
 
+// Late boot step: once panel_late_boot_blank_ms after reset, and only while the
+// display is idle, blank again (reaches panels that dropped the setup() blanks
+// during a PE window), then run the boot presence scan + fingerprint sweep. A
+// display the host started before then cancels the step: the host owns the
+// inventory from here (0xD0 when idle), because a deferred scan would land in
+// the display's first inter-trial ALL_OFF and delay the next trial. An SD
+// transfer in flight only postpones it. If panels are still absent, blank and
+// rescan once more, panel_boot_inventory_retry_ms later (same cancel rule). A
+// host 0xD0 in the meantime replaces the boot scan.
 void CommandProcessor::serviceLateBootBlank() {
   if (!late_boot_blank_pending_) return;
-  if ((int32_t)(millis() - panel_late_boot_blank_ms) < 0) return;
-  late_boot_blank_pending_ = false;
-  // A display the host started before then is left alone.
-  if (state_ == ArenaState::ALL_OFF && !dl_active_ && !ul_active_ && !ar_active_) enterAllOff();
+  if ((int32_t)(millis() - late_boot_due_ms_) < 0) return;
+  if (state_ != ArenaState::ALL_OFF) {
+    late_boot_blank_pending_ = false;
+    DBG_PRINTF("[boot] panel scan skipped: display started before it (rescan with 0xD0)\n");
+    return;
+  }
+  if (dl_active_ || ul_active_ || ar_active_) return;
+  ++late_boot_tries_;
+  enterAllOff();
+  if (late_boot_tries_ == 1 && inventory_.presenceValid()) {
+    late_boot_blank_pending_ = false;
+    return;
+  }
+  // Presence scan: ~2.4 s with 48 panels absent, past the 2 s watchdog.
+  if (!Health::watchdogSuspend()) Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, PANEL_INVENTORY_SCAN_CMD);
+  beginPanelInventory();
+  if (!Health::watchdogResume()) Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, PANEL_INVENTORY_SCAN_CMD);
+  if (inventory_.anyAbsent() && late_boot_tries_ < 2) {
+    late_boot_due_ms_ = millis() + panel_boot_inventory_retry_ms;
+  } else {
+    late_boot_blank_pending_ = false;
+  }
+}
+
+FLASHMEM void CommandProcessor::beginPanelInventory() {
+  inventory_.scanPresence();
+  inventory_.startFingerprints(/*log_when_done=*/true);
+#ifdef DEBUG_SERIAL
+  SentinelPrint diag;
+  inventory_.printPresence(diag);
+#endif
+}
+
+void CommandProcessor::serviceInventory() {
+  if (!inventory_.fingerprintActive()) return;
+  // Same gate as 0xC8/0xC9: ISP traffic only while the display is stopped and
+  // no SD transfer is in flight. A running display pauses the sweep.
+  if (state_ != ArenaState::ALL_OFF || dl_active_ || ul_active_ || ar_active_) return;
+  // One step on an unresponsive panel can take ~3.4 s (400 ms ENTER retry +
+  // 3 s VERIFY_CRC poll), past the 2 s watchdog: run it in the long-op window.
+  if (!Health::watchdogSuspend()) Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, PANEL_INVENTORY_SCAN_CMD);
+  const bool done = inventory_.fingerprintStep();
+  if (!Health::watchdogResume()) Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, PANEL_INVENTORY_SCAN_CMD);
+  if (done && inventory_.logWhenDone()) {
+#ifdef DEBUG_SERIAL
+    SentinelPrint diag;
+    inventory_.printFingerprints(diag);
+#endif
+  }
 }
 
 void CommandProcessor::begin() {
-  Wire.begin();
+  Wire.begin();   // also done by initAnalogOut(), which main.cpp calls earlier
   Wire.setClock(400000);
+
+  if (qwiic_present) QwiicBus::begin(qwiic_i2c_clock_hz);
 
   // Digital IO boot roles (#135). Port 1 ("Digital IO 1 (5V)", J3): a driven-
   // LOW programmable output, as this firmware has always booted. Port 2
@@ -33,6 +94,8 @@ void CommandProcessor::begin() {
   // else drives the EINT net.
   applyDioRole(1, DioRole::kOutProgrammable);
   applyDioRole(2, DioRole::kInTrigger);
+  // Digital IO 3/4 (boards that have them): both inputs, no edge logging.
+  DioPair::begin();
 }
 
 // Apply a DIO role with contention-safe pin-transition ordering. The
@@ -107,7 +170,8 @@ void CommandProcessor::processCommand() {
   // OTHER source is unaffected — that's the concurrency fix 2 is for.
   if (net_.hasCommand() && !(dl_active_ && dl_source_ == &net_)
                         && !(ul_active_ && ul_source_ == &net_)
-                        && !(ar_active_ && ar_source_ == &net_)) {
+                        && !(ar_active_ && ar_source_ == &net_)
+      && !(i2c_pending_ && i2c_source_ == &net_)) {
     current_source_ = &net_;
     const ParsedCommand &cmd = net_.command();
     if (cmd.is_bulk) {
@@ -126,7 +190,8 @@ void CommandProcessor::processCommand() {
   }
   if (serial_.hasCommand() && !(dl_active_ && dl_source_ == &serial_)
                            && !(ul_active_ && ul_source_ == &serial_)
-                           && !(ar_active_ && ar_source_ == &serial_)) {
+                           && !(ar_active_ && ar_source_ == &serial_)
+      && !(i2c_pending_ && i2c_source_ == &serial_)) {
     current_source_ = &serial_;
     const ParsedCommand &cmd = serial_.command();
     if (cmd.is_bulk) {
@@ -169,12 +234,17 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
   // (SD format, panel ISP program/verify, ZIP entry collection over 258 files)
   // pause it for the dispatch; everything else must finish in well under 2 s.
   const bool long_op = command_byte == PURGE_MEMORY_CMD || command_byte == G6_PROGRAM_PANEL_CMD
-                    || command_byte == G6_VERIFY_PANEL_CMD || command_byte == GET_SD_ARCHIVE_CMD;
+                    || command_byte == G6_VERIFY_PANEL_CMD || command_byte == GET_SD_ARCHIVE_CMD
+                    || command_byte == PANEL_INVENTORY_SCAN_CMD;  // presence rescan: ~2.4 s with 48 panels absent
   if (long_op && !Health::watchdogSuspend()) {
     // The RTWDOG refused the 30 s window (unlock/RCS timeout; state unknown).
     // Proceed anyway, but leave a trace: STATE(telemetry, code 0xEE, arg opcode).
     Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, command_byte);
   }
+
+  // Set by a handler that sends its reply later (0xB0/0xB1 → serviceI2c()),
+  // which then also writes the telemetry CMD record.
+  bool cmd_deferred = false;
 
   switch (command_byte) {
     case ALL_OFF_CMD:
@@ -634,6 +704,18 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       handleVerifyPanel(cmd);
       break;
 
+    case PANEL_INVENTORY_SCAN_CMD:
+      if (claimed_len != 2) {
+        current_source_->sendResponse(command_byte, 1, "Expected [02 D0 action]");
+        break;
+      }
+      handlePanelInventoryScan(buf[pos]);
+      break;
+
+    case GET_PANEL_INVENTORY_CMD:
+      handleGetPanelInventory((claimed_len >= 2) ? buf[pos] : 0);
+      break;
+
     case GET_DIAG_OUTPUT_CMD: {
       uint8_t val = g_dbg_on ? 1 : 0;
       current_source_->sendResponse(command_byte, 0, &val, 1);
@@ -660,6 +742,86 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       uint16_t mhz = spi_.getSpiClockMhz();
       uint8_t payload[2] = { (uint8_t)(mhz), (uint8_t)(mhz >> 8) };
       current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
+      break;
+    }
+
+    case GET_ACTIVE_ROWS_CMD: {
+      // [01 D2] -> [active rows, rows of this build, cols, source (0 default, 1 stored, 2 damaged record)]
+      uint8_t payload[4] = { ArenaRows::rows(), ArenaRows::kMaxRows, ArenaRows::kCols, ArenaRows::source() };
+      current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
+      break;
+    }
+
+    case GET_PANEL_REPLY_STATS_CMD: {
+      // [01 D4] summary, [02 D4 panel] one panel (1-based). Layout at handleGetPanelReplyStats.
+      if (claimed_len != 1 && claimed_len != 2) {
+        current_source_->sendResponse(command_byte, 1, "Expected [01 D4] or [02 D4 panel]");
+        break;
+      }
+      if (claimed_len == 2 && (buf[pos] < 1 || buf[pos] > PanelReply::kPanels)) {
+        current_source_->sendResponse(command_byte, 1, "Panel number out of range");
+        break;
+      }
+      handleGetPanelReplyStats(command_byte, claimed_len == 2, claimed_len == 2 ? buf[pos] : 0);
+      break;
+    }
+
+    case SET_PANEL_REPLY_CHECK_CMD: {
+      // [02 D5 flags] bit0 = check panel replies, bit1 = clear the counters.
+      // Allowed while the display runs: it changes no frame, only whether the
+      // replies are received and counted.
+      if (claimed_len != 2 || (buf[pos] & ~0x03) != 0) {
+        current_source_->sendResponse(command_byte, 1, "Expected [02 D5 flags], flags bit0 check, bit1 clear");
+        break;
+      }
+      spi_.waitFrameDone();  // the check runs in the DMA interrupts while a frame is on the wire
+      const bool on = (buf[pos] & 0x01) != 0;
+      if (on != PanelReply::enabled()) PanelReply::setEnabled(on);
+      if (buf[pos] & 0x02) PanelReply::clearCounters();
+      handleGetPanelReplyStats(command_byte, false, 0);
+      break;
+    }
+
+    case SET_ACTIVE_ROWS_CMD: {
+      // [02 D3 rows] — store how many panel rows this controller drives; 0 =
+      // erase the setting
+      // (ArenaRows.h). Geometry changes under a running display or an SD
+      // transfer are refused; the EEPROM write can block for milliseconds.
+      if (claimed_len != 2) {
+        current_source_->sendResponse(command_byte, 1, "Expected [02 D3 rows]");
+        break;
+      }
+      if (state_ != ArenaState::ALL_OFF) {
+        current_source_->sendResponse(command_byte, CE_DISPLAY_ACTIVE,
+                                      "Stop display before changing the active rows");
+        break;
+      }
+      if (dl_active_ || ul_active_ || ar_active_) {
+        current_source_->sendResponse(command_byte, 1, "SD transfer in progress");
+        break;
+      }
+      // rows = 0 erases the stored setting (back to all rows of the build).
+      const uint8_t panels_before = ArenaRows::panels();
+      const char *err = buf[pos] == 0 ? ArenaRows::clear() : ArenaRows::store(buf[pos]);
+      if (err) {
+        current_source_->sendResponse(command_byte, 1, err);
+        break;
+      }
+      // Nothing validated or buffered under the old geometry may be reused:
+      // openPattern() would otherwise hand back a pattern whose header was
+      // checked against the previous row count.
+      sd_.closePattern();
+      invalidateFrameBuf();
+      // A row that comes back into use was last addressed an unknown time ago:
+      // its panels' first replies are not judged (PanelReply.h).
+      spi_.waitFrameDone();
+      PanelReply::forgetAll();
+      // A different panel set: the inventory is void until a host rescans
+      // (0xD0). A command that leaves the rows as they were keeps it.
+      if (ArenaRows::panels() != panels_before) inventory_.invalidate();
+      uint8_t payload[4] = { ArenaRows::rows(), ArenaRows::kMaxRows, ArenaRows::kCols, ArenaRows::source() };
+      current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
+      DBG_PRINTF("[cmd] set-active-rows %u of %u\n", (unsigned)ArenaRows::rows(), (unsigned)ArenaRows::kMaxRows);
       break;
     }
 
@@ -701,6 +863,9 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // after the write, long enough for loop() to start the next frame, which
       // the reset then truncated on panel set 0 (PE03 on those two panels).
       spi_.disarmRefreshTimer();
+      // A non-blocking frame may still be on the wire: let it finish (the
+      // longest frame takes about 35 ms), but reset in any case.
+      for (uint32_t t0 = millis(); spi_.frameInFlight() && (uint32_t)(millis() - t0) < 100; ) {}
       SCB_AIRCR = 0x05FA0004;  // ARM AIRCR SYSRESETREQ
       __asm__ volatile("dsb" ::: "memory");
       for (;;) {}
@@ -730,8 +895,16 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       }
       uint8_t channel = buf[pos++];
       uint8_t state   = buf[pos];
+      if (channel == 3 || channel == 4) {
+        // Digital IO 3/4: outputs only as a pair (SET_DIO34 mode 1). No
+        // auto-promote: flipping the shared direction line would also turn
+        // the other port, which may be a logged input, into an output.
+        const char *err = DioPair::setOutput(channel, state != 0);
+        current_source_->sendResponse(command_byte, err ? 1 : 0, err ? err : "");
+        break;
+      }
       if (channel != 1 && channel != 2) {
-        current_source_->sendResponse(command_byte, 1, "channel must be 1 or 2");
+        current_source_->sendResponse(command_byte, 1, "channel must be 1 to 4");
         break;
       }
       // Role gate (#135): an `off` (unconfigured) port auto-promotes to
@@ -780,6 +953,35 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       }
       applyDioRole(port, (DioRole)role);
       current_source_->sendResponse(command_byte, 0, "");
+      break;
+    }
+
+    case SET_DIO34_CMD: {
+      // [03 AE mode edges] — see src/DioPair.h.
+      if (claimed_len != 3) {
+        current_source_->sendResponse(command_byte, 1, "Expected [03 AE mode edges]");
+        break;
+      }
+      uint8_t mode  = buf[pos++];
+      uint8_t edges = buf[pos];
+      const char *err = DioPair::configure(mode, edges);
+      current_source_->sendResponse(command_byte, err ? 1 : 0, err ? err : "");
+      DBG_PRINTF("[cmd] set-dio34 mode=%u edges=0x%02X %s\n",
+                 (unsigned)mode, (unsigned)edges, err ? err : "ok");
+      break;
+    }
+
+    case GET_DIO34_CMD: {
+      // [01 AF] → [flags, mode, edges, level3, level4, overflow_episodes u16 LE]
+      // flags: bit0 present, bit1 edges are being recorded (telemetry events on)
+      uint16_t ov = DioPair::overflowEpisodes();
+      uint8_t flags = (uint8_t)((DioPair::present() ? DioPair::kFlagPresent : 0) |
+                                (DioPair::present() && Telemetry::enabled() ? DioPair::kFlagRecording : 0));
+      uint8_t payload[7] = {
+          flags, DioPair::mode(), DioPair::edges(),
+          DioPair::level(3), DioPair::level(4), (uint8_t)ov, (uint8_t)(ov >> 8),
+      };
+      current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
       break;
     }
 
@@ -857,7 +1059,8 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
 
     case GET_ANALOG_IN_CMD: {
       // [01 A4] → [ain1 int16 LE mV, ain2 int16 LE mV]. Both BNCs ("Analog In
-      // 1 (±10V)" J28/D14, "Analog In 2 (±10V)" J29/D15) share the OPA2277
+      // 1 (±10V)" on D14, "Analog In 2 (±10V)" on D15; connector designators
+      // per board are in constants.h) share the OPA2277
       // front-end mapping ±10 V → 0..3.3 V at the ADC, midscale = 0 V — the
       // same math Mode 4 uses. Front-end offset/scale calibration is TBD
       // (g6_03 § Mode 4); this is a bench diagnostic, not a precision read.
@@ -878,24 +1081,98 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       break;
     }
 
-    case GET_AO_VOLTAGE_CMD: {
-      // Read back directly from MCP4725 DAC register (3-byte read response):
-      //   byte 0: [RDY, POR, x, x, PD1, PD0, x, x]
-      //   byte 1: [D11..D4]
-      //   byte 2: [D3..D0, x, x, x, x]
-      uint8_t n = Wire.requestFrom((uint8_t)0x60, (uint8_t)3);
-      if (n < 3) {
-        current_source_->sendResponse(command_byte, 1, "I2C read failed");
+    case GET_I2C_SCAN_CMD: {
+      // [01 B0] → [count, addr...]: every 7-bit address on the Qwiic bus
+      // that ACKs a zero-length write. Bench check that the jack, cable and
+      // sensor power are good before any register traffic. The scan runs in
+      // QwiicBus (interrupt-driven); the reply is sent from serviceI2c() when
+      // it finishes (~12 ms at 100 kHz on an empty bus). A bus error, or
+      // running past qwiic_i2c_scan_budget_ms, gives status 4.
+      if (!qwiic_present) {
+        current_source_->sendResponse(command_byte, 1, "No Qwiic jack on this hardware variant");
         break;
       }
-      uint8_t status = Wire.read();     // [RDY, POR, x, x, PD1, PD0, x, x]
-      uint8_t hi = Wire.read();         // D11..D4
-      uint8_t lo = Wire.read();         // D3..D0 in upper nibble
-      uint16_t dac_code = ((uint16_t)hi << 4) | (lo >> 4);
+      if (QwiicBus::busy()
+          || !QwiicBus::startScan(qwiic_i2c_addr_min, qwiic_i2c_addr_max, qwiic_i2c_scan_budget_ms)) {
+        current_source_->sendResponse(command_byte, 4, "I2C bus busy");
+        break;
+      }
+      deferI2cReply(command_byte, t_rx_us, buf + 2, (claimed_len >= 1) ? (uint8_t)(claimed_len - 1) : 0);
+      cmd_deferred = true;
+      break;
+    }
+
+    case I2C_TRANSFER_CMD: {
+      // [len B1 addr wlen w[0..wlen) rlen] → the rlen bytes read. The wlen
+      // bytes are written first; a following read (rlen > 0) runs under a
+      // repeated start with no STOP in between, which is what register-
+      // pointer reads on every Qwiic sensor expect. wlen = 0 is a plain read,
+      // rlen = 0 a plain write, both zero an ACK probe of the address.
+      // Status: 1 bad framing, 2 NACK (address or data), 4 bus error /
+      // timeout / bus busy, 5 short read. The transaction runs in QwiicBus
+      // (interrupt-driven) and the reply is sent from serviceI2c() when it
+      // finishes, so loop() is not held for the wire time.
+      if (!qwiic_present) {
+        current_source_->sendResponse(command_byte, 1, "No Qwiic jack on this hardware variant");
+        break;
+      }
+      if (claimed_len < 4) {
+        current_source_->sendResponse(command_byte, 1, "Expected [len B1 addr wlen w... rlen]");
+        break;
+      }
+      uint8_t addr = buf[pos++];
+      uint8_t wlen = buf[pos++];
+      if (claimed_len != 4 + wlen) {
+        current_source_->sendResponse(command_byte, 1, "wlen does not match frame length");
+        break;
+      }
+      const uint8_t *wdata = buf + pos;
+      uint8_t rlen = buf[pos + wlen];
+      if (addr > 0x7F) {
+        current_source_->sendResponse(command_byte, 1, "addr must be a 7-bit address");
+        break;
+      }
+      if (rlen > qwiic_i2c_read_byte_count_max) {
+        current_source_->sendResponse(command_byte, 1, "rlen exceeds 64");
+        break;
+      }
+      if (QwiicBus::busy() || !QwiicBus::startTransfer(addr, wdata, wlen, rlen)) {
+        current_source_->sendResponse(command_byte, 4, "I2C bus busy");
+        break;
+      }
+      deferI2cReply(command_byte, t_rx_us, buf + 2, (uint8_t)(claimed_len - 1));
+      cmd_deferred = true;
+      break;
+    }
+
+    case GET_AO_VOLTAGE_CMD: {
+      // Read the MCP4725 (5 bytes, layout at readDac()). Reply, 6 bytes:
+      //   [0..1] live DAC register as uint16 LE mV (the original 2-byte reply)
+      //   [2]    boot status, ao_boot_* bits in constants.h (set once by
+      //          initAnalogOut(); not changed by this command)
+      //   [3..4] EEPROM power-on default as uint16 LE mV, read now
+      //   [5]    power-down bits: live in bits 1:0, EEPROM in bits 5:4 (0 = normal)
+      // If the DAC does not answer now, the error text still carries the boot
+      // status, so "never answered" and "worked at boot, failed later" differ.
+      uint8_t r[5];
+      if (!readDac(r)) {
+        char msg[40];
+        snprintf(msg, sizeof(msg), "I2C read failed (boot status 0x%02X)",
+                 (unsigned)ao_boot_status_);
+        current_source_->sendResponse(command_byte, 1, msg);
+        break;
+      }
+      uint8_t status = r[0];
+      uint16_t dac_code = ((uint16_t)r[1] << 4) | (r[2] >> 4);
       uint16_t mv = (uint16_t)((uint32_t)dac_code * 5000 / 4095);
-      uint8_t pd = (status >> 2) & 0x03;  // PD1:PD0 from bits 3:2
+      uint8_t pd = (status >> 1) & 0x03;  // PD1:PD0 are bits 2:1
+      uint16_t ee_code = ((uint16_t)(r[3] & 0x0F) << 8) | r[4];
+      uint16_t ee_mv = (uint16_t)((uint32_t)ee_code * 5000 / 4095);
+      uint8_t ee_pd = (r[3] >> 5) & 0x03;
       ao_mv_ = mv;
-      uint8_t payload[2] = { (uint8_t)(mv), (uint8_t)(mv >> 8) };
+      uint8_t payload[6] = { (uint8_t)(mv), (uint8_t)(mv >> 8), ao_boot_status_,
+                             (uint8_t)(ee_mv), (uint8_t)(ee_mv >> 8),
+                             (uint8_t)(pd | (ee_pd << 4)) };
       current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
       DBG_PRINTF("[cmd] get-ao-voltage hw_dac=%u hw_mv=%u status=0x%02X pd=%u%s\n",
                  (unsigned)dac_code, (unsigned)mv, (unsigned)status, (unsigned)pd,
@@ -992,7 +1269,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
   // drain opcode itself is skipped — a 10 Hz poller looping on `more` would
   // otherwise fill the ring with records of reading the ring. 0xCA/0xCB/0xC2
   // and 0xA8 ARE recorded (they mark host connects / probes in the timeline).
-  if (command_byte != GET_TELEMETRY_BLOCK_CMD) {
+  if (command_byte != GET_TELEMETRY_BLOCK_CMD && !cmd_deferred) {
     uint8_t plen = (claimed_len >= 1) ? (uint8_t)(claimed_len - 1) : 0;
     Telemetry::cmd(t_rx_us, command_byte, current_source_->lastResponseStatus(), buf + 2, plen);
   }
@@ -1006,15 +1283,17 @@ void CommandProcessor::handleStreamCommand(const ParsedCommand &cmd) {
   uint32_t frame_byte_count = cmd.data_len - stream_header_byte_count;
 
   uint16_t block_size;
-  if (frame_byte_count == stream_frame_byte_count_gs2) {
+  // A streamed frame carries the ACTIVE rows only (ArenaRows.h).
+  const uint32_t len_gs2  = stream_frame_prefix_byte_count + (uint32_t)ArenaRows::panels() * panel_block_byte_count_gs2;
+  const uint32_t len_gs16 = stream_frame_prefix_byte_count + (uint32_t)ArenaRows::panels() * panel_block_byte_count_gs16;
+  if (frame_byte_count == len_gs2) {
     block_size = G6::block_byte_count_gs2;
-  } else if (frame_byte_count == stream_frame_byte_count_gs16) {
+  } else if (frame_byte_count == len_gs16) {
     block_size = G6::block_byte_count_gs16;
   } else {
     DBG_PRINTF("[stream] bad frame size %lu (expected gs2=%u gs16=%u)\n",
                (unsigned long)frame_byte_count,
-               (unsigned)stream_frame_byte_count_gs2,
-               (unsigned)stream_frame_byte_count_gs16);
+               (unsigned)len_gs2, (unsigned)len_gs16);
     enterAllOff();
     current_source_->sendResponse(STREAM_FRAME_CMD, 1, "Bad stream-frame size");
     return;
@@ -1060,15 +1339,22 @@ void CommandProcessor::handleGetControllerInfo() {
   // Ethernet link is down). Tolerant, additive extension: hosts that predate
   // it read only the first two bytes; webDisplayTools' decodeControllerInfo
   // reports mac:null when the payload is 2 bytes, so version stays 1.
-  uint8_t payload[8] = {
+  // The feature bitmap after the MAC is the same kind of extension:
+  // [N, features[N]], present iff the payload is >= 9 + N bytes.
+  uint8_t payload[9 + controller_feature_byte_count] = {
       controller_info_version,
       controller_capability_bitmap,
   };
   net_.macBytes(payload + 2);
+  payload[8] = controller_feature_byte_count;
+  for (uint8_t i = 0; i < controller_feature_byte_count; ++i) {
+    payload[9 + i] = (uint8_t)(controller_feature_bitmap >> (8 * i));
+  }
   current_source_->sendResponse(GET_CONTROLLER_INFO_CMD, 0, payload, sizeof(payload));
-  DBG_PRINTF("[cmd] controller-info v=%u cap=0x%02X mac=%02X:%02X:%02X:%02X:%02X:%02X\n",
+  DBG_PRINTF("[cmd] controller-info v=%u cap=0x%02X mac=%02X:%02X:%02X:%02X:%02X:%02X feat=0x%08lX\n",
              (unsigned)payload[0], (unsigned)payload[1], payload[2], payload[3],
-             payload[4], payload[5], payload[6], payload[7]);
+             payload[4], payload[5], payload[6], payload[7],
+             (unsigned long)controller_feature_bitmap);
 }
 
 // ---------------------------------------------------------------------------
@@ -1145,9 +1431,111 @@ inline uint8_t *put32(uint8_t *p, uint32_t v) {
 
 }  // namespace
 
+// ---------------------------------------------------------------------------
+// get-panel-reply-stats (0xD4) — counters of the panel reply check
+// (src/PanelReply.h: what is compared, and the classes). Read-only, O(1), not
+// clear-on-read: a poller diffs successive samples (the counters are 32-bit
+// and wrap); SET_PANEL_REPLY_CHECK (0xD5) bit1 clears. While the display runs,
+// the totals, the last bad reply and the per-panel list of one reply are three
+// snapshots taken one after the other, each consistent in itself. All
+// little-endian.
+//
+// Summary, request [01 D4], and the reply of 0xD5: 69 + 2 * panels_max bytes
+//   off  0  u8  ver            = 1
+//   off  1  u8  flags          bit0 the check is on
+//   off  2  u8  panels         panels the controller addresses (active rows x cols)
+//   off  3  u8  panels_max     panels of this build (length of the per-panel list)
+//   off  4  u32 checked        replies judged = the sum of the eight counters that follow
+//   off  8  u32 match
+//   off 12  u32 empty          reply 81 00 00: the panel rejected the previous block, restarted, or was still handling it
+//   off 16  u32 none           all 00 or all FF: nothing drove the return line
+//   off 20  u32 mismatch       the panel confirmed something else than was sent
+//   off 24  u32 psram_empty    the same three classes when the previous block was a 4- or 5-byte
+//   off 28  u32 psram_none     PSRAM index block (kept apart, not error counts yet)
+//   off 32  u32 psram_mismatch
+//   off 36  u32 absent         "none" from a panel the inventory's presence scan found absent (not an error)
+//   off 40  u32 unchecked      replies not judged (previous transaction unknown)
+//   off 44  u32 shift[3]       matches by return-path bit shift 0, 1, 2
+//   off 56  u8  last_bad_panel 0-based panel of the last empty/none/mismatch reply; 0xFF = none
+//   off 57  u8  last_bad_class 1 empty, 2 none, 3 mismatch; 0xFF = none
+//   off 58  u8  last_bad_raw[4]  its first 4 bytes as received (not realigned)
+//   off 62  u8  last_bad_exp[3]  the 3 bytes that were expected
+//   off 65  u32 last_bad_ms    millis() of that reply
+//   off 69  u16 bad[panels_max]  empty + none + mismatch per panel, row-major panel order, saturating
+//
+// One panel, request [02 D4 panel] (panel 1-based): 43 bytes
+//   off  0  u8  ver            = 1
+//   off  1  u8  panel          as requested
+//   off  2  u8  flags          bit0 the controller addresses this panel, bit1 its expected reply is known,
+//                              bit2 the inventory found it absent
+//   off  3  u8  last_class     class of its last reply that was not a match (1 empty, 2 none, 3 mismatch;
+//                              5, 6, 7 = the same after a PSRAM block); 0xFF = none
+//   off  4  u32 match, off 8 empty, off 12 none, off 16 mismatch,
+//           off 20 psram_empty, off 24 psram_none, off 28 psram_mismatch, off 32 absent
+//   off 36  u8  last_raw[4]    first 4 bytes of that reply as received
+//   off 40  u8  last_exp[3]    the 3 bytes that were expected
+// ---------------------------------------------------------------------------
+
+void CommandProcessor::handleGetPanelReplyStats(uint8_t command_byte, bool one_panel, uint8_t panel_number) {
+  constexpr uint8_t kVer = 1;
+  constexpr size_t  kSummaryLen = 69 + 2 * (size_t)PanelReply::kPanels;
+  static_assert(kSummaryLen <= byte_count_per_response_max - 3, "panel reply summary must fit one framed reply");
+  uint8_t payload[kSummaryLen];
+  uint8_t *p = payload;
+  p = put8(p, kVer);
+  if (one_panel) {
+    const uint8_t idx = (uint8_t)(panel_number - 1);
+    const PanelReply::PanelStats ps = PanelReply::panel(idx);
+    uint8_t flags = 0;
+    if (idx < ArenaRows::panels()) flags |= 0x01;
+    if (PanelReply::known(idx))    flags |= 0x02;
+    if (PanelReply::absent(idx))   flags |= 0x04;
+    p = put8 (p, panel_number);
+    p = put8 (p, flags);
+    p = put8 (p, ps.last_class);
+    p = put32(p, ps.match);
+    p = put32(p, ps.empty);
+    p = put32(p, ps.none);
+    p = put32(p, ps.mismatch);
+    p = put32(p, ps.psram_empty);
+    p = put32(p, ps.psram_none);
+    p = put32(p, ps.psram_mismatch);
+    p = put32(p, ps.absent);
+    for (uint8_t i = 0; i < PanelReply::kRawBytes; ++i)   p = put8(p, ps.last_raw[i]);
+    for (uint8_t i = 0; i < PanelReply::kReplyBytes; ++i) p = put8(p, ps.last_exp[i]);
+  } else {
+    const PanelReply::Totals  t  = PanelReply::totals();
+    const PanelReply::LastBad lb = PanelReply::lastBad();
+    uint16_t bad[PanelReply::kPanels];
+    PanelReply::badPerPanel(bad);
+    p = put8 (p, PanelReply::enabled() ? 0x01 : 0x00);
+    p = put8 (p, ArenaRows::panels());
+    p = put8 (p, PanelReply::kPanels);
+    p = put32(p, t.checked);
+    p = put32(p, t.match);
+    p = put32(p, t.empty);
+    p = put32(p, t.none);
+    p = put32(p, t.mismatch);
+    p = put32(p, t.psram_empty);
+    p = put32(p, t.psram_none);
+    p = put32(p, t.psram_mismatch);
+    p = put32(p, t.absent);
+    p = put32(p, t.unchecked);
+    for (uint8_t i = 0; i < 3; ++i) p = put32(p, t.shift[i]);
+    p = put8 (p, lb.panel);
+    p = put8 (p, lb.cls);
+    for (uint8_t i = 0; i < PanelReply::kRawBytes; ++i)   p = put8(p, lb.raw[i]);
+    for (uint8_t i = 0; i < PanelReply::kReplyBytes; ++i) p = put8(p, lb.exp[i]);
+    p = put32(p, lb.ms);
+    for (uint8_t i = 0; i < PanelReply::kPanels; ++i) p = put16(p, bad[i]);
+  }
+  current_source_->sendResponse(command_byte, 0, payload, (size_t)(p - payload));
+}
+
 void CommandProcessor::handleGetHealth() {
-  constexpr uint8_t kHealthVersion    = 5;   // v2 +23 B watchdog/ISR; v3 +8 B raw CS; v4 +9 B timing; v5 +8 B kick CNT (offsets never move)
-  constexpr size_t  kHealthPayloadLen = 114;
+  constexpr uint8_t kHealthVersion    = 6;   // v2 +23 B watchdog/ISR; v3 +8 B raw CS; v4 +9 B timing; v5 +8 B kick CNT; v6 +26 B CPU load (offsets never move)
+  static_assert(Health::LOAD_SECTION_COUNT == 5, "GET_HEALTH v6 carries exactly 5 load sections; a different count needs a new version");
+  constexpr size_t  kHealthPayloadLen = 114 + 6 + 2 * Health::LOAD_SECTION_COUNT + 4 + 6;  // 140
   const Health::Stats &hs = Health::stats;
 
   uint8_t flags = 0;
@@ -1198,6 +1586,16 @@ void CommandProcessor::handleGetHealth() {
   p = put16(p, Health::watchdogCntAfterMin());
   p = put16(p, Health::watchdogCntAfterMax());
   p = put16(p, Health::watchdogCntNow());
+  // v6: CPU load, last completed ~1 s window (Health.h "CPU load").
+  const Health::Load &ld = Health::load;
+  p = put16(p, ld.busy_permille);
+  p = put16(p, ld.busy_permille_max);
+  p = put16(p, ld.isr_permille);
+  for (uint8_t s = 0; s < Health::LOAD_SECTION_COUNT; ++s) p = put16(p, ld.section_permille[s]);
+  p = put32(p, ld.loops_per_s);
+  p = put16(p, ld.window_ms);
+  p = put16(p, ld.windows);
+  p = put16(p, ld.windows_dropped);
   static_assert(kHealthPayloadLen <= byte_count_per_response_max - 3,
                 "GET_HEALTH payload must fit one framed reply");
   current_source_->sendResponse(GET_HEALTH_CMD, 0, payload, (size_t)(p - payload));
@@ -1232,7 +1630,7 @@ void CommandProcessor::handleGetCrashReport() {
 // right-padded with spaces (never NUL-terminated on the wire):
 //
 //   off  0  u8   ver         = 1 (schema version of this payload)
-//   off  1  u8   rows        panel_count_per_frame_row (this build's arena)
+//   off  1  u8   rows        ACTIVE panel rows (ArenaRows.h; the build's row count is GET_ACTIVE_ROWS byte 1)
 //   off  2  u8   cols        panel_count_per_frame_col
 //   off  3  u8   flags       bit0 dirty working tree at build, bit1 DEBUG_SERIAL build,
 //                            bit2 telemetry ring compiled in (0xA8/0xA9 present),
@@ -1265,12 +1663,13 @@ void CommandProcessor::handleGetFirmwareVersion() {
   if (fw_has_crashreport) flags |= fw_flag_crashreport;  // hosts gate GET_CRASHREPORT 0xCC (+ HEALTH v2) on this
   if (fw_freerun_refresh) flags |= fw_flag_freerun_refresh;  // variant marker for run logs: 0x70 no longer touches the PIT
   if (fw_sd_fastpath)     flags |= fw_flag_sd_fastpath;      // O(1) seeks + same-index skip + FRAME 26 B + GET_SD_INFO 0xCD
+  if (fw_has_dio34)       flags |= fw_flag_dio34;            // SET_DIO34 0xAE / GET_DIO34 0xAF + STATE kind 15
   if (fw_sd_diag)         flags |= fw_flag_sd_diag;          // SET_SD_DIAG 0xCE + STATE kind 14 present — hosts gate 0xCE on THIS bit
 
   uint8_t payload[fw_version_payload_len];
   uint8_t *p = payload;
   p = put8(p, fw_version_payload_version);
-  p = put8(p, panel_count_per_frame_row);
+  p = put8(p, ArenaRows::rows());  // ACTIVE rows (ArenaRows.h); the build's maximum is GET_ACTIVE_ROWS byte 1
   p = put8(p, panel_count_per_frame_col);
   p = put8(p, flags);
   p = putField(p, fw_git_sha,    fw_sha_field_len);
@@ -1282,7 +1681,7 @@ void CommandProcessor::handleGetFirmwareVersion() {
   current_source_->sendResponse(GET_FIRMWARE_VERSION_CMD, 0, payload, (size_t)(p - payload));
   DBG_PRINTF("[cmd] firmware-version %s%s (%s) built %s, %ux%u%s\n",
              fw_git_sha, fw_git_dirty ? "-dirty" : "", fw_git_branch, fw_build_date,
-             (unsigned)panel_count_per_frame_row, (unsigned)panel_count_per_frame_col,
+             (unsigned)ArenaRows::rows(), (unsigned)panel_count_per_frame_col,
              fw_debug_build ? " DEBUG_SERIAL" : "");
 }
 
@@ -1676,14 +2075,14 @@ void CommandProcessor::buildPsramFrame(uint16_t index) {
   uint8_t cmd_id = G6::disp_opcode_with_mode(G6::cmd_disp_psram_oneshot,
                                              panel_disp_mode_);
   uint16_t blk = G6::block_byte_count_psram;
-  for (uint8_t p = 0; p < panel_count_per_frame; ++p) {
+  for (uint8_t p = 0; p < ArenaRows::panels(); ++p) {
     uint8_t *block = frame_buf_ + stream_frame_prefix_byte_count
                      + (uint32_t)p * G6::block_byte_count_psram;
     blk = G6::build_psram_index_block(block, index, cmd_id, 0);
   }
   block_byte_count_ = blk;
   frame_byte_count_ = (uint16_t)(stream_frame_prefix_byte_count
-                                 + panel_count_per_frame * block_byte_count_);
+                                 + ArenaRows::panels() * block_byte_count_);
 }
 
 void CommandProcessor::handleDisplayPsramIndex(const ParsedCommand &cmd) {
@@ -1762,6 +2161,66 @@ void CommandProcessor::serviceDisconnects() {
   if (dl_active_ && !dl_source_->isConnected()) endDownload();
   if (ul_active_ && !ul_source_->isConnected()) abortUpload();
   if (ar_active_ && !ar_source_->isConnected()) abortArchive();
+  // The I2C transaction itself runs to its end; only the reply is dropped.
+  if (i2c_pending_ && i2c_source_ && !i2c_source_->isConnected()) i2c_source_ = nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// Qwiic I2C bridge (0xB0 / 0xB1), deferred reply.
+//
+// The handlers validate the request, start it in QwiicBus, and return without
+// a reply. serviceI2c() runs every loop(): it lets QwiicBus enforce its
+// timeouts and, once the transaction has a result, sends the reply through
+// the source that asked and writes the telemetry CMD record. Until then that
+// source's next command stays queued (processCommand() skips it), so replies
+// keep the order of the requests and a host may pipeline transfers.
+// ---------------------------------------------------------------------------
+
+void CommandProcessor::deferI2cReply(uint8_t cmd, uint32_t t_rx_us, const uint8_t *req, uint8_t req_len) {
+  i2c_pending_  = true;
+  i2c_source_   = current_source_;
+  i2c_cmd_      = cmd;
+  i2c_t_rx_us_  = t_rx_us;
+  i2c_req_len_  = req_len;
+  const uint8_t keep = req_len < sizeof(i2c_req_) ? req_len : (uint8_t)sizeof(i2c_req_);
+  memcpy(i2c_req_, req, keep);
+}
+
+void CommandProcessor::serviceI2c() {
+  QwiicBus::poll();
+  if (!i2c_pending_ || !QwiicBus::done()) return;
+
+  // Reply status. A scan reports every failure as 4.
+  uint8_t st = QwiicBus::status();
+  if (i2c_cmd_ == GET_I2C_SCAN_CMD && st != QwiicBus::kOk) st = QwiicBus::kBusError;
+  if (i2c_source_ != nullptr) {
+    current_source_ = i2c_source_;
+    if (st != QwiicBus::kOk) {
+      const char *msg = (i2c_cmd_ == GET_I2C_SCAN_CMD) ? "I2C bus error/timeout during scan"
+                      : (st == QwiicBus::kNack)        ? "I2C NACK"
+                      : (st == QwiicBus::kShortRead)   ? "I2C short read"
+                                                       : "I2C bus error/timeout";
+      current_source_->sendResponse(i2c_cmd_, st, msg);
+    } else if (i2c_cmd_ == GET_I2C_SCAN_CMD) {
+      uint8_t payload[1 + QwiicBus::kReadMax];
+      const uint8_t count = QwiicBus::dataLen();
+      payload[0] = count;
+      memcpy(payload + 1, QwiicBus::data(), count);
+      current_source_->sendResponse(i2c_cmd_, 0, payload, (size_t)1 + count);
+    } else if (QwiicBus::dataLen() == 0) {
+      current_source_->sendResponse(i2c_cmd_, 0, "");
+    } else {
+      current_source_->sendResponse(i2c_cmd_, 0, QwiicBus::data(), QwiicBus::dataLen());
+    }
+    current_source_ = nullptr;
+  }
+  // Recorded even when the client is gone: the bytes still went to the device.
+  Telemetry::cmd(i2c_t_rx_us_, i2c_cmd_, st, i2c_req_, i2c_req_len_);
+  DBG_PRINTF("[cmd] i2c 0x%02X done status=%u len=%u\n",
+             (unsigned)i2c_cmd_, (unsigned)st, (unsigned)QwiicBus::dataLen());
+  QwiicBus::release();
+  i2c_pending_ = false;
+  i2c_source_ = nullptr;
 }
 
 // ---------------------------------------------------------------------------
@@ -1770,9 +2229,20 @@ void CommandProcessor::serviceDisconnects() {
 
 void CommandProcessor::transmitOnRefresh() {
   if (spi_.refreshFlag) {
-    spi_.refreshFlag = false;
     uint32_t t0 = micros();
+#ifdef PERF_ASYNC_FRAME
+    // Non-blocking send: if the previous frame is still on the wire, keep the
+    // flag set and try again on the next loop pass. The flag is cleared before
+    // the start so that a refresh tick arriving during it is not lost.
+    spi_.refreshFlag = false;
+    if (!spi_.startFrame(frame_buf_, block_byte_count_)) {
+      spi_.refreshFlag = true;
+      return;
+    }
+#else
+    spi_.refreshFlag = false;
     spi_.transferFrame(frame_buf_, block_byte_count_);
+#endif
     buf_presented_ = true;  // presentation accounting runs on EVERY transfer, not only on recorded changes
     // Telemetry FRAME (Telemetry.h): one record per displayed frame CHANGE —
     // t_us = start of the SPI push (what the panels latch), spi_us = its
@@ -1785,7 +2255,11 @@ void CommandProcessor::transmitOnRefresh() {
       const uint8_t superseded = superseded_pending_;  // buffers replaced before any transfer since the last record
       superseded_pending_ = 0;
       Telemetry::frame(t0, cur_frame_index_, pattern_id_,
+#ifdef PERF_ASYNC_FRAME
+                       Health::stats.last_sd_read_us, spi_.lastAsyncFrameUs(),   // the previous frame's wire time
+#else
                        Health::stats.last_sd_read_us, micros() - t0,
+#endif
                        t0 - frame_req_us_,                       // dispatch/decision → SPI start
                        superseded, frame_src_flags_);
     }
@@ -2040,6 +2514,13 @@ void CommandProcessor::serviceOpenLoop() {
   uint32_t period_us = microseconds_per_second / rate_hz;
   uint32_t now = micros();
   if ((now - last_advance_us_) < period_us) return;
+  // The loaded frame has not reached the panels yet: hold the advance until a
+  // refresh sends it. Without the hold, a frame clock that falls just after a
+  // refresh tick lets the next frame replace this one unseen (bench, 400 fps
+  // at 400 Hz: about 3 % of frames in the affected runs). The hold ends after
+  // two frame periods, so a refresh rate below the frame rate cannot stall
+  // playback; the catch-up loop below then steps over the missed frames.
+  if (frame_buf_is_frame_ && !buf_presented_ && (now - frame_req_us_) < 2 * period_us) return;
 
   // Advance by however many whole periods have elapsed (catch up if the loop
   // was busy), then load the new frame once.
@@ -2082,7 +2563,7 @@ void CommandProcessor::serviceClosedLoop() {
   last_sample_us_ = now;
 
   // Reconstruct the bipolar BNC input voltage from the ADC reading. The
-  // OPA2277 front-end maps +/-10 V at J28 to 0..3.3 V at the ADC, midscale =
+  // OPA2277 front-end maps +/-10 V at the "Analog In 1" BNC to 0..3.3 V at the ADC, midscale =
   // 0 V (g6_06). Front-end offset/scale is hardware calibration — flagged as
   // lowest priority / TBD in g6_03 § Mode 4.
   int raw = analogRead(mode4_ain_pin);
@@ -2348,7 +2829,7 @@ void CommandProcessor::showError(uint8_t code) {
   spi_.disarmRefreshTimer();
   block_byte_count_ = G6::block_byte_count_gs16;
   invalidateFrameBuf();
-  frame_byte_count_ = G6Error::buildErrorFrame(frame_buf_, code, panel_count_per_frame);
+  frame_byte_count_ = G6Error::buildErrorFrame(frame_buf_, code, ArenaRows::panels());
   state_ = ArenaState::ERROR_DISPLAY;
   error_until_ms_ = millis() + error_display_hold_ms;
   Telemetry::state(Telemetry::ST_ERROR_GLYPH, code, 0);  // implies state_change -> ERROR_DISPLAY
@@ -2401,12 +2882,105 @@ void CommandProcessor::patchTrialDuty() {
   }
 }
 
+// Analog Out boot state: 0 V. Called from setup() BEFORE the startup blink.
+// Two cases this covers:
+//   - Power-on: the MCP4725 loads its DAC register from its own EEPROM, and the
+//     part ships with that EEPROM at mid-scale, so an untouched board puts
+//     2.5 V on the "Analog Out" BNC until the first SET_AO_VOLTAGE (measured
+//     on arena_10-14, 2026-12-10).
+//   - Warm reset (SYSTEM_RESET, watchdog): the DAC stays powered and keeps the
+//     last commanded level; without an early write it would hold that level
+//     through the ~2.5 s startup blink.
+// Steps:
+//   1. Every boot: set the DAC register to 0 (volatile, ~100 us) and read it
+//      back; up to mcp4725_boot_zero_attempts tries.
+//   2. If the EEPROM holds anything other than "code 0, normal mode": store
+//      that, wait for the write to finish (RDY, at most
+//      mcp4725_eeprom_write_timeout_ms) and read it back. A board therefore
+//      pays one EEPROM cycle and ~50 ms once in its life; a board whose write
+//      fails retries on the next boot. Policy: the firmware owns this default
+//      on every arena board; nothing else is ever stored there.
+// A board with no DAC answering is left alone (the AO commands report the I2C
+// error as before). Cold power-up before the firmware runs is only covered
+// once step 2 has succeeded.
+//
+// MCP4725 read (5 bytes): [RDY POR x x x PD1 PD0 x] [D11..D4] [D3..D0 xxxx]
+//                         [x PD1 PD0 x D11..D8] [D7..D0]   <- last two = EEPROM
+bool CommandProcessor::readDac(uint8_t r[5]) {
+  uint8_t n = Wire.requestFrom((uint8_t)mcp4725_i2c_addr, (uint8_t)5);
+  for (uint8_t i = 0; i < 5; ++i) r[i] = (i < n) ? Wire.read() : 0;
+  while (Wire.available()) Wire.read();
+  return n == 5;
+}
+
+void CommandProcessor::initAnalogOut() {
+  Wire.begin();
+  Wire.setClock(400000);
+
+  // Step 1, verified: write 0 and read the live register back. Retry a few
+  // times, because one failed write would otherwise leave the old level on the
+  // BNC (the DAC also ignores writes while a previous EEPROM write is busy).
+  auto liveIsZero = [](const uint8_t *b) {
+    return ((b[0] & 0x06) == 0) && (b[1] == 0) && ((b[2] & 0xF0) == 0);
+  };
+  uint8_t r[5];
+  ao_boot_status_ = ao_boot_ran;
+  bool answered = false, zeroed = false;
+  for (uint8_t attempt = 0; attempt < mcp4725_boot_zero_attempts && !zeroed; ++attempt) {
+    if (attempt) delay(2);
+    bool wrote = writeDacMv(0);
+    uint8_t t[5];
+    if (!readDac(t)) continue;   // keep the last complete read in r
+    memcpy(r, t, sizeof(t));
+    answered = true;
+    zeroed = wrote && liveIsZero(r);
+  }
+  if (!answered) {
+    DBG_PRINTF("[dac] boot: no MCP4725 at 0x%02X\n", (unsigned)mcp4725_i2c_addr);
+    return;
+  }
+  ao_boot_status_ |= ao_boot_dac_answered;
+  if (zeroed) ao_boot_status_ |= ao_boot_live_zero_verified;
+  else DBG_PRINTF("[dac] boot: live register NOT verified at 0 V\n");
+
+  auto eepromIsZero = [](const uint8_t *b) { return ((b[3] & 0x6F) == 0) && (b[4] == 0); };
+  if (eepromIsZero(r)) {
+    ao_boot_status_ |= ao_boot_eeprom_was_zero;
+    return;
+  }
+  ao_boot_status_ |= ao_boot_eeprom_write_tried;
+
+  const unsigned old_code = (unsigned)(((uint16_t)(r[3] & 0x0F) << 8) | r[4]);
+  const unsigned old_pd   = (unsigned)((r[3] >> 5) & 0x03);
+  Wire.beginTransmission(mcp4725_i2c_addr);
+  Wire.write(mcp4725_cmd_write_dac_eeprom);  // PD = normal
+  Wire.write((uint8_t)0x00);                 // D11..D4
+  Wire.write((uint8_t)0x00);                 // D3..D0
+  uint8_t err = Wire.endTransmission();
+  bool stored = false;
+  if (err == 0) {
+    ao_mv_ = 0;
+    uint32_t t0 = millis();
+    while ((uint32_t)(millis() - t0) < mcp4725_eeprom_write_timeout_ms) {
+      delay(5);
+      if (readDac(r) && (r[0] & 0x80)) {  // RDY: EEPROM write finished
+        stored = eepromIsZero(r);
+        break;
+      }
+    }
+  }
+  DBG_PRINTF("[dac] boot: EEPROM default was code %u pd %u; store 0 V %s (i2c err %u)\n",
+             old_code, old_pd, stored ? "verified" : "NOT verified", (unsigned)err);
+  (void)old_code; (void)old_pd;
+  if (stored) ao_boot_status_ |= ao_boot_eeprom_write_verified;
+}
+
 // Write a 0-5000 mV level to the MCP4725 (fast-mode 2-byte write). Shared by
 // SET_AO_VOLTAGE, LUT playback, and the frame_number AO mode. Blocking I2C at
-// 400 kHz ≈ 100 µs — called only from the main loop, never an ISR.
+// 400 kHz ≈ 100 µs — called from setup() and the main loop, never an ISR.
 bool CommandProcessor::writeDacMv(uint16_t mv) {
   uint16_t dac_code = (uint16_t)((uint32_t)mv * 4095 / 5000);
-  Wire.beginTransmission(0x60);
+  Wire.beginTransmission(mcp4725_i2c_addr);
   Wire.write((uint8_t)((dac_code >> 8) & 0x0F));
   Wire.write((uint8_t)(dac_code & 0xFF));
   uint8_t err = Wire.endTransmission();
@@ -2445,7 +3019,7 @@ void CommandProcessor::fillFrameBufferAllOn(uint16_t block_byte_count) {
 
   uint8_t cmd = dispOpcodeFor(block_byte_count == G6::block_byte_count_gs16);
 
-  for (uint8_t p = 0; p < panel_count_per_frame; ++p) {
+  for (uint8_t p = 0; p < ArenaRows::panels(); ++p) {
     uint8_t *block = frame_buf_ + stream_frame_prefix_byte_count
                      + (uint32_t)p * block_byte_count;
     block[0] = G6::header_version_v1;  // parity stamped below
@@ -2458,7 +3032,7 @@ void CommandProcessor::fillFrameBufferAllOn(uint16_t block_byte_count) {
   }
 
   frame_byte_count_ = (uint16_t)(stream_frame_prefix_byte_count
-                                 + panel_count_per_frame * block_byte_count);
+                                 + ArenaRows::panels() * block_byte_count);
 }
 
 void CommandProcessor::fillFrameBufferDark() {
@@ -2472,7 +3046,7 @@ void CommandProcessor::fillFrameBufferDark() {
   frame_buf_[1] = 'R';
 
   const uint16_t blk = G6::block_byte_count_gs2;
-  for (uint8_t p = 0; p < panel_count_per_frame; ++p) {
+  for (uint8_t p = 0; p < ArenaRows::panels(); ++p) {
     uint8_t *block = frame_buf_ + stream_frame_prefix_byte_count
                      + (uint32_t)p * blk;
     block[0] = G6::header_version_v1;          // parity stamped below
@@ -2482,7 +3056,7 @@ void CommandProcessor::fillFrameBufferDark() {
   }
   block_byte_count_ = blk;
   frame_byte_count_ = (uint16_t)(stream_frame_prefix_byte_count
-                                 + panel_count_per_frame * blk);
+                                 + ArenaRows::panels() * blk);
 }
 
 // ---------------------------------------------------------------------------
@@ -2776,6 +3350,42 @@ void CommandProcessor::handleVerifyPanel(const ParsedCommand &cmd) {
   DBG_PRINTF("[cmd] g6-verify-panel panel=%u %s: %s\n",
              (unsigned)panel_number, ok ? "MATCH" : "NOMATCH", msg);
   current_source_->sendResponse(G6_VERIFY_PANEL_CMD, ok ? 0 : 1, msg);
+}
+
+// ---------------------------------------------------------------------------
+// Panel inventory — per-panel presence + firmware fingerprint, one 32-panel
+// page per reply (wire format: PanelInventory.h). 0xD0 rescans (COMM_CHECK /
+// ISP traffic on the panel bus, so the same gate as 0xC8/0xC9) and replies
+// with page 0; 0xD1 is a pure read.
+// ---------------------------------------------------------------------------
+FLASHMEM void CommandProcessor::sendInventoryPage(uint8_t echo_cmd, uint8_t first) {
+  uint8_t payload[PanelInventory::kPageBytesMax];
+  size_t len = inventory_.buildPage(first, payload);
+  current_source_->sendResponse(echo_cmd, 0, payload, len);
+}
+
+FLASHMEM void CommandProcessor::handlePanelInventoryScan(uint8_t action) {
+  if (action > 1) {
+    current_source_->sendResponse(PANEL_INVENTORY_SCAN_CMD, 1,
+                                  "action must be 0 presence, 1 presence+fingerprint");
+    return;
+  }
+  if (state_ != ArenaState::ALL_OFF) {
+    current_source_->sendResponse(PANEL_INVENTORY_SCAN_CMD, CE_DISPLAY_ACTIVE,
+                                  "Stop display before rescanning panels");
+    return;
+  }
+  if (dl_active_ || ul_active_ || ar_active_) {
+    current_source_->sendResponse(PANEL_INVENTORY_SCAN_CMD, 1, "SD transfer in progress");
+    return;
+  }
+  inventory_.scanPresence();
+  if (action == 1) inventory_.startFingerprints(/*log_when_done=*/false);
+  sendInventoryPage(PANEL_INVENTORY_SCAN_CMD, 0);
+}
+
+FLASHMEM void CommandProcessor::handleGetPanelInventory(uint8_t first) {
+  sendInventoryPage(GET_PANEL_INVENTORY_CMD, first);
 }
 
 // Reads and discards a rejected/undelivered bulk payload so the host's
