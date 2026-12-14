@@ -404,9 +404,6 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       handleDisplayPsramIndex(cmd);
       break;
 
-    case PSRAM_PLAY_CMD:
-      handlePsramPlay(cmd);
-      break;
 
     case GET_FRAMES_SENT_CMD: {
       uint32_t n = spi_.framesSent();
@@ -2320,16 +2317,26 @@ void CommandProcessor::handleSetFramePosition(const ParsedCommand &cmd) {
 }
 
 // ---------------------------------------------------------------------------
-// V2 PSRAM display (0x3A single index / 0x3B auto-advance play) — LAB-41/42.
+// V2 PSRAM display (0x3A, show one stored frame) — LAB-41/42.
+//
+// A TEST COMMAND. It addresses the panels' stored frames by a flat index and
+// knows nothing about patterns (frame groups, start position, direction); the
+// host steps through frames by sending the command again. A command set for
+// experiments comes with the panel storage work.
 //
 // The panel holds the frames in its own PSRAM (loaded locally for the demo).
-// We synthesize a frame of identical V2 "display PSRAM index N" blocks (one per
-// panel, all the same index → whole arena shows frame N) and let the refresh
-// timer retransmit it. 0x3B advances the index at frame_rate_hz_, exactly like
-// the Mode-2 open-loop player but with no SD access.
+// We synthesize a frame of identical V2 "display PSRAM index N with duty D"
+// blocks (panel opcodes 0x60-0x63, 5 bytes; one per panel, all the same index
+// → whole arena shows frame N) and let the refresh timer retransmit it.
+//
+// The duty cycle is a REQUIRED last byte of the host command (issue #40): a
+// command of any other length is refused with the bad-payload-length glyph,
+// like every malformed command. The index-only panel opcodes 0x50-0x53 (duty
+// stored with the frame) are never sent. The controller-side auto-advance
+// command PSRAM_PLAY (0x3B) was removed with this change.
 // ---------------------------------------------------------------------------
 
-void CommandProcessor::buildPsramFrame(uint16_t index) {
+void CommandProcessor::buildPsramFrame(uint16_t index, uint8_t duty) {
   invalidateFrameBuf();
   memset(frame_buf_, 0, sizeof(frame_buf_));
   frame_buf_[0] = 'F';
@@ -2337,37 +2344,32 @@ void CommandProcessor::buildPsramFrame(uint16_t index) {
   frame_buf_[2] = (uint8_t)(index & 0xFF);
   frame_buf_[3] = (uint8_t)(index >> 8);
 
-  // Opcode computed fresh on every build (not cached at 0x3A/0x3B handler
-  // time). The old cached psram_cmd_id_ meant a live SET_PANEL_DISPLAY_MODE
-  // during auto-advance was patched into the buffered frame by patchDispMode()
-  // but silently reverted on the next servicePsramPlay() rebuild.
-  uint8_t cmd_id = G6::disp_opcode_with_mode(G6::cmd_disp_psram_oneshot,
+  // The opcode carries the panel display mode as it is now; a later
+  // SET_PANEL_DISPLAY_MODE rewrites it in the buffered frame (patchDispMode()).
+  uint8_t cmd_id = G6::disp_opcode_with_mode(G6::cmd_disp_psram_duty_oneshot,
                                              panel_disp_mode_);
-  uint16_t blk = G6::block_byte_count_psram;
   for (uint8_t p = 0; p < ArenaRows::panels(); ++p) {
     uint8_t *block = frame_buf_ + stream_frame_prefix_byte_count
-                     + (uint32_t)p * G6::block_byte_count_psram;
-    blk = G6::build_psram_index_block(block, index, cmd_id, 0);
+                     + (uint32_t)p * G6::block_byte_count_psram_duty;
+    G6::build_psram_index_block(block, index, cmd_id, duty);
   }
-  block_byte_count_ = blk;
+  block_byte_count_ = G6::block_byte_count_psram_duty;
   frame_byte_count_ = (uint16_t)(stream_frame_prefix_byte_count
                                  + ArenaRows::panels() * block_byte_count_);
 }
 
 void CommandProcessor::handleDisplayPsramIndex(const ParsedCommand &cmd) {
   uint8_t param_len = cmd.data[0] - 1;
-  if (param_len < 2) {
+  if (param_len != 3) {
     showError(CE_BAD_PAYLOAD_LEN);
-    current_source_->sendResponse(DISPLAY_PSRAM_INDEX_CMD, 1, "DISPLAY_PSRAM too short");
+    current_source_->sendResponse(DISPLAY_PSRAM_INDEX_CMD, 1, "DISPLAY_PSRAM needs index(2) duty(1)");
     return;
   }
   uint16_t index = (uint16_t)cmd.data[2] | ((uint16_t)cmd.data[3] << 8);
+  uint8_t  duty  = cmd.data[4];
 
   // free-running refresh: no disarm per command; the arm below is idempotent
-  psram_start_index_ = index;
-  psram_play_count_  = 1;          // static single index
-  psram_play_offset_ = 0;
-  buildPsramFrame(index);
+  buildPsramFrame(index, duty);
   if (state_ != ArenaState::PSRAM_PLAY) {
     Telemetry::state(Telemetry::ST_STATE_CHANGE, (uint8_t)ArenaState::PSRAM_PLAY, 0);
   }
@@ -2375,42 +2377,7 @@ void CommandProcessor::handleDisplayPsramIndex(const ParsedCommand &cmd) {
   if (!refresh_rate_explicit_) refresh_rate_hz_ = defaultRefreshFor(block_byte_count_);
   spi_.armRefreshTimer(refresh_rate_hz_);
   current_source_->sendResponse(DISPLAY_PSRAM_INDEX_CMD, 0, "");
-  DBG_PRINTF("[cmd] DISPLAY_PSRAM index=%u\n", (unsigned)index);
-}
-
-void CommandProcessor::handlePsramPlay(const ParsedCommand &cmd) {
-  uint8_t param_len = cmd.data[0] - 1;
-  if (param_len < 6) {
-    showError(CE_BAD_PAYLOAD_LEN);
-    current_source_->sendResponse(PSRAM_PLAY_CMD, 1, "PSRAM_PLAY too short");
-    return;
-  }
-  const uint8_t *p = cmd.data + 2;
-  uint16_t start = (uint16_t)p[0] | ((uint16_t)p[1] << 8);
-  uint16_t count = (uint16_t)p[2] | ((uint16_t)p[3] << 8);
-  uint16_t fps   = (uint16_t)p[4] | ((uint16_t)p[5] << 8);
-  if (count == 0) count = 1;
-
-  // free-running refresh: no disarm per command; the arm below is idempotent
-  psram_start_index_ = start;
-  psram_play_count_  = count;
-  psram_play_offset_ = 0;
-  frame_rate_hz_     = fps;          // animation advance rate (separate from refresh)
-  buildPsramFrame(start);
-  if (state_ != ArenaState::PSRAM_PLAY) {
-    Telemetry::state(Telemetry::ST_STATE_CHANGE, (uint8_t)ArenaState::PSRAM_PLAY, 0);
-  }
-  state_ = ArenaState::PSRAM_PLAY;
-  last_advance_us_ = micros();
-  // Retransmit (refresh) faster than the animation advances so each index is
-  // sent several times; the panel renders Persistent so a missed retransmit
-  // just holds the last frame.
-  uint32_t r = refresh_rate_explicit_ ? refresh_rate_hz_
-                                      : defaultRefreshFor(block_byte_count_);
-  spi_.armRefreshTimer(r);
-  current_source_->sendResponse(PSRAM_PLAY_CMD, 0, "");
-  DBG_PRINTF("[cmd] PSRAM_PLAY start=%u count=%u fps=%u\n",
-             (unsigned)start, (unsigned)count, (unsigned)fps);
+  DBG_PRINTF("[cmd] DISPLAY_PSRAM index=%u duty=%u\n", (unsigned)index, (unsigned)duty);
 }
 
 // ---------------------------------------------------------------------------
@@ -2570,7 +2537,6 @@ void CommandProcessor::serviceDisplay() {
       break;
 
     case ArenaState::PSRAM_PLAY:
-      servicePsramPlay();
       transmitOnRefresh();
       break;
 
@@ -2804,22 +2770,6 @@ void CommandProcessor::serviceOpenLoop() {
   if (idx < 0) idx += (int32_t)frame_count_;
   cur_frame_index_ = (uint16_t)idx;
   loadFrame(cur_frame_index_);
-}
-
-void CommandProcessor::servicePsramPlay() {
-  if (frame_rate_hz_ <= 0 || psram_play_count_ <= 1) return;  // static index
-  uint32_t period_us = microseconds_per_second / (uint32_t)frame_rate_hz_;
-  uint32_t now = micros();
-  if ((now - last_advance_us_) < period_us) return;
-
-  uint16_t steps = 0;
-  while ((now - last_advance_us_) >= period_us) {
-    last_advance_us_ += period_us;
-    if (++steps >= psram_play_count_) { steps = psram_play_count_; break; }
-  }
-  psram_play_offset_ =
-      (uint16_t)((psram_play_offset_ + steps) % psram_play_count_);
-  buildPsramFrame((uint16_t)(psram_start_index_ + psram_play_offset_));
 }
 
 // ── per-board analog-input calibration (F2) ───────────────────────────────────

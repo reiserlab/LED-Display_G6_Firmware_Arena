@@ -26,7 +26,7 @@ Sources:
   stream2  host streams 2-level frames with random pixels at the frame rate
   stream16 the same with 16-level frames
   open     open-loop playback of an SD pattern (--pattern N) at the frame rate
-  psram    PSRAM_PLAY of stored frames 0..9 at the frame rate (4-byte blocks)
+  psram    DISPLAY_PSRAM_INDEX of stored frame 0, re-sent at the refresh rate (5-byte index + duty blocks)
 
 With --cost every cell runs twice, check on and check off, to show what the
 check costs in CPU load.
@@ -58,7 +58,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from tests.commands import (  # noqa: E402
     ALL_ON_CMD, FEATURE_PANEL_REPLY_CHECK, GET_CONTROLLER_INFO_CMD, GET_FIRMWARE_VERSION_CMD, GET_HEALTH_CMD, GET_PANEL_REPLY_STATS_CMD, GET_REFRESH_RATE_CMD,
-    GET_SPI_CLOCK_CMD, PSRAM_PLAY_CMD, SET_PANEL_REPLY_CHECK_CMD, SET_REFRESH_RATE_CMD, SET_SPI_CLOCK_CMD,
+    GET_SPI_CLOCK_CMD, DISPLAY_PSRAM_INDEX_CMD, SET_PANEL_REPLY_CHECK_CMD, SET_REFRESH_RATE_CMD, SET_SPI_CLOCK_CMD,
     STOP_DISPLAY_CMD, STREAM_FRAME_CMD, TRIAL_PARAMS_CMD, controller_features,
 )
 from tests.panel_reply_codec import CLASS_NAMES, SET_FLAG_CHECK, SET_FLAG_CLEAR, parse_summary  # noqa: E402
@@ -153,7 +153,7 @@ def run_cell(b, source, mhz, fps, secs, check_on, args, rng):
         b.cmd(TRIAL_PARAMS_CMD, bytes([2]) + struct.pack("<HhHhH", args.pattern, fps, 0, 0, 0), timeout=10.0,
               what="open-loop trial")
     elif source == "psram":
-        b.cmd(PSRAM_PLAY_CMD, struct.pack("<HHH", 0, 10, fps), what="PSRAM play")
+        b.cmd(DISPLAY_PSRAM_INDEX_CMD, struct.pack("<HB", 0, args.duty), what="PSRAM index")
     if source.startswith("stream"):
         frames = [random_frame(rng, h0_panels(b), source == "stream16", args.duty) for _ in range(16)]
         k = 0

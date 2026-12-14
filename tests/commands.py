@@ -12,8 +12,8 @@ SET_PANEL_DISPLAY_MODE_CMD  = 0x1B   # [02 1B mode] 0=oneshot 1=persist 2=trigge
 GET_PANEL_DISPLAY_MODE_CMD  = 0x1C   # [01 1C] returns current panel display mode as single byte
 STOP_DISPLAY_CMD            = 0x30
 STREAM_FRAME_CMD            = 0x32
-DISPLAY_PSRAM_INDEX_CMD     = 0x3A   # payload: uint16 LE index: show one PSRAM frame
-PSRAM_PLAY_CMD              = 0x3B   # payload: start(2) count(2) fps(2) LE: auto-advance
+DISPLAY_PSRAM_INDEX_CMD     = 0x3A   # payload: uint16 LE index, uint8 duty (required): show one PSRAM frame (test command)
+PSRAM_PLAY_REMOVED_CMD      = 0x3B   # removed (was controller-side auto-advance); answers as an unknown command; the value is retired
 GET_FRAMES_SENT_CMD         = 0x33   # returns uint32 LE
 RESET_FRAMES_SENT_CMD       = 0x34
 SET_FRAME_POSITION_CMD      = 0x70
@@ -77,6 +77,7 @@ FEATURE_QWIIC_I2C       = 1
 FEATURE_AI_SAMPLER      = 2   # 0x90/0x91 background analog-in sampling + logging
 FEATURE_PANEL_REPLY_CHECK = 3
 FEATURE_MODE4_INPUT     = 4   # trial-params param[12]: Mode 4 loop input
+FEATURE_PSRAM_DUTY      = 5   # 0x3A takes [index u16, duty u8]; without it the firmware ignores a duty byte
 
 
 def controller_features(payload) -> int:
