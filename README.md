@@ -137,7 +137,7 @@ again. A command set for experiments comes with the panel storage work.
   panel opcode `0x60` to `0x63` (low two bits = the panel display mode, as for
   pixel frames), index u16 LE, duty. The index-only opcodes `0x50` to `0x53`
   are no longer sent.
-- **Hosts gate on 0xC2 feature bit 4** (`psram_duty`). Firmware without the
+- **Hosts gate on 0xC2 feature bit 5** (`psram_duty`). Firmware without the
   bit accepts the same three bytes, ignores the duty and answers status 0.
 - The controller does not know how many frames the panels hold, which panel
   firmware they run or what they stored, and does not check the index.

@@ -71,7 +71,7 @@ FEATURE_PANEL_INVENTORY = 0
 FEATURE_QWIIC_I2C       = 1
 FEATURE_AI_STREAM       = 2
 FEATURE_PANEL_REPLY_CHECK = 3
-FEATURE_PSRAM_DUTY      = 4   # 0x3A takes [index u16, duty u8]; without it the firmware ignores a duty byte
+FEATURE_PSRAM_DUTY      = 5   # 0x3A takes [index u16, duty u8]; without it the firmware ignores a duty byte
 
 
 def controller_features(payload) -> int:

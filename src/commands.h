@@ -26,7 +26,7 @@ enum ArenaCommands : uint8_t {
   // here with the other display run-control / streaming commands. A test
   // command: flat frame index, no pattern concept; the host steps frames. The
   // duty byte is required (issue #40); the controller sends panel opcodes
-  // 0x60-0x63 only; hosts gate on 0xC2 feature bit 4. 0x3B (PSRAM_PLAY,
+  // 0x60-0x63 only; hosts gate on 0xC2 feature bit 5. 0x3B (PSRAM_PLAY,
   // controller-side auto-advance) was removed with that change and is
   // RETIRED: do not reuse the value, old hosts may still send it.
   DISPLAY_PSRAM_INDEX_CMD     = 0x3A,  // payload: uint16 LE index, uint8 duty — show one PSRAM frame

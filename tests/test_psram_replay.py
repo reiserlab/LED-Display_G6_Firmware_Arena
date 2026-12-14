@@ -46,7 +46,7 @@ def stopped(transport):
     if not controller_features(info) & (1 << FEATURE_PSRAM_DUTY):
         # Older firmware accepts the 3-byte command and ignores the duty: the
         # "accepted" tests would pass there without testing anything.
-        pytest.skip("this firmware has no PSRAM replay with duty (0xC2 feature bit 4)")
+        pytest.skip("this firmware has no PSRAM replay with duty (0xC2 feature bit 5)")
     transport.command(STOP_DISPLAY_CMD)
     yield transport
     transport.command(STOP_DISPLAY_CMD)
