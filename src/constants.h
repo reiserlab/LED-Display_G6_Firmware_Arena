@@ -282,8 +282,18 @@ constexpr uint8_t display_mode_streaming   = 5;
 
 // -----------------------------------------------------------------------------
 // Mode 4 closed-loop velocity — samples AIN0 (Teensy D14, BNC "Analog In 1") at 500 Hz.
-// fps = V_ain * 100 * gain / 10, where gain is the signed trial-params byte
-// carrying 10x the actual fps/V scaling factor (g6_03 § 6 Mode 4).
+//
+//   fps = V_ain * gain / mode4_gain_counts_per_fps_per_volt   (= V * gain / 10)
+//
+// The trial-params `gain` (signed int16) is in tenths of a frame per second
+// per volt (decided 2026-12-13; this replaces the G3 convention of
+// 2026-09-07, in which gain 10 meant 100 fps/V). gain 10 = 1 fps/V,
+// gain 100 = 10 fps/V, gain 1000 = 100 fps/V (the old G3 "unity"). The range
+// is 0.1 to 3276.7 fps/V in 0.1 fps/V steps, so both a slow drift from a
+// ±10 V signal and a fast pattern from a ±1 V signal are reachable. Negative
+// gain reverses the coupling. The SD frame path limits the frame rate the
+// display can follow — pick the gain for the pattern's frame count and the
+// expected signal amplitude.
 // -----------------------------------------------------------------------------
 
 // Digital outputs — bidirectional 5 V via SN74LVC1T45 level translators.
@@ -316,11 +326,30 @@ constexpr uint8_t  ao_boot_ran                   = 0x80;  // initAnalogOut() ran
 constexpr uint8_t  mode4_ain_pin        = 14;     // AIN0 / Teensy D14 — BNC "Analog In 1 (±10V)"
 constexpr uint8_t  ain2_pin             = 15;     // AIN1 / Teensy D15 — BNC "Analog In 2 (±10V)" (g6_03: experimenter-available)
 constexpr uint32_t mode4_sample_rate_hz = 500;
-constexpr uint16_t adc_full_scale_counts = 1023;  // 10-bit analogRead default
-constexpr float    adc_ref_volts        = 3.3f;
+// ADC configuration (CommandProcessor::begin). The Teensy 4.1 ADC does 8/10/12
+// bits with hardware averaging of 4/8/16/32 samples; 12-bit + 16x averaging
+// gives ~4.9 mV/LSB of BNC input (was 19.6 mV at the 10-bit default) at ~40 µs
+// per read — fine for two channels at 500 Hz. Calibration numbers (F2) are
+// recorded against THIS raw scale; changing it invalidates them.
+constexpr uint8_t  adc_resolution_bits   = 12;
+constexpr uint8_t  adc_averaging         = 16;
+constexpr uint16_t adc_full_scale_counts = (1u << adc_resolution_bits) - 1;  // 4095
+constexpr float    adc_ref_volts         = 3.3f;
 // Bipolar BNC input range that the OPA2277 front-end maps onto the ADC span
-// (midscale = 0 V). Hardware calibration value — flagged TBD in g6_03 § Mode 4.
+// (midscale = 0 V). Nominal; per-board offset/scale calibration is F2 (0xA5–0xA7).
+// NOTE: boards without the stage-2 resistor rework (LAB-209) saturate above 0 V.
 constexpr float    mode4_ain_input_range_volts = 10.0f;
+// Gain scale (see above: gain is in tenths of fps per volt) and the Mode 4
+// input smoother: an EWMA with this weight on the new sample (G3 used
+// 0.6 prev + 0.4 new at a 400 Hz update) so a single noisy read cannot step a
+// frame.
+constexpr float    mode4_gain_counts_per_fps_per_volt = 10.0f;
+constexpr float    mode4_ain_filter_alpha   = 0.4f;
+// GET_ANALOG_IN (0xA4) reply: [ain1 int16 LE mV][ain2 int16 LE mV][flags u8].
+// The flags byte was appended in F1; pre-F1 hosts read only the first 4 bytes.
+constexpr uint8_t  ain_flag_ch1_calibrated = 0x01;  // F2: per-board cal applied to ch 1
+constexpr uint8_t  ain_flag_ch2_calibrated = 0x02;  // F2: per-board cal applied to ch 2
+constexpr uint8_t  ain_flag_12bit          = 0x04;  // raw scale is 12-bit (adc_resolution_bits)
 
 // -----------------------------------------------------------------------------
 // Qwiic / STEMMA QT jack (J2 on arena_12-18 v1.0 and on arena_10-14, both
