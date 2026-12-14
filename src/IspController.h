@@ -71,6 +71,15 @@ class IspController {
   // index. Never enters ISP mode and never touches display state.
   bool checkPanelPresent(uint8_t panel_index);
 
+  // Panel diagnostics query (G6PanelProtocol.h, header 0x03 opcode 0x02): send
+  // ONE panel a COMM_CHECK frame (empties its reply queue, see the .cpp), then
+  // the 5-byte query, wait, then read its 24-byte answer at the phase-B clock. On success `reply` holds the 22 reply bytes
+  // [status][20 payload][crc] with the CRC-8 verified. On failure *err names
+  // the cause and `raw` holds the 24 bytes as read (zeros if nothing was
+  // read). The display must be stopped and nothing else may address the
+  // panel between the three transactions. Restores the caller's SPI clock.
+  bool readPanelDiag(uint8_t panel_index, uint8_t *reply, uint8_t *raw, const char **err);
+
   // Read /firmware/panel.bin's 32-byte footer: the reference image for
   // verifyPanel and the panel inventory. Returns false (with *err) when the
   // SD card has no usable image — missing, no G6PANFW magic, or a footer
@@ -139,6 +148,12 @@ class IspController {
   // 2026-07-21, panel 1). One retry after this delay recovers it; a genuinely
   // absent panel still fails in well under a second.
   static constexpr uint32_t kEnterRetryDelayMs = 400;
+
+  // Panel diagnostics query: wait between the query and the read. The panel
+  // takes one ADC sample and preloads its reply once CS is high (well under
+  // 100 us expected, 1 ms asked for by the panel firmware); it then waits for
+  // the read without a time limit.
+  static constexpr uint32_t kDiagReplyWaitUs = 2000;
 
   // Panel-protocol v1 COMM_CHECK opcode (payload = bytes 0..199), used by
   // pollPanelAlive. Deliberately not a display command: COMM_CHECK is exempt

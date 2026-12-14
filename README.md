@@ -145,6 +145,18 @@ again. A command set for experiments comes with the panel storage work.
 - The latest index wins: a command that arrives before the previous index
   was sent replaces it. A host that steps faster than the refresh rate skips
   frames.
+- **Long chip-select hold for these blocks.** A 5-byte block at 25 MHz keeps
+  chip-select low for under 3 µs, and a panel sometimes misses so short a
+  pulse: it then reads two blocks as one message, shows `PE03` for 3 s and
+  ignores the replay meanwhile (bench 2026-12-13: about one glyph per 8000
+  blocks, on every panel). The controller therefore holds chip-select low for
+  at least 50 µs after a block of 8 bytes or less (`CS_HOLD_SHORT_BLOCK_NS` in
+  `constants.h`; 0 = off). Pixel frames are not affected. The cost is 50 µs
+  per panel set per frame: 0.5 ms with 10 sets, 1.2 ms with 24, so a PSRAM
+  replay cannot run faster than about 1500 Hz (10 sets) or 700 Hz (24 sets),
+  and a higher refresh rate is accepted but not reached. In the non-blocking
+  build the hold is a busy wait in the DMA interrupt (50 µs each). Tested at
+  400 Hz. The panel-side fix (latch the chip-select edge) would let this go.
 - `PSRAM_PLAY` (0x3B, controller-side auto-advance through `start`, `count`
   at `fps`) was removed with the same change; it now answers as an unknown
   command. The value is retired, not free.
@@ -680,7 +692,7 @@ Each checked reply falls in one class:
 | empty | 1 | `81 00 00`: the panel rejected the previous block (parity, length, unknown command, or its error display was up), restarted, or had not finished handling the block when the next transaction began |
 | none | 2 | the first 4 received bytes are all `00` or all `FF`: nothing drove the return line (no panel, no power, a return-path fault) |
 | mismatch | 3 | anything else: the panel confirmed a different message than was sent, or the reply was corrupted |
-| psram_empty, psram_none, psram_mismatch | 5, 6, 7 | the same three classes (value + 4) when the previous block was a 4- or 5-byte PSRAM index block. Counted apart and **not error counts**: the reply to these short blocks does not line up with the expected bytes (Known limits, below) |
+| psram_empty, psram_none, psram_mismatch | 5, 6, 7 | the same three classes (value + 4) when the previous block was a 4- or 5-byte PSRAM index block. Counted apart from the pixel-frame classes. For the 5-byte block (0x60 to 0x63, the only one this firmware sends) they are error counts like the others; for the old 4-byte block the reply does not line up (Known limits, below) |
 
 A match says the panel accepted a block with this command and CRC-8. It does
 not identify the transaction (a panel that confirms the same block twice looks
@@ -715,12 +727,15 @@ send of the performance branch):
   wrong frames. At 30 MHz no reply matches and most read like the empty
   reply, so the panels may reject the frames there. Use the counters as
   error counts at 20 and 25 MHz only.
-- **PSRAM playback.** The reply to a 4- or 5-byte PSRAM index block does not
-  line up with the expected bytes, so nearly all of them land in the
-  `psram_*` counters, which are not error counts. Each panel also returns one
-  or two `empty` replies when PSRAM playback starts and one when it stops;
-  these are counted as bad replies. Whether the panel or the check causes
-  them is open.
+- **PSRAM playback.** The reply to the 5-byte index-plus-duty block (0x60 to
+  0x63) lines up: every reply is a `match` at 25 MHz, 400 Hz (2026-12-13,
+  960,000 replies in a 120 s replay and 100 interleaved 8 s trials with the
+  non-blocking send, 65 trials with the blocking send, all with the 50 µs
+  chip-select hold). A `psram_empty` then means the
+  panel did not take the block, most often because an error glyph was up: a
+  stored-frame index out of range gives `PE05` and about 3 s of
+  `psram_empty` on every panel. The reply to the old 4-byte block (0x50 to
+  0x53, no longer sent) lined up for about one reply in five only.
 - **Empty positions** need a valid inventory (above) to stay out of the
   `none` count.
 
@@ -773,6 +788,58 @@ reply that is not a match is logged at once, then at most once per second, so
 a dead panel cannot fill the ring. Codec:
 `tests/panel_reply_codec.py`; tests: `tests/test_panel_reply_codec.py` (no
 hardware), `tests/test_panel_reply.py`.
+
+### Panel diagnostics query (`GET_PANEL_DIAG` 0xD6)
+
+Asks **one** panel for its diagnostics record (temperature and counters).
+Hosts gate on feature bit 6 (`panel_diag`) of the `GET_CONTROLLER_INFO` (0xC2)
+feature bitmap.
+
+| Request | Reply |
+|---|---|
+| `[02 D6 panel]` (panel 1-based) | status 0: `[panel status, payload[20]]` |
+
+- **Only for a panel whose firmware has the query.** Panel firmware without
+  it takes the query as a wrong protocol version and shows the `PE04` glyph.
+  The controller cannot tell which firmware a panel runs; the host decides
+  which positions to ask.
+- **The display must be stopped** (status 10 otherwise), and the background
+  fingerprint sweep of the panel inventory must have ended (status 1).
+- On the wire, to that panel only: a 202-byte `COMM_CHECK` frame, 2 ms, a
+  5-byte query (header `03`/`83`, opcode `02`, three zero bytes), 2 ms, then
+  a 24-byte read at 2 MHz. The `COMM_CHECK` frame empties the panel's reply
+  queue and does not change the picture: an ISP exchange (verify,
+  fingerprint, program) leaves one byte queued on the panel, and without the
+  frame the next diagnostics reply arrived one byte late and failed its CRC
+  every time (bench 2026-12-13). The panel's answer
+  is `[status, payload[20], CRC-8]`; the controller checks the CRC-8 and
+  drops it.
+- Status 1 with `no valid reply:` and 48 hex digits (the 24 bytes as read):
+  no reply with a valid CRC-8, for example an empty position or a panel on
+  older firmware.
+  The controller reads once and does not retry. After a failed query the
+  panel may still be waiting for its read and would take the next block sent
+  to it as that read: send `STOP_DISPLAY` (three dark frames) before the next
+  query or display command.
+- The payload belongs to the panel firmware and is not interpreted by the
+  controller. Format 1, little-endian (`tests/panel_diag_codec.py`):
+
+| Offset | Type | Field | Meaning |
+|---|---|---|---|
+| 0 | u8 | `format` | 1 |
+| 1 | i16 | `temp_avg` | average temperature, 0.1 °C; -32768 = no sample yet |
+| 3 | i16 | `temp_last` | last temperature sample, 0.1 °C |
+| 5 | u16 | `samples` | temperature samples taken |
+| 7 | u32 | `msg_count` | messages received |
+| 11 | u16 | `queue_drops` | |
+| 13 | u16 | `errors_shown` | |
+| 15 | u16 | `frames_skipped` | |
+| 17 | u8 | `sample_us_max` | longest sample time, µs |
+| 18 | u16 | `scan_faults` | |
+
+- The query is not confirmed by the panel the way a frame is: the panel's
+  reply to the first frame after a query is not judged by the panel reply
+  check.
 
 ### Telemetry ring (`SET_TELEMETRY` 0xA8 / `GET_TELEMETRY_BLOCK` 0xA9)
 

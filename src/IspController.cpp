@@ -160,6 +160,57 @@ FLASHMEM bool IspController::checkPanelPresent(uint8_t panel_index) {
   return alive;
 }
 
+FLASHMEM bool IspController::readPanelDiag(uint8_t panel_index, uint8_t *reply, uint8_t *raw,
+                                           const char **err) {
+  constexpr size_t kReply = G6::panel_diag_reply_byte_count;
+  constexpr size_t kRead  = G6::panel_diag_read_byte_count;
+  memset(raw, 0, kRead);
+  memset(reply, 0, kReply);
+  uint8_t query[G6::block_byte_count_panel_diag] = { G6::header_version_v3, G6::cmd_panel_diag, 0, 0, 0 };
+  G6::stamp_header_parity(query, sizeof(query));
+
+  // Empty this panel's reply queue first. The panel queues len + 2 bytes for
+  // an ISP reply and readResp clocks len + 1, so every ISP exchange (verify,
+  // fingerprint, program) leaves one filler byte queued. The 5-byte query
+  // clocks out only the 5 confirmation bytes, the byte stays, and the
+  // diagnostics reply arrives one byte late: no valid CRC, every time, until
+  // a longer message goes by (bench 2026-12-13). A COMM_CHECK frame is such a
+  // message: this panel only, no change to the picture, and it does not
+  // retire the post-flash boot indicator (see pollPanelAlive).
+  uint8_t cc[2 + 200];
+  cc[0] = G6::header_version_v1;
+  cc[1] = kCommCheckCmd;
+  for (int i = 0; i < 200; ++i) cc[2 + i] = (uint8_t)i;
+  G6::stamp_header_parity(cc, sizeof(cc));
+
+  const uint16_t saved_mhz = spi_.getSpiClockMhz();
+  bool sent = sendCmd(panel_index, cc, sizeof(cc)) &&
+              sendCmd(panel_index, query, sizeof(query));   // settle gap, then the query at the phase-A clock
+  bool read = false;
+  if (sent) {
+    delayMicroseconds(kDiagReplyWaitUs);
+    spi_.setSpiClockMhz(kIspClockBMhz);
+    // All 24 bytes are clocked: the 2 fillers behind the reply would otherwise
+    // stay in the panel's transmit FIFO, ahead of its next confirmation.
+    uint8_t tx[kRead] = {0};
+    read = spi_.transferSinglePanel(panel_index, tx, raw, kRead);
+  }
+  spi_.setSpiClockMhz(saved_mhz);
+  if (!sent || !read) { *err = "panel not addressable"; return false; }
+
+  // The return path can slip by one or two bits (readResp); the fillers
+  // supply the bits a shifted reply needs.
+  for (uint8_t bits = 0; bits <= 2; ++bits) {
+    for (size_t i = 0; i < kReply; ++i) {
+      reply[i] = bits ? (uint8_t)((raw[i] << bits) | (raw[i + 1] >> (8 - bits))) : raw[i];
+    }
+    if (G6::crc8_autosar(reply, kReply - 1) == reply[kReply - 1]) return true;
+  }
+  memset(reply, 0, kReply);
+  *err = "no valid reply";
+  return false;
+}
+
 // /firmware/panel.bin ends in a 32-byte G6PANFW footer: [24..27] image_crc32,
 // [28..31] image_size, both u32 LE. The image itself is the file minus the
 // footer, so image_size must equal file size - 32 — a truncated or concatenated
