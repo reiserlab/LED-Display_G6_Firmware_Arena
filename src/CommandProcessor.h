@@ -95,6 +95,42 @@ class CommandProcessor {
   float    frame_accum_     = 0.0f;// Mode 4 fractional-frame accumulator
   float    ain_filtered_v_  = 0.0f;// Mode 4 EWMA of the AIN0 input (volts)
   bool     ain_filter_primed_ = false; // first sample seeds the EWMA (no ramp from 0 V)
+
+  // Per-board analog-input calibration (F2; constants.h § ai_cal). EEPROM is
+  // the authoritative store; the SD JSON is a write-only mirror.
+  struct __attribute__((packed)) AinCalPoint {
+    uint16_t raw_x16;      // mean ADC counts x 16 while the voltage was applied
+    int16_t  mv;           // the true voltage at the BNC, from the meter
+  };
+  struct __attribute__((packed)) AinCalChannel {
+    uint8_t  valid;        // 1 = both points committed together and consistent
+    AinCalPoint p[2];      // point A, point B
+    uint16_t deadband_mv;  // Mode 4 zero band
+    uint32_t unix_time;    // when the pair was committed (0 = host sent none)
+  };
+  struct __attribute__((packed)) AinCalRecord {
+    char     magic[4];     // "AIC2"
+    uint8_t  version;
+    uint8_t  adc_bits;     // raw scale the points were taken at
+    AinCalChannel ch[2];
+    uint16_t crc;          // crc16_ccitt_false over the bytes before this field
+  };
+  struct AinSampleStats { uint16_t mean_x16, sd_x16, min, max, n; };
+  AinCalRecord ain_cal_{};
+  AinCalPoint ain_pending_[2][2]{};   // [channel][point], sampled but not committed
+  uint8_t  ain_pending_mask_[2] = {0, 0};  // bit0 point A held, bit1 point B held
+  uint8_t  ain_cal_source_ = 0;       // ai_cal_source_none | ai_cal_source_eeprom
+  bool     ain_cal_mirror_ok_ = false; // last save reached /config/analog_cal.json
+  bool     ain_cal_one_copy_  = false; // only one of the two EEPROM copies is good
+  void     ainCalDefaults();
+  void     ainCalLoad();
+  bool     ainCalSave();
+  bool     ainCalMirrorSd();
+  static const char *ainCalPairProblem(const AinCalPoint &a, const AinCalPoint &b);  // nullptr = usable
+  void     ainSampleStats(uint8_t pin, AinSampleStats &out) const;
+  float    ainMv(uint8_t ch, int raw) const;   // calibrated mV when valid, nominal otherwise
+  uint8_t  ainFlags() const;                    // the 0xA4 flags byte (without the over-range bits)
+  void     ainCalReply(uint8_t command_byte);   // send the calibration record
   uint32_t trial_end_ms_    = 0;   // trial_params (0x08) Duration auto-stop deadline; 0 = not armed
   // Telemetry FRAME de-dup (Telemetry.h): transmitOnRefresh records a FRAME
   // only when the displayed index/pattern differs from the last one recorded.
