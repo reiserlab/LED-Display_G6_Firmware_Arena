@@ -153,8 +153,16 @@ bool rtwdogAttempt(bool enable, uint16_t toval, bool key32) {
   WDOG3_WIN   = 0;
   WDOG3_CS    = WDOG_CS_CMD32EN | WDOG_CS_CLK(1) | WDOG_CS_PRES | WDOG_CS_UPDATE
               | WDOG_CS_INT | (enable ? WDOG_CS_EN : 0);
-  bool rcs = rtwdogSpin(WDOG_CS_RCS);   // informational: RCS may already read 1 (reset default)
+  // Only the unlock and the three writes above are time-critical. The wait for
+  // RCS runs with interrupts back on: the reconfiguration takes LPO clocks
+  // (30 us each), and holding off the 500 us analog-in sampler tick that long
+  // made it find its conversion unfinished at the next tick (a missed pair).
+  // NXP's driver keeps interrupts off through the wait; that is not needed
+  // here because no interrupt handler writes the watchdog (kicks run in loop()
+  // only, see Health.h). Keep it that way. A caller that already has
+  // interrupts masked still waits masked.
   if (!primask) __enable_irq();
+  bool rcs = rtwdogSpin(WDOG_CS_RCS);   // informational: RCS may already read 1 (reset default)
   spinUs(kSettleUs);                    // let the reconfiguration latch (<= 2 LPO clocks)
   wd_cs_last_ = WDOG3_CS;
   wd_cmd32_   = (wd_cs_last_ & WDOG_CS_CMD32EN) != 0;

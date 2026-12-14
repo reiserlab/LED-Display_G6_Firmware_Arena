@@ -11,11 +11,14 @@ import time
 import pytest
 
 from .commands import (
+    ALL_OFF_CMD,
     FEATURE_AI_SAMPLER,
     GET_ANALOG_IN_CMD,
     GET_ANALOG_IN_CONFIG_CMD,
     GET_ANALOG_IN_RAW_CMD,
     GET_CONTROLLER_INFO_CMD,
+    GET_PANEL_INVENTORY_CMD,
+    PANEL_INVENTORY_SCAN_CMD,
     SET_ANALOG_IN_CONFIG_CMD,
     controller_features,
 )
@@ -165,3 +168,50 @@ def test_recording_flag_follows_telemetry(sampler):
         assert get(sampler)["log_lost"] == 0, "samples nobody records are dropped quietly, not counted as lost"
     finally:
         enable(sampler, True)
+
+
+def test_no_misses_during_a_fingerprint_sweep(sampler):
+    """The panel fingerprint sweep reprograms the watchdog twice per panel. That used to hold
+    interrupts off long enough to delay a sampler tick (bench 2026-12-14: 10 missed pairs in
+    15 sweeps of 20 panels). Skips on a controller with no panels (the sweep has nothing to do)."""
+    from .test_health import WDOG_ARMED, WDOG_CONFIG_FAILED, WDOG_SUSPENDED, read_health
+    from .test_panel_inventory import FLAG_FP_IN_PROGRESS, PRESENT, _parse_page, read_all
+
+    t = sampler
+    st, _, _, _ = t.command(ALL_OFF_CMD)             # the scan is refused while the display runs
+    assert st == 0
+    armed = read_health(t).wdog_flags & WDOG_ARMED   # a disarmed watchdog is not reprogrammed
+    before = configure(t, 3)
+    assert before["flags"] & FLAG_SAMPLING
+    t0 = time.monotonic()
+    present = 0
+    for _ in range(3):
+        st, _, _, _ = t.command(PANEL_INVENTORY_SCAN_CMD, bytes([1]), timeout=15.0)
+        assert st == 0
+        deadline = time.monotonic() + 120
+        while True:
+            # One step on a panel that stops answering blocks the main loop for up to 3.4 s.
+            st, _, page, _ = t.command(GET_PANEL_INVENTORY_CMD, timeout=6.0)
+            _, hdr, _ = _parse_page(st, bytes(page))
+            assert st == 0
+            if not hdr["flags"] & FLAG_FP_IN_PROGRESS:
+                break
+            assert time.monotonic() < deadline, "fingerprint sweep did not end"
+            time.sleep(0.1)
+        _, entries = read_all(t)
+        present = sum(1 for status, _crc in entries if status >= PRESENT)
+        if present == 0:
+            break
+    elapsed = time.monotonic() - t0
+    r = get(t)
+    h = read_health(t)
+    if present == 0:
+        pytest.skip("no panels answered the presence scan")
+    if not armed:
+        pytest.skip("watchdog disarmed: the sweep did not reprogram it")
+    assert r["flags"] & FLAG_SAMPLING, "sampling stopped during the sweeps"
+    assert r["samples"] - before["samples"] >= 0.95 * 1000 * elapsed - 50, \
+        f"only {r['samples'] - before['samples']} sample pairs in {elapsed:.1f} s"
+    assert r["missed"] == 0, f"{r['missed']} sample pairs missed during 3 fingerprint sweeps of {present} panels"
+    assert h.wdog_flags & WDOG_ARMED and not h.wdog_flags & (WDOG_SUSPENDED | WDOG_CONFIG_FAILED), \
+        f"watchdog not back to normal after the sweeps: flags {h.wdog_flags:#04x}"

@@ -366,13 +366,13 @@ def t_diag():
             raise Stop("panel inventory fingerprint sweep did not end")
         time.sleep(0.5)
     if scanned:
-        # Known (bench 2026-12-13): the fingerprint sweep can delay a sampler tick and drop 1 to 3 sample
-        # pairs. It is a maintenance command with the display stopped: note it, do not stop for it.
+        # The fingerprint sweep used to drop 1 to 3 sample pairs (watchdog reprogramming with interrupts
+        # off, fixed 2026-12-14). It must not any more.
         s1 = sampler()
         log(note="panel inventory scan (presence + fingerprints)", missed_during_scan=s1["missed"] - s0["missed"])
-        if s1["missed"] - s0["missed"] > 5 or s1["log_lost"] != s0["log_lost"]:
+        if s1["missed"] != s0["missed"] or s1["log_lost"] != s0["log_lost"]:
             raise Stop(f"panel inventory scan: sampler missed {s0['missed']} -> {s1['missed']}, "
-                       f"log lost {s0['log_lost']} -> {s1['log_lost']} (up to 5 missed are known)")
+                       f"log lost {s0['log_lost']} -> {s1['log_lost']}")
         state["samp"] = s1
     present = []
     first = 0
