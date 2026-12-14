@@ -39,6 +39,7 @@ class CommandProcessor {
   void serviceDownload();
   void serviceUpload();
   void serviceArchive();
+  void serviceAnalogIn();     // background analog-in sampler: move log samples into the telemetry ring
   void serviceI2c();          // Qwiic I2C bridge: timeouts + deferred 0xB0/0xB1 reply
   void serviceLateBootBlank();  // late boot blank + presence scan, panel_late_boot_blank_ms after reset
 
@@ -80,7 +81,7 @@ class CommandProcessor {
   uint16_t frame_count_     = 0;   // frames in the open pattern
   uint16_t cur_frame_index_ = 0;   // 0-based
   int16_t  frame_rate_hz_   = 0;   // frame-advance rate (Mode 2); negative = reverse
-  int16_t  gain_            = 0;   // Mode 4 velocity scaling (10x fps/V)
+  int16_t  gain_            = 0;   // Mode 4 gain, tenths of fps per volt (10 = 1 fps/V)
   // Per-trial duty (issue #33, stateless redesign): declared in trial_params
   // param[11] at trial start. 0 = the pattern's stored duty_cycle flows
   // through (default, and what messages that omit the byte already mean);
@@ -92,7 +93,51 @@ class CommandProcessor {
   uint8_t  trial_duty_      = 0;
   uint32_t last_advance_us_ = 0;   // Mode 2 frame-advance clock
   uint32_t last_sample_us_  = 0;   // Mode 4 AIN sample clock
+  uint8_t  loop_input_      = 0;   // Mode 4 input of this trial (constants.h mode4_input_*)
+  uint32_t ain_loop_seq_    = 0;   // Mode 4 with the background sampler: sample count at the last step
+  uint32_t ain_loop_t_us_   = 0;   // ... and that sample's time
+  bool     ain_loop_synced_ = false; // ... and whether that count is valid for this trial
   float    frame_accum_     = 0.0f;// Mode 4 fractional-frame accumulator
+  float    ain_filtered_v_  = 0.0f;// Mode 4 EWMA of the loop input (volts)
+  bool     ain_filter_primed_ = false; // first sample seeds the EWMA (no ramp from 0 V)
+
+  // Per-board analog-input calibration (F2; constants.h § ai_cal). EEPROM is
+  // the authoritative store; the SD JSON is a write-only mirror.
+  struct __attribute__((packed)) AinCalPoint {
+    uint16_t raw_x16;      // mean ADC counts x 16 while the voltage was applied
+    int16_t  mv;           // the true voltage at the BNC, from the meter
+  };
+  struct __attribute__((packed)) AinCalChannel {
+    uint8_t  valid;        // 1 = both points committed together and consistent
+    AinCalPoint p[2];      // point A, point B
+    uint16_t deadband_mv;  // Mode 4 zero band
+    uint32_t unix_time;    // when the pair was committed (0 = host sent none)
+  };
+  struct __attribute__((packed)) AinCalRecord {
+    char     magic[4];     // "AIC2"
+    uint8_t  version;
+    uint8_t  adc_bits;     // raw scale the points were taken at
+    AinCalChannel ch[2];
+    uint16_t crc;          // crc16_ccitt_false over the bytes before this field
+  };
+  struct AinSampleStats { uint16_t mean_x16, sd_x16, min, max, n; };
+  AinCalRecord ain_cal_{};
+  AinCalPoint ain_pending_[2][2]{};   // [channel][point], sampled but not committed
+  uint8_t  ain_pending_mask_[2] = {0, 0};  // bit0 point A held, bit1 point B held
+  uint8_t  ain_cal_source_ = 0;       // ai_cal_source_none | ai_cal_source_eeprom
+  bool     ain_cal_mirror_ok_ = false; // last save reached /config/analog_cal.json
+  bool     ain_cal_one_copy_  = false; // only one of the two EEPROM copies is good
+  void     ainCalDefaults();
+  void     ainCalLoad();
+  bool     ainCalSave();
+  bool     ainCalMirrorSd();
+  static const char *ainCalPairProblem(const AinCalPoint &a, const AinCalPoint &b);  // nullptr = usable
+  void     ainSampleStats(uint8_t pin, AinSampleStats &out) const;
+  float    ainMv(uint8_t ch, int raw) const;   // calibrated mV when valid, nominal otherwise
+  float    ainMvX16(uint8_t ch, float raw_x16) const;  // the same, from counts x 16 (filtered or averaged)
+  void     ainConfigReply(uint8_t command_byte);       // send the 0x91 record
+  uint8_t  ainFlags() const;                    // the 0xA4 flags byte (without the over-range bits)
+  void     ainCalReply(uint8_t command_byte);   // send the calibration record
   uint32_t trial_end_ms_    = 0;   // trial_params (0x08) Duration auto-stop deadline; 0 = not armed
   // Telemetry FRAME de-dup (Telemetry.h): transmitOnRefresh records a FRAME
   // only when the displayed index/pattern differs from the last one recorded.

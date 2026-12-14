@@ -12,7 +12,7 @@ enum ArenaCommands : uint8_t {
   SYSTEM_RESET_CMD            = 0x01,  // software system reset (SCB_AIRCR SYSRESETREQ)
   SET_PATTERN_ID_CMD          = 0x03,  // [03 03 id_lo id_hi] load 1-based pattern into Mode 3 at frame 0
   SWITCH_GRAYSCALE_CMD        = 0x06,  // dropped for G6
-  TRIAL_PARAMS_CMD            = 0x08,  // "combined command": selects mode + pattern (Modes 2/3/4); param[11] = per-trial duty, 0 = pattern's stored (#33)
+  TRIAL_PARAMS_CMD            = 0x08,  // "combined command": selects mode + pattern (Modes 2/3/4); param[11] = per-trial duty, 0 = pattern's stored (#33); param[12] = Mode 4 loop input, 0 = Analog In 1, 1 = Analog In 1 - Analog In 2
   SET_REFRESH_RATE_CMD        = 0x16,
   GET_REFRESH_RATE_CMD        = 0x17,  // returns current refresh rate as uint16 LE Hz
   SET_PANEL_DISPLAY_MODE_CMD  = 0x1B,  // [02 1B mode] 0=oneshot 1=persist 2=triggered 3=gated; sticky, default=persist
@@ -43,7 +43,15 @@ enum ArenaCommands : uint8_t {
   GET_AO_VOLTAGE_CMD          = 0xA1,  // [01 A1] returns [mv u16 LE (DAC register), boot status, EEPROM default mv u16 LE, power-down bits]
   SET_AO_LUT_CMD              = 0xA2,  // [len A2 mode step_hz_lo step_hz_hi count_lo count_hi mv...] upload+start AO LUT
   SET_AO_MODE_CMD             = 0xA3,  // [02 A3 mode] 0=programmable (0xA0/0xA2) | 1=frame_number (DAC tracks frame index, 0-5V normalized)
-  GET_ANALOG_IN_CMD           = 0xA4,  // [01 A4] returns Analog In 1 + Analog In 2 as two int16 LE mV (±10V front-end, calibration TBD)
+  GET_ANALOG_IN_CMD           = 0xA4,  // [01 A4] returns Analog In 1 + 2 as two int16 LE mV (calibrated when a per-board record exists) + flags byte (bit0/1 ch cal applied, bit2 12-bit, bit3/4 ch at an end of the ADC range)
+  // 0xA_ block layout (g6_03 § G4 opcode compatibility): 0xA0-0xA3 analog OUT,
+  // 0xA4-0xA7 analog IN, 0xA8/0xA9 telemetry ring, 0xAA-0xAF digital I/O.
+  // Background analog-in sampling (feature bit 2) is configured with 0x90/0x91.
+  // Set/get pairs sit on adjacent even/odd opcodes (A0/A1, A6/A7, A8/A9,
+  // AA/AB, AC/AD). G4 never used 0xA0-0xAF.
+  GET_ANALOG_IN_RAW_CMD       = 0xA5,  // [01 A5] → raw ADC counts of Analog In 1 + 2 as two uint16 LE (one averaged read each)
+  SET_ANALOG_CAL_CMD          = 0xA6,  // [len A6 ch action args] ch 1|2; action 0/1 = sample point A/B with the applied voltage [mv i16 LE] (held in RAM, replies with sample statistics), 3 = commit the pair ([unix time u32]), 4 = discard, 2 = set deadband [mv u16], 0xFF = clear; other accepted actions reply with the record (as 0xA7). docs/analog-calibration.md
+  GET_ANALOG_CAL_CMD          = 0xA7,  // [01 A7] → [version adc_bits source flags] + 2×[valid raw_a(x16 u16) mv_a(i16) raw_b(x16 u16) mv_b(i16) deadband_mv(u16) unix_time(u32)] (34 B)
   SET_TELEMETRY_CMD           = 0xA8,  // [04 A8 flags rate_lo rate_hi] (or [02 A8 flags]) telemetry ring: flags bit0 = record events (default ON at boot), bit7 = synthetic producer (cmd 0xFE records at `rate`/s, T1 bench); bit4 = watchdog bits present, then bit6 = watchdog OFF, bit5 = starve (bench test, Health.h); bits 1-3 reserved
   GET_TELEMETRY_BLOCK_CMD     = 0xA9,  // [08 A9 ack_seq(u32) max_bytes(u16) flags] free records with seq <= ack_seq, then reply 18-byte header + whole records from the read cursor (not freed until acked); layout in src/Telemetry.h + README § Telemetry ring
   SET_DIGITAL_OUT_CMD         = 0xAA,  // [03 AA channel state] drive "Digital IO 1/2 (5V)" BNC HIGH/LOW (requires role out_programmable; off auto-promotes); channel 3|4 = "Digital IO 3/4 (5V)", only in SET_DIO34 mode 1 (no auto-promote)
@@ -57,6 +65,10 @@ enum ArenaCommands : uint8_t {
   // read once LAB-211 picks a part) belong in this block too.
   GET_I2C_SCAN_CMD            = 0xB0,  // [01 B0] Qwiic bus scan; returns [count, addr...] 7-bit addresses that ACKed (0x08-0x77)
   I2C_TRANSFER_CMD            = 0xB1,  // [len B1 addr wlen w... rlen] write-then-read (repeated start); returns the rlen bytes read
+  // 0x90-0x9F: sampled inputs. Background analog-in sampling (src/AinSampler.h, feature bit 2); 0xB2-0xBF stay
+  // reserved for Qwiic sensor commands (g6_03). Opcodes decided 2026-12-13; g6_03 still has to list them.
+  SET_ANALOG_IN_CONFIG_CMD    = 0x90,  // [04 90 active_mask log_hz_lo log_hz_hi] active_mask bit0 Analog In 1, bit1 Analog In 2 (0 = sampling off); log rate 0 (off), 10, 50, 100, 250 or 500 Hz; reply as 0x91
+  GET_ANALOG_IN_CONFIG_CMD    = 0x91,  // [01 91] → [ver=1, active_mask, sample_hz u16, log_hz u16, flags (bit0 sampling, bit1 log samples are being recorded), samples u32, missed u32, log_lost u32, isr_max_us u16] (21 B)
   SET_ETHERNET_IP_ADDRESS_CMD = 0xC0,  // reserved — not yet implemented
   GET_ETHERNET_IP_ADDRESS_CMD = 0xC1,
   GET_CONTROLLER_INFO_CMD     = 0xC2,  // returns {version, capability_bitmap, mac[6]}

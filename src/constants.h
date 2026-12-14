@@ -220,15 +220,18 @@ constexpr uint8_t controller_info_version = 1;  // G6 controller protocol v1
 // bit5 io_ext (extended I/O command set: SET_DIO_ROLE 0xAC / GET_DIO_ROLE
 // 0xAD / SET_AO_MODE 0xA3 / GET_ANALOG_IN 0xA4 — lets hosts detect the
 // #135 rig-I/O roles by capability instead of firmware-version guessing),
+// bit6 ai_cal (per-board analog-input calibration: GET_ANALOG_IN_RAW 0xA5 /
+// SET_ANALOG_CAL 0xA6 / GET_ANALOG_CAL 0xA7, record in EEPROM).
 // bit7 health (GET_HEALTH 0xCA: read-only loop/SD/SPI/USB telemetry + the
 // reset-surviving breadcrumb, issue #50; also gates GET_FIRMWARE_VERSION
 // 0xCB — same build introduced both, and older firmware flashes a CE 01
 // glyph on any unknown opcode, so hosts must not probe 0xCB blind). This byte
-// is FULL (bit 6 is claimed by fw #47 ai_cal): the telemetry ring
-// (SET_TELEMETRY 0xA8 / GET_TELEMETRY_BLOCK 0xA9, Telemetry.h) is advertised
-// by GET_FIRMWARE_VERSION (0xCB) flags bit 2 instead — hosts gate 0xA8 on that.
-// Advertises g6_mode + v2_local_storage + io_ext + health.
-constexpr uint8_t controller_capability_bitmap = 0xA3;
+// is FULL: the telemetry ring (SET_TELEMETRY 0xA8 / GET_TELEMETRY_BLOCK 0xA9,
+// Telemetry.h) is advertised by GET_FIRMWARE_VERSION (0xCB) flags bit 2
+// instead — hosts gate 0xA8 on that — and new command families go in the
+// 0xC2 feature bitmap after the MAC (g6_03-controller.md).
+// Advertises g6_mode + v2_local_storage + io_ext + ai_cal + health.
+constexpr uint8_t controller_capability_bitmap = 0xE3;
 
 // Feature bitmap, appended to the 0xC2 reply after the MAC as
 // [controller_feature_byte_count, features[0..N)]; bit k = feature k, LSB of
@@ -237,13 +240,15 @@ constexpr uint8_t controller_capability_bitmap = 0xA3;
 constexpr uint8_t controller_feature_byte_count = 4;
 constexpr uint8_t feature_bit_panel_inventory = 0;  // 0xD0/0xD1 panel inventory
 constexpr uint8_t feature_bit_qwiic_i2c       = 1;  // 0xB0/0xB1, only on builds with the jack
-constexpr uint8_t feature_bit_ai_stream       = 2;  // reserved: sampled analog-in stream
+constexpr uint8_t feature_bit_ai_sampler      = 2;  // 0x90/0x91 background analog-in sampling + logging (AinSampler.h)
 constexpr uint8_t feature_bit_panel_reply_check = 3;  // 0xD4/0xD5 panel reply check (PanelReply.h)
-constexpr uint8_t feature_bit_mode4_input     = 4;  // taken: Mode 4 loop input (feat/ai-sampler); not set by this build
+constexpr uint8_t feature_bit_mode4_input     = 4;  // trial-params param[12]: Mode 4 loop input (Analog In 1, or 1 minus 2)
 constexpr uint8_t feature_bit_psram_duty      = 5;  // 0x3A takes [index u16, duty u8] (issue #40). Without this bit
                                                     // the firmware accepts the same 3 bytes and IGNORES the duty.
 constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
                                                (qwiic_present ? (1u << feature_bit_qwiic_i2c) : 0u) |
+                                               (1u << feature_bit_ai_sampler) |
+                                               (1u << feature_bit_mode4_input) |
                                                (1u << feature_bit_panel_reply_check) |
                                                (1u << feature_bit_psram_duty);
 
@@ -286,8 +291,18 @@ constexpr uint8_t display_mode_streaming   = 5;
 
 // -----------------------------------------------------------------------------
 // Mode 4 closed-loop velocity — samples AIN0 (Teensy D14, BNC "Analog In 1") at 500 Hz.
-// fps = V_ain * 100 * gain / 10, where gain is the signed trial-params byte
-// carrying 10x the actual fps/V scaling factor (g6_03 § 6 Mode 4).
+//
+//   fps = V_ain * gain / mode4_gain_counts_per_fps_per_volt   (= V * gain / 10)
+//
+// The trial-params `gain` (signed int16) is in tenths of a frame per second
+// per volt (decided 2026-12-13; this replaces the G3 convention of
+// 2026-09-07, in which gain 10 meant 100 fps/V). gain 10 = 1 fps/V,
+// gain 100 = 10 fps/V, gain 1000 = 100 fps/V (the old G3 "unity"). The range
+// is 0.1 to 3276.7 fps/V in 0.1 fps/V steps, so both a slow drift from a
+// ±10 V signal and a fast pattern from a ±1 V signal are reachable. Negative
+// gain reverses the coupling. The SD frame path limits the frame rate the
+// display can follow — pick the gain for the pattern's frame count and the
+// expected signal amplitude.
 // -----------------------------------------------------------------------------
 
 // Digital outputs — bidirectional 5 V via SN74LVC1T45 level translators.
@@ -320,11 +335,109 @@ constexpr uint8_t  ao_boot_ran                   = 0x80;  // initAnalogOut() ran
 constexpr uint8_t  mode4_ain_pin        = 14;     // AIN0 / Teensy D14 — BNC "Analog In 1 (±10V)"
 constexpr uint8_t  ain2_pin             = 15;     // AIN1 / Teensy D15 — BNC "Analog In 2 (±10V)" (g6_03: experimenter-available)
 constexpr uint32_t mode4_sample_rate_hz = 500;
-constexpr uint16_t adc_full_scale_counts = 1023;  // 10-bit analogRead default
-constexpr float    adc_ref_volts        = 3.3f;
+// ADC configuration (CommandProcessor::begin). The Teensy 4.1 ADC does 8/10/12
+// bits with hardware averaging of 4/8/16/32 samples; 12-bit + 16x averaging
+// gives ~4.9 mV/LSB of BNC input (was 19.6 mV at the 10-bit default) at ~40 µs
+// per read — fine for two channels at 500 Hz. Calibration numbers (F2) are
+// recorded against THIS raw scale; changing it invalidates them.
+constexpr uint8_t  adc_resolution_bits   = 12;
+constexpr uint8_t  adc_averaging         = 16;
+constexpr uint16_t adc_full_scale_counts = (1u << adc_resolution_bits) - 1;  // 4095
+constexpr float    adc_ref_volts         = 3.3f;
 // Bipolar BNC input range that the OPA2277 front-end maps onto the ADC span
-// (midscale = 0 V). Hardware calibration value — flagged TBD in g6_03 § Mode 4.
+// (midscale = 0 V). Nominal; per-board offset/scale calibration is F2 (0xA5–0xA7).
+// The real circuit is V_adc = (V_in + 10 V)/6, so this nominal scale reads about
+// +100 mV and +1 % high on an ideal board; the calibration removes it.
+// NOTE: boards without the stage-2 resistor rework (LAB-209) saturate above 0 V.
 constexpr float    mode4_ain_input_range_volts = 10.0f;
+// Gain scale (see above: gain is in tenths of fps per volt) and the Mode 4
+// input smoother: an EWMA with this weight on the new sample (G3 used
+// 0.6 prev + 0.4 new at a 400 Hz update) so a single noisy read cannot step a
+// frame.
+constexpr float    mode4_gain_counts_per_fps_per_volt = 10.0f;
+constexpr float    mode4_ain_filter_alpha   = 0.4f;
+// With the background sampler running (AinSampler.h, 1 kHz) the loop takes
+// every second sample: 500 Hz, as without it.
+constexpr uint32_t mode4_sampler_decimation = 2;
+// Mode 4 loop input, trial-params param[12] (absent = 0):
+//   fps = V_loop * gain / 10, with V_loop = Analog In 1, or Analog In 1 - Analog In 2.
+constexpr uint8_t  mode4_input_ain1            = 0;
+constexpr uint8_t  mode4_input_ain1_minus_ain2 = 1;
+// GET_ANALOG_IN (0xA4) reply: [ain1 int16 LE mV][ain2 int16 LE mV][flags u8].
+// The flags byte was appended in F1; pre-F1 hosts read only the first 4 bytes.
+constexpr uint8_t  ain_flag_ch1_calibrated = 0x01;  // F2: per-board cal applied to ch 1
+constexpr uint8_t  ain_flag_ch2_calibrated = 0x02;  // F2: per-board cal applied to ch 2
+constexpr uint8_t  ain_flag_12bit          = 0x04;  // raw scale is 12-bit (adc_resolution_bits)
+constexpr uint8_t  ain_flag_ch1_over_range = 0x08;  // this read of ch 1 is at an end of the ADC range (clipped)
+constexpr uint8_t  ain_flag_ch2_over_range = 0x10;  // same for ch 2
+constexpr uint16_t ain_over_range_guard_counts = 32;  // "at an end" = within this many counts of 0 or full scale (a clipped input reads a few counts short of it)
+
+// -----------------------------------------------------------------------------
+// Per-board analog-input calibration (F2, analog-input-plan § 3;
+// docs/analog-calibration.md). Two DRIVEN points per channel: a known voltage is
+// applied to the BNC, measured with a meter, and sent with the sample action;
+// the controller stores (mean raw counts, true mV) for each. Calibrated
+// mV = mv0 + (raw - raw0) * (mv1 - mv0) / (raw1 - raw0).
+// An open input cannot be a point: the front end gives V_adc = (V_in + 10 V)/6,
+// so the open input (+10 V through the pull-up) is above the 3.3 V ADC full
+// scale and clips. The usable input range is about -10 V .. +9.8 V.
+// The record lives in Teensy EEPROM (authoritative: it is a property of THIS
+// board + Teensy pair, the Teensy's 3.3 V rail being the ADC reference) and is
+// mirrored as JSON to the SD card for inspection / provenance; the mirror is
+// never read back. Recorded against the 12-bit raw scale (adc_bits is stored
+// and checked on load).
+// -----------------------------------------------------------------------------
+// EEPROM map: 0..15 hold the active-rows record (ArenaRows.cpp, two copies at
+// 0 and 8); the calibration record is at 64 with a second copy at 128.
+constexpr int      ai_cal_eeprom_addr         = 64;
+constexpr int      ai_cal_eeprom_addr_b       = 128;
+constexpr uint8_t  ai_cal_record_version      = 2;      // "AIC2": two driven points
+// One calibration point = ai_cal_sample_count conversions spread evenly over
+// ai_cal_sample_window_us (200 ms = a whole number of 50 Hz and 60 Hz cycles).
+constexpr uint16_t ai_cal_sample_count        = 1024;
+constexpr uint32_t ai_cal_sample_window_us    = 200000;
+// A point is refused when any conversion lies within this many counts of
+// either end of the ADC range (about 0.3 V of input): its mean would be biased.
+constexpr uint16_t ai_cal_clip_guard_counts   = 64;
+// Commit checks on the pair of points (refused, nothing stored, otherwise).
+constexpr int32_t  ai_cal_min_span_mv         = 8000;   // |mv1 - mv0| at least this
+// Nominal transfer of the circuit: raw = (V_in + 10 V)/6 / 3.3 V * 4095.
+constexpr float    ai_cal_nominal_mv_per_count = 19800.0f / 4095.0f;          // 4.835
+constexpr float    ai_cal_nominal_zero_counts  = 10000.0f / 19800.0f * 4095.0f;  // 2068.2
+constexpr float    ai_cal_gain_tolerance      = 0.03f;  // gain within +/-3 % of nominal
+constexpr float    ai_cal_zero_tolerance_mv   = 300.0f; // 0 V within +/-300 mV of nominal
+constexpr uint16_t ai_cal_deadband_default_mv = 20;     // Mode 4: |v| below this → 0 fps
+constexpr uint16_t ai_cal_deadband_max_mv     = 2000;
+constexpr char     ai_cal_sd_dir[]  = "/config";
+constexpr char     ai_cal_sd_path[] = "/config/analog_cal.json";
+// SET_ANALOG_CAL (0xA6) actions: [len A6 ch action args].
+constexpr uint8_t  ai_cal_action_sample_a     = 0;      // [mv i16 LE] sample now as point A; held in RAM
+constexpr uint8_t  ai_cal_action_sample_b     = 1;      // [mv i16 LE] sample now as point B; held in RAM
+constexpr uint8_t  ai_cal_action_set_deadband = 2;      // [mv u16 LE] stored at once
+constexpr uint8_t  ai_cal_action_commit       = 3;      // ([unix time u32 LE]) check the pair, store it
+constexpr uint8_t  ai_cal_action_discard      = 4;      // forget the points held in RAM
+constexpr uint8_t  ai_cal_action_clear        = 0xFF;   // forget this channel's stored points
+// Sample reply (12 B): [ch][point 0|1][mean x16 u16][sd x16 u16][min u16][max u16][n u16].
+// "x16" = counts times 16, so the mean keeps a sub-count fraction.
+constexpr uint8_t  ai_cal_sample_reply_byte_count = 12;
+// GET_ANALOG_CAL reply, also sent for every other accepted SET action (34 B):
+// [version][adc_bits][source][flags] then per channel (15 B)
+// [valid][raw_a x16 u16][mv_a i16][raw_b x16 u16][mv_b i16][deadband_mv u16][unix time u32].
+// flags: bit0 SD mirror written, bit1/bit2 ch1 point A/B held in RAM, bit3/bit4 ch2,
+// bit5 only one of the two EEPROM copies is good (set the deadband again to rewrite both).
+constexpr uint8_t  ai_cal_reply_byte_count = 34;
+// GET_ANALOG_IN_CONFIG (0x91) reply, little-endian:
+// [ver][active_mask][sample_hz u16][log_hz u16][flags][samples u32][missed u32][log_lost u32][isr_max_us u16].
+constexpr uint8_t  ain_config_reply_version    = 1;
+constexpr uint8_t  ain_config_reply_byte_count = 21;
+constexpr uint8_t  ain_config_flag_sampling    = 0x01;  // the sampler is running
+constexpr uint8_t  ain_config_flag_recording   = 0x02;  // log samples are going into the telemetry ring
+// Log samples written to the telemetry ring per main-loop pass, at most.
+constexpr uint8_t  ain_log_drain_budget        = 16;
+constexpr uint8_t  ai_cal_source_none   = 0;            // defaults (nothing stored / stale scale)
+constexpr uint8_t  ai_cal_source_eeprom = 1;
+constexpr uint8_t  ai_cal_flag_one_eeprom_copy = 0x20;  // one of the two EEPROM copies is not good
+constexpr uint8_t  ai_cal_flag_sd_mirror_ok = 0x01;     // the last EEPROM save also reached the SD
 
 // -----------------------------------------------------------------------------
 // Qwiic / STEMMA QT jack (J2 on arena_12-18 v1.0 and on arena_10-14, both
