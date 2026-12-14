@@ -16,6 +16,9 @@ from .telemetry_codec import (
     ST_PANEL_REPLY_RAW,
     ST_AIN_SAMPLE,
     ST_LOOP_CONFIG,
+    ST_PANEL_ERROR,
+    ST_PANEL_STATUS,
+    ST_PANEL_TEMP,
     ST_PREV_ISR_COUNT,
     ST_SD_LAYOUT,
     ST_SD_READS,
@@ -199,3 +202,16 @@ def test_loop_config_record():
     (r,) = _block(_state(50, ST_LOOP_CONFIG, 1, (-250) & 0xFFFF))
     assert r.fields["kind_name"] == "loop_config"
     assert (r.fields["loop_input"], r.fields["gain"]) == (1, -250)
+
+
+def test_panel_tail_records():
+    temp, status, error = _block(
+        _state(60, ST_PANEL_TEMP, 14, 312),                 # panel 15, 31.2 C
+        _state(61, ST_PANEL_STATUS, 14, 0x0601),            # restarted now; error showing + error event seen since
+        _state(62, ST_PANEL_ERROR, 3, (2 << 8) | 3),        # panel 4, PE03, 2 events lost before it
+    )
+    assert (temp.fields["panel"], temp.fields["temp_c"]) == (14, 31.2)
+    assert (status.fields["flags"], status.fields["flags_seen"]) == (0x01, 0x06)
+    assert status.fields["flag_names"] == ["restarted"]
+    assert status.fields["flags_seen_names"] == ["error_showing", "error_event"]
+    assert (error.fields["panel"], error.fields["error_code"], error.fields["lost_before"]) == (3, 3, 2)

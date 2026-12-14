@@ -123,8 +123,8 @@ void SpiManager::asyncBusISR(EventResponderRef) {
         // Both buses are done and the chip select is released: judge the two
         // replies before the next set overwrites the receive buffers.
         const PanelSet &ps = panel_sets[m->async_set_];
-        PanelReply::check(ps.panel_b0, PanelReply::rxBuffer(0));
-        PanelReply::check(ps.panel_b1, PanelReply::rxBuffer(1));
+        PanelReply::check(ps.panel_b0, PanelReply::rxBuffer(0), m->async_blk_);
+        PanelReply::check(ps.panel_b1, PanelReply::rxBuffer(1), m->async_blk_);
       }
       ++m->async_set_;
       m->asyncStartNextSet();
@@ -485,8 +485,8 @@ void SpiManager::transferFrame(const uint8_t *frame_buf,
     digitalWriteFast(ps.cs_pin, HIGH);
     endPanelSetTransaction();
     if (check) {
-      PanelReply::check(ps.panel_b0, PanelReply::rxBuffer(0));
-      PanelReply::check(ps.panel_b1, PanelReply::rxBuffer(1));
+      PanelReply::check(ps.panel_b0, PanelReply::rxBuffer(0), block_byte_count);
+      PanelReply::check(ps.panel_b1, PanelReply::rxBuffer(1), block_byte_count);
     }
   }
 

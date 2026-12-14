@@ -80,6 +80,7 @@ FEATURE_PANEL_REPLY_CHECK = 3
 FEATURE_MODE4_INPUT     = 4   # trial-params param[12]: Mode 4 loop input
 FEATURE_PANEL_DIAG      = 6   # 0xD6 panel diagnostics query
 FEATURE_AI_CAL_SHORT_SPAN = 7   # 0xA6 commit takes a method byte (Analog Out loopback, short span)
+FEATURE_PANEL_TAIL      = 8   # panel reply tail logged (telemetry kinds 20-22); 0xD5 takes an optional period byte
 FEATURE_PSRAM_DUTY      = 5   # 0x3A takes [index u16, duty u8]; without it the firmware ignores a duty byte
 
 

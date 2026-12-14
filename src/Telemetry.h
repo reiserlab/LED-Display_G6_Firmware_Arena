@@ -217,6 +217,15 @@ enum StateKind : uint8_t {
   ST_PANEL_REPLY_RAW = 17, // follows panel_reply: code = byte 0 of that reply as received, arg = byte 1 | byte 2 << 8
   ST_AIN_SAMPLE      = 18, // logged analog input: code = channel | 0x80 calibrated | 0x40 clipped, arg = int16 mV (mean of the interval)
   ST_LOOP_CONFIG     = 19, // start of a closed-loop trial: code = loop input, arg = gain (int16, tenths of fps/V)
+  // Panel reply tail (PanelTail.h, PanelReply.h "REPLY TAIL"); code = panel (0-based) in all three, and the
+  // record's t_us = the time the value ARRIVED from the panel.
+  ST_PANEL_TEMP      = 20, // arg = panel temperature in 0.1 C (0 = 0 C or below, 1022 = 102.2 C or above). Logged at a
+                           // fixed period per panel, 1 Hz at boot, set with 0xD5 (0 = on change only)
+  ST_PANEL_STATUS    = 21, // arg bits 6-0 = status flags now (bit0 restarted, bit1 error showing, bit2 error event,
+                           // bit3 queue drop, bit4 scan fault, bit5 PSRAM missing), bits 14-8 = every flag seen since
+                           // the panel's previous status record; logged when the flags changed and every 60 s
+  ST_PANEL_ERROR     = 22, // one per error event: arg bits 7-0 = error (0 = ERR, 1-99 = PE01-PE99, 100-127 = CE),
+                           // bits 15-8 = min(255, error events of any panel dropped (queue full) between the previous record and this one)
 };
 // sd_slow (kind 4) code byte: which phase of readFrame was slowest, + error flag.
 constexpr uint8_t kAinCodeCalibrated = 0x80;

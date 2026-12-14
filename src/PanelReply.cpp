@@ -2,6 +2,7 @@
 
 #include "Crc.h"
 #include "G6PanelProtocol.h"
+#include "PanelTail.h"
 #include "Telemetry.h"
 
 namespace PanelReply {
@@ -43,6 +44,194 @@ Window   win_[WIN_COUNT];
 uint32_t win_last_ms_ = 0;
 bool     win_logged_  = false;   // a record was written since boot
 
+// Reply tail (PanelTail.h). `s`, the receive times and the pending flags are
+// written by check() (an interrupt with the non-blocking send) and read by
+// service() and tail() with interrupts masked; the logged_* fields belong to
+// service() alone.
+struct TailState {
+  TailStats s;
+  uint32_t temp_us;         // micros() when the latest temperature / status arrived
+  uint32_t status_us;
+  uint32_t reply_us;        // micros() of this panel's previous reply (any reply)
+  uint16_t temp_candidate;  // a temperature refused as an implausible jump; kTailTempNone if none
+  uint8_t  status_seen;     // flags seen since the last status record
+  bool     temp_fresh;      // a temperature arrived since the last temperature record
+  bool     status_fresh;    // a status arrived since the last status record
+  uint16_t logged_temp;
+  uint32_t logged_temp_ms;
+  uint8_t  logged_status;
+  uint32_t logged_status_ms;
+};
+TailState tail_[kPanels];
+uint32_t  tail_last_ms_ = 0;
+uint8_t   tail_next_    = 0;       // panel the next logging pass starts with
+uint8_t   tail_temp_period_ = kTailTempPeriodDefault;   // temperature log period in 100 ms units; 0 = on change
+
+// Error events wait here, each with its own code and receive time, until
+// service() logs them: two errors between two passes stay two records.
+struct TailError {
+  uint32_t t_us;
+  uint8_t  panel, code;
+  uint8_t  lost;   // events dropped (queue full) between the previous queued event and this one
+};
+TailError        tail_err_[kTailErrorQueue];
+volatile uint8_t tail_err_head_ = 0;   // next slot check() writes
+volatile uint8_t tail_err_tail_ = 0;   // next slot service() reads
+uint8_t          tail_err_lost_ = 0;   // events dropped since the last one queued (check() only; saturates)
+
+void resetTail() {
+  memset(tail_, 0, sizeof(tail_));
+  for (uint8_t i = 0; i < kPanels; ++i) {
+    tail_[i].s.temp        = kTailTempNone;
+    tail_[i].s.status      = kTailStatusNone;
+    tail_[i].s.last_error  = kTailErrorNone;
+    tail_[i].temp_candidate = kTailTempNone;
+    tail_[i].logged_temp   = kTailTempNone;
+    tail_[i].logged_status = kTailStatusNone;
+  }
+}
+
+// Take the tail of a reply whose first 3 bytes were right at `shift` bits.
+// `after_pause`: this is the panel's first reply after a pause on the bus. The
+// panel queued it before the pause, so its temperature or status is that old:
+// not taken. An error event is still an event, whenever it is delivered.
+inline void takeTail(uint8_t panel, const uint8_t *rx, uint8_t shift, uint16_t rx_len, bool after_pause) {
+  if (rx_len < PanelTail::kMinReplyBytes) return;   // a 4-byte block: the tail was not clocked out
+  const PanelTail::Message m = PanelTail::decode(PanelTail::word(rx, shift));
+  if (m.kind == PanelTail::K_NOTHING) return;
+  TailState &t = tail_[panel];
+  if (after_pause && (m.kind == PanelTail::K_TEMP || m.kind == PanelTail::K_STATUS)) {
+    ++t.s.stale;
+    return;
+  }
+  switch (m.kind) {
+    case PanelTail::K_TEMP:
+      // The 3-bit check misses some 2-bit errors (25.3 C can become a valid
+      // 12.4 C). A jump of more than kTailTempMaxJump is taken only when the
+      // next value confirms it, so one damaged value is dropped and a real
+      // step costs one sample.
+      if (t.s.temp != kTailTempNone) {
+        const uint16_t jump = m.value > t.s.temp ? (uint16_t)(m.value - t.s.temp) : (uint16_t)(t.s.temp - m.value);
+        if (jump > kTailTempMaxJump) {
+          const uint16_t c = t.temp_candidate;
+          const uint16_t off = c == kTailTempNone ? 0xFFFF
+                             : (m.value > c ? (uint16_t)(m.value - c) : (uint16_t)(c - m.value));
+          if (off > kTailTempMaxJump) {
+            t.temp_candidate = m.value;
+            ++t.s.rejected;
+            break;
+          }
+        }
+      }
+      t.temp_candidate = kTailTempNone;
+      t.s.temp     = m.value;
+      t.s.temp_ms  = millis();
+      t.temp_us    = micros();
+      t.temp_fresh = true;
+      ++t.s.accepted;
+      break;
+    case PanelTail::K_STATUS:
+      t.s.status      = (uint8_t)m.value;
+      t.s.status_ms   = millis();
+      t.status_us     = micros();
+      t.status_seen  |= (uint8_t)m.value;
+      t.status_fresh  = true;
+      ++t.s.accepted;
+      break;
+    case PanelTail::K_ERROR: {
+      t.s.last_error = (uint8_t)m.value;
+      t.s.error_ms   = millis();
+      if (t.s.error_events != 0xFFFF) ++t.s.error_events;
+      ++t.s.accepted;
+      const uint8_t head = tail_err_head_;
+      const uint8_t next = (uint8_t)((head + 1) % kTailErrorQueue);
+      if (next == tail_err_tail_) {
+        if (tail_err_lost_ != 0xFF) tail_err_lost_ = (uint8_t)(tail_err_lost_ + 1);
+      } else {
+        tail_err_[head] = { micros(), panel, (uint8_t)m.value, tail_err_lost_ };
+        tail_err_lost_ = 0;
+        tail_err_head_ = next;
+      }
+      break;
+    }
+    case PanelTail::K_UNKNOWN:
+      ++t.s.unknown;
+      break;
+    default:
+      ++t.s.rejected;
+      break;
+  }
+}
+
+// Log tail values (see REPLY TAIL in PanelReply.h). Main loop only. Every
+// record carries the time its value arrived, not the time of this pass. A
+// value that does not fit this pass's budget stays pending for the next one.
+void serviceTail() {
+  if (!Telemetry::enabled()) return;   // keep everything for when events are switched on
+  const uint32_t now = millis();
+  if ((uint32_t)(now - tail_last_ms_) < kTailServicePeriodMs) return;
+  tail_last_ms_ = now;
+
+  uint8_t budget = kTailRecordsPerPass;
+
+  // Error events first, but never the whole pass: a panel that keeps raising
+  // errors must not hold back the status and temperature of the others.
+  for (uint8_t n = 0; n < kTailErrorsPerPass; ++n) {
+    __disable_irq();
+    const uint8_t tail = tail_err_tail_;
+    const bool    any  = tail != tail_err_head_;
+    const TailError e  = tail_err_[tail];
+    if (any) tail_err_tail_ = (uint8_t)((tail + 1) % kTailErrorQueue);
+    __enable_irq();
+    if (!any) break;
+    Telemetry::stateAt(e.t_us, Telemetry::ST_PANEL_ERROR, e.panel, (uint16_t)(e.code | ((uint16_t)e.lost << 8)));
+    --budget;
+  }
+
+  const uint32_t temp_period_ms = (uint32_t)tail_temp_period_ * 100u;
+  uint8_t i = tail_next_ < kPanels ? tail_next_ : 0;
+  for (uint8_t n = 0; n < kPanels && budget > 0; ++n, i = (uint8_t)((i + 1) % kPanels)) {
+    TailState &t = tail_[i];
+    __disable_irq();
+    const uint8_t  status    = t.s.status;
+    const uint8_t  seen      = t.status_seen;
+    const uint32_t status_us = t.status_us;
+    const uint16_t temp      = t.s.temp;
+    const uint32_t temp_us   = t.temp_us;
+    // Status: on a change, and as a heartbeat so a host that lost the older
+    // records still learns the panel's state.
+    const bool log_status = t.status_fresh &&
+                            (status != t.logged_status || (seen & (uint8_t)~status) != 0 ||
+                             (uint32_t)(now - t.logged_status_ms) >= kTailStatusLogPeriodMs);
+    const uint16_t moved = temp > t.logged_temp ? (uint16_t)(temp - t.logged_temp) : (uint16_t)(t.logged_temp - temp);
+    const uint32_t since = (uint32_t)(now - t.logged_temp_ms);
+    bool log_temp = t.temp_fresh && budget > (log_status ? 1 : 0);
+    if (log_temp && t.logged_temp != kTailTempNone) {
+      // Fixed rate: the service period is allowed as slack, so a 100 ms period
+      // takes every value of a panel that sends one each 100 ms.
+      log_temp = temp_period_ms ? since + kTailServicePeriodMs >= temp_period_ms
+                                : (moved >= kTailTempLogDelta || since >= kTailTempLogPeriodMs);
+    }
+    if (log_status) { t.status_seen = 0; t.status_fresh = false; }
+    if (log_temp)   t.temp_fresh = false;
+    __enable_irq();
+
+    if (log_status) {
+      Telemetry::stateAt(status_us, Telemetry::ST_PANEL_STATUS, i, (uint16_t)(status | ((uint16_t)seen << 8)));
+      t.logged_status    = status;
+      t.logged_status_ms = now;
+      --budget;
+    }
+    if (log_temp) {
+      Telemetry::stateAt(temp_us, Telemetry::ST_PANEL_TEMP, i, temp);
+      t.logged_temp    = temp;
+      t.logged_temp_ms = now;
+      --budget;
+    }
+  }
+  tail_next_ = i;
+}
+
 inline bool shifted_equals(const uint8_t *rx, uint8_t bits, uint8_t b0, uint8_t b1, uint8_t b2) {
   if (bits == 0) return rx[0] == b0 && rx[1] == b1 && rx[2] == b2;
   const uint8_t inv = (uint8_t)(8 - bits);
@@ -60,7 +249,7 @@ void resetLastBad() {
 
 // Runs once before main(): the "never" markers are not all-zero.
 struct Init {
-  Init() { resetLastBad(); }
+  Init() { resetLastBad(); resetTail(); }
 } init_;
 
 }  // namespace
@@ -79,6 +268,11 @@ void clearCounters() {
   memset(stats_, 0, sizeof(stats_));
   resetLastBad();
   for (uint8_t w = 0; w < WIN_COUNT; ++w) win_[w].count = 0;
+  // Tail counts go; the latest temperature and status of each panel stay.
+  for (uint8_t i = 0; i < kPanels; ++i) {
+    tail_[i].s.accepted = tail_[i].s.rejected = tail_[i].s.unknown = tail_[i].s.stale = 0;
+    tail_[i].s.error_events = 0;
+  }
 }
 
 void expectFrame(const uint8_t *blocks, uint8_t panels, uint16_t block_byte_count) {
@@ -97,10 +291,13 @@ void expectFrame(const uint8_t *blocks, uint8_t panels, uint16_t block_byte_coun
   }
 }
 
-void check(uint8_t panel, const uint8_t *rx) {
+void check(uint8_t panel, const uint8_t *rx, uint16_t rx_len) {
   if (panel >= kPanels) return;
   const Expected e = exp_[panel];
   exp_[panel] = pend_[panel];
+  const uint32_t now_us = micros();
+  const bool after_pause = (uint32_t)(now_us - tail_[panel].reply_us) > kTailPauseUs;
+  tail_[panel].reply_us = now_us;
   memcpy(raw_[panel], rx, kRawBytes);
   const bool no_reply = (rx[0] == 0x00 && rx[1] == 0x00 && rx[2] == 0x00 && rx[3] == 0x00) ||
                         (rx[0] == 0xFF && rx[1] == 0xFF && rx[2] == 0xFF && rx[3] == 0xFF);
@@ -110,6 +307,16 @@ void check(uint8_t panel, const uint8_t *rx) {
   if (!no_reply) absent_[panel] = false;
   if (e.kind == KIND_UNKNOWN) {
     ++totals_.unchecked;
+    // Not judged, but an empty reply is recognizable without knowing what was
+    // sent: its tail (status, error event) still counts.
+    if (!no_reply) {
+      for (uint8_t bits = 0; bits <= 2; ++bits) {
+        if (shifted_equals(rx, bits, G6::header_version_v1_with_parity_bit, 0x00, 0x00)) {
+          takeTail(panel, rx, bits, rx_len, after_pause);
+          break;
+        }
+      }
+    }
     return;
   }
   PanelStats &ps = stats_[panel];
@@ -119,6 +326,7 @@ void check(uint8_t panel, const uint8_t *rx) {
       ++totals_.match;
       ++totals_.shift[bits];
       ++ps.match;
+      takeTail(panel, rx, bits, rx_len, after_pause);
       return;
     }
   }
@@ -130,6 +338,7 @@ void check(uint8_t panel, const uint8_t *rx) {
     for (uint8_t bits = 0; bits <= 2; ++bits) {
       if (shifted_equals(rx, bits, G6::header_version_v1_with_parity_bit, 0x00, 0x00)) {
         cls = CL_EMPTY;
+        takeTail(panel, rx, bits, rx_len, after_pause);   // a panel in its error lockout still reports
         break;
       }
     }
@@ -193,6 +402,7 @@ void forgetAll() {
 }
 
 void service() {
+  serviceTail();
   if (win_[WIN_BAD].count == 0 && win_[WIN_PSRAM].count == 0) return;
   // The first record goes out at once; after that at most one set per period.
   const uint32_t now = millis();
@@ -229,6 +439,16 @@ PanelStats panel(uint8_t panel) {
   const PanelStats p = stats_[panel < kPanels ? panel : 0];
   __enable_irq();
   return p;
+}
+
+uint8_t tailTempPeriod() { return tail_temp_period_; }
+void    setTailTempPeriod(uint8_t period_100ms) { tail_temp_period_ = period_100ms; }
+
+TailStats tail(uint8_t panel) {
+  __disable_irq();
+  const TailStats t = tail_[panel < kPanels ? panel : 0].s;
+  __enable_irq();
+  return t;
 }
 
 LastBad lastBad() {
