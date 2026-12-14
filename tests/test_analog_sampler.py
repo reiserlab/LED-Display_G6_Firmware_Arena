@@ -133,6 +133,7 @@ def test_logging_rate_and_record_shape(sampler, log_hz):
     stopped = configure(sampler, 0)
     elapsed = time.monotonic() - t0
     recs += drain(sampler)[0]          # the ring is quiet now; queued samples were still delivered
+    recs = list({x.seq: x for x in recs}.values())   # a block not yet acknowledged is delivered again
     ain = [x for x in recs if x.type == REC_STATE and x.fields["kind"] == ST_AIN_SAMPLE]
     want = 1_000_000 // log_hz
     for ch in (1, 2):
