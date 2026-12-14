@@ -2680,10 +2680,17 @@ void CommandProcessor::enterAllOff() {
   // actually blank, then go quiet. Sent a few times for reliability on the
   // shared (wired-OR CIPO) bus; one dropped frame would otherwise stay lit.
   fillFrameBufferDark();
+  spi_.waitFrameDone();  // the 2 ms below count from the end of a frame still on the wire
   for (uint8_t i = 0; i < 3; ++i) {
     // Back-to-back frames reached a panel still busy with the previous one, which
     // armed its receive late and dropped the first bytes (PE03 -> 3 s lockout).
-    if (i) delayMicroseconds(2000);
+    // The wait comes before the FIRST dark frame too: the frame that was on
+    // display may have gone out a moment ago, and a frame of 5-byte PSRAM
+    // blocks is short (under 100 us for 10 panel sets without the short-block
+    // chip-select hold), so without it the first panel sets got the dark
+    // block while still handling their last block and dropped it (one missing
+    // and one stale reply per panel at stop, bench 2026-12-13).
+    delayMicroseconds(2000);
     spi_.transferFrame(frame_buf_, block_byte_count_);
   }
   state_ = ArenaState::ALL_OFF;

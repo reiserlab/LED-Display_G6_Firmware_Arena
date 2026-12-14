@@ -19,13 +19,17 @@ import pytest
 
 from .commands import (
     DISPLAY_PSRAM_INDEX_CMD,
+    FEATURE_PANEL_REPLY_CHECK,
     FEATURE_PSRAM_DUTY,
     GET_CONTROLLER_INFO_CMD,
     GET_HEALTH_CMD,
+    GET_PANEL_REPLY_STATS_CMD,
     PSRAM_PLAY_REMOVED_CMD,
+    SET_PANEL_REPLY_CHECK_CMD,
     STOP_DISPLAY_CMD,
     controller_features,
 )
+from .panel_reply_codec import SET_FLAG_CHECK, SET_FLAG_CLEAR, parse_summary
 
 STATE_OFFSET = 43        # GET_HEALTH payload: ArenaState
 STATE_PSRAM_PLAY = 6
@@ -70,3 +74,43 @@ def test_wrong_length_or_removed_command_is_refused(stopped, cmd, payload):
     assert (st, echo) == (1, cmd), "0x3A without exactly one duty byte, and the removed 0x3B, must be refused"
     assert _state(stopped) == STATE_ERROR_DISPLAY, "the refusal shows an error glyph, not a stored frame"
     time.sleep(ERROR_HOLD_S)
+
+
+def test_stop_after_replay_leaves_no_bad_reply(stopped):
+    """The dark frames of a stop reach every panel, at any moment of the refresh period.
+
+    A frame of 5-byte blocks is so short that a dark frame sent right after it
+    reached the first panel sets while they still handled their PSRAM block:
+    one missing and one stale reply per panel (bench, 2026-12-13). The stop
+    path now waits before its first dark frame. Needs panels that confirm the
+    PSRAM blocks (stored frames 0 to 7); skipped where they do not.
+    """
+    st, _, info, _ = stopped.command(GET_CONTROLLER_INFO_CMD)
+    if not controller_features(info) & (1 << FEATURE_PANEL_REPLY_CHECK):
+        pytest.skip("this firmware has no panel reply check (0xC2 feature bit 3)")
+
+    def summary(cmd=GET_PANEL_REPLY_STATS_CMD, params=b""):
+        st, echo, payload, _ = stopped.command(cmd, params)
+        assert (st, echo) == (0, cmd)
+        return parse_summary(payload)
+
+    summary(SET_PANEL_REPLY_CHECK_CMD, bytes([SET_FLAG_CHECK | SET_FLAG_CLEAR]))
+    for n in range(40):
+        st, _, _, _ = stopped.command(DISPLAY_PSRAM_INDEX_CMD, struct.pack("<HB", n % 8, 64))
+        assert st == 0
+        time.sleep(0.05 + 0.0003 * n)            # move the stop through the refresh period
+        running = summary()
+        if running.bad or running.psram:
+            stopped.command(STOP_DISPLAY_CMD)
+            pytest.skip(f"the panels do not confirm PSRAM blocks cleanly here ({running.psram} PSRAM-class, "
+                        f"{running.bad} other bad replies while replay ran): no stored frames, or panel "
+                        "firmware that misses short blocks")
+        stopped.command(STOP_DISPLAY_CMD)
+        after = summary()
+        assert (after.bad, after.psram) == (0, 0), (
+            f"round {n}: the stop after PSRAM replay left bad replies: empty={after.empty} none={after.none} "
+            f"mismatch={after.mismatch} psram_empty={after.psram_empty} psram_none={after.psram_none} "
+            f"psram_mismatch={after.psram_mismatch}, last bad panel "
+            f"{None if after.last_bad_panel is None else after.last_bad_panel + 1}")
+    assert after.match > 0, "no panel confirmed a frame"
+
