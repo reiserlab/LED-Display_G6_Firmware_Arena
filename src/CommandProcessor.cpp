@@ -1,4 +1,5 @@
 #include "CommandProcessor.h"
+#include "AinSampler.h"
 #include "ArenaRows.h"
 #include "Crc.h"
 #include "ErrorGlyph.h"
@@ -81,8 +82,8 @@ void CommandProcessor::serviceInventory() {
 // the BNC to 0..3.3 V at the ADC with midscale = 0 V (nominal; per-board
 // calibration is F2). Shared by GET_ANALOG_IN and the Mode 4 loop so both
 // report the same volts for the same counts.
-static inline float ainVoltsFromRaw(int raw) {
-  float frac = (float)raw / (float)adc_full_scale_counts;  // 0..1
+static inline float ainVoltsFromRaw(float raw) {
+  float frac = raw / (float)adc_full_scale_counts;  // 0..1
   return (frac - 0.5f) * 2.0f * mode4_ain_input_range_volts;
 }
 
@@ -1084,11 +1085,22 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // per-board calibration is applied; pre-F1 hosts read 4 bytes and ignore
       // it. A single averaged read (adc_averaging) — a bench readout, not a
       // precision measurement until calibrated.
+      // With the background sampler running (AinSampler.h) the value is its
+      // latest lightly filtered sample and nothing is converted here; the
+      // over-range test uses the latest single conversion.
       int16_t mv[2];
       const uint8_t pins[2] = { mode4_ain_pin, ain2_pin };
       uint8_t flags = ainFlags();
+      AinSampler::Latest latest;
+      const bool sampled = AinSampler::latest(latest);
+      // Sampler running but no sample pair yet (the first 1.5 ms after a
+      // start): wait for it instead of converting next to the interrupt.
+      if (!sampled && AinSampler::running()) {
+        current_source_->sendResponse(command_byte, 1, "analog-in sampler starting: try again");
+        break;
+      }
       for (int i = 0; i < 2; ++i) {
-        const int raw = analogRead(pins[i]);
+        const int raw = sampled ? (int)latest.raw[i] : analogRead(pins[i]);
         // At an end of the ADC range the input is clipped (an open input reads
         // +10 V, above the +9.8 V the front end can pass): tell the host.
         if (raw <= (int)ain_over_range_guard_counts ||
@@ -1096,7 +1108,8 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
           flags |= (i == 0) ? ain_flag_ch1_over_range : ain_flag_ch2_over_range;
         }
         // Clamp into the int16 wire field so an extreme value saturates, not wraps.
-        float v = ainMv((uint8_t)(i + 1), raw);
+        float v = sampled ? ainMvX16((uint8_t)(i + 1), (float)latest.filt_x16[i])
+                          : ainMv((uint8_t)(i + 1), raw);
         if (v > 32767.0f) v = 32767.0f;
         if (v < -32768.0f) v = -32768.0f;
         mv[i] = (int16_t)lroundf(v);
@@ -1116,8 +1129,19 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // [01 A5] → [raw1 u16 LE][raw2 u16 LE] — one averaged conversion each, the
       // counts the calibration UI shows next to the mV so a user can see the
       // points being sampled.
-      uint16_t r1 = (uint16_t)analogRead(mode4_ain_pin);
-      uint16_t r2 = (uint16_t)analogRead(ain2_pin);
+      // With the background sampler running: its latest single conversions.
+      uint16_t r1, r2;
+      AinSampler::Latest latest;
+      if (AinSampler::latest(latest)) {
+        r1 = latest.raw[0];
+        r2 = latest.raw[1];
+      } else if (AinSampler::running()) {
+        current_source_->sendResponse(command_byte, 1, "analog-in sampler starting: try again");
+        break;
+      } else {
+        r1 = (uint16_t)analogRead(mode4_ain_pin);
+        r2 = (uint16_t)analogRead(ain2_pin);
+      }
       uint8_t payload[4] = { (uint8_t)r1, (uint8_t)(r1 >> 8), (uint8_t)r2, (uint8_t)(r2 >> 8) };
       current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
       break;
@@ -1177,7 +1201,9 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
           // held for this point, so an older sample cannot be committed by mistake.
           ain_pending_mask_[ch - 1] &= (uint8_t)~(1u << pt);
           AinSampleStats st;
+          AinSampler::pause();    // the calibration converts on the ADC itself
           ainSampleStats(pin, st);
+          AinSampler::resume();
           if (st.min < ai_cal_clip_guard_counts ||
               st.max > (uint16_t)(adc_full_scale_counts - ai_cal_clip_guard_counts)) {
             // At or near an end of the ADC range the mean is biased (an open
@@ -1294,6 +1320,34 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       }
       deferI2cReply(command_byte, t_rx_us, buf + 2, (claimed_len >= 1) ? (uint8_t)(claimed_len - 1) : 0);
       cmd_deferred = true;
+      break;
+    }
+
+    case SET_ANALOG_IN_CONFIG_CMD: {
+      // [04 90 active_mask log_hz_lo log_hz_hi] — see src/AinSampler.h. The
+      // host sets this from its rig configuration after connecting; it is not
+      // stored. Refused during a closed-loop trial, whose input it would restart.
+      if (claimed_len != 4) {
+        current_source_->sendResponse(command_byte, 1, "Expected [04 90 active_mask log_hz_lo log_hz_hi]");
+        break;
+      }
+      if (state_ == ArenaState::CLOSED_LOOP) {
+        current_source_->sendResponse(command_byte, 1, "stop the closed-loop trial first");
+        break;
+      }
+      const uint8_t mask = buf[pos];
+      const uint16_t hz = (uint16_t)(buf[pos + 1] | ((uint16_t)buf[pos + 2] << 8));
+      if (const char *err = AinSampler::configure(mask, hz)) {
+        current_source_->sendResponse(command_byte, 1, err);
+        break;
+      }
+      DBG_PRINTF("[cmd] set-analog-in-config mask=0x%02x log=%u Hz\n", (unsigned)mask, (unsigned)hz);
+      ainConfigReply(command_byte);
+      break;
+    }
+
+    case GET_ANALOG_IN_CONFIG_CMD: {
+      ainConfigReply(command_byte);
       break;
     }
 
@@ -2087,9 +2141,16 @@ void CommandProcessor::handleGetTelemetryBlock(const ParsedCommand &cmd) {
 //                           mean), 1-255 = display every frame of THIS trial
 //                           at this duty (issue #33; transmit-time only, SD
 //                           untouched)
+//   param[12]   loop_input  uint8, Mode 4 only: which analog input drives the
+//                           loop. 0 = Analog In 1 (default — and what
+//                           messages that omit this byte mean), 1 = Analog
+//                           In 1 minus Analog In 2. Other values are refused.
+//                           Hosts gate on 0xC2 feature bit 4; older firmware
+//                           ignores the byte.
 //
 // Frame length is 0x0C (11 params) for messages that don't declare a duty
-// override, or 0x0D (12 params) to append one; both are accepted.
+// override, 0x0D (12 params) to append one, or 0x0E (13 params) to also name
+// the loop input; all are accepted.
 // ---------------------------------------------------------------------------
 
 void CommandProcessor::handleTrialParams(const ParsedCommand &cmd) {
@@ -2120,6 +2181,13 @@ void CommandProcessor::handleTrialParams(const ParsedCommand &cmd) {
   uint16_t duration   = (uint16_t)p[9] | ((uint16_t)p[10] << 8);
   // Absent field (message omits the byte) == 0 == stored duty.
   uint8_t  duty       = (param_len >= 12) ? p[11] : 0;
+  uint8_t  loop_input = (param_len >= 13) ? p[12] : mode4_input_ain1;
+  if (loop_input > mode4_input_ain1_minus_ain2) {
+    showError(CE_BAD_PARAM);
+    current_source_->sendResponse(TRIAL_PARAMS_CMD, 1,
+                      "TRIAL_PARAMS: loop input must be 0 (Analog In 1) or 1 (Analog In 1 - Analog In 2)");
+    return;
+  }
 
   ArenaState target;
   switch (mode) {
@@ -2134,8 +2202,14 @@ void CommandProcessor::handleTrialParams(const ParsedCommand &cmd) {
   }
 
   trial_duty_ = duty;  // set BEFORE enterPatternMode — loadFrame() applies it
+  loop_input_ = loop_input;   // read by serviceClosedLoop only
 
   if (enterPatternMode(target, pattern_id, frame_rate, gain, init_pos, duration)) {
+    // The CMD record keeps only the first 8 parameter bytes: put the loop
+    // input and the whole gain of a closed-loop trial in the log.
+    if (target == ArenaState::CLOSED_LOOP) {
+      Telemetry::state(Telemetry::ST_LOOP_CONFIG, loop_input, (uint16_t)gain);
+    }
     current_source_->sendResponse(TRIAL_PARAMS_CMD, 0, "");
   } else {
     // enterPatternMode already raised the error glyph (ERROR_DISPLAY; it
@@ -2962,14 +3036,63 @@ void CommandProcessor::ainSampleStats(uint8_t pin, AinSampleStats &out) const {
 }
 
 float CommandProcessor::ainMv(uint8_t ch, int raw) const {
+  return ainMvX16(ch, (float)raw * 16.0f);
+}
+
+float CommandProcessor::ainMvX16(uint8_t ch, float raw_x16) const {
   const AinCalChannel &c = ain_cal_.ch[(ch == 2) ? 1 : 0];
   if (c.valid) {
     // Line through the two committed points (raw in counts x 16).
     const float a = (float)((int32_t)c.p[1].mv - (int32_t)c.p[0].mv) /
                     (float)((int32_t)c.p[1].raw_x16 - (int32_t)c.p[0].raw_x16);
-    return (float)c.p[0].mv + a * ((float)raw * 16.0f - (float)c.p[0].raw_x16);
+    return (float)c.p[0].mv + a * (raw_x16 - (float)c.p[0].raw_x16);
   }
-  return ainVoltsFromRaw(raw) * 1000.0f;  // nominal ±10 V scale
+  return ainVoltsFromRaw(raw_x16 / 16.0f) * 1000.0f;  // nominal ±10 V scale
+}
+
+void CommandProcessor::ainConfigReply(uint8_t command_byte) {
+  const AinSampler::Stats st = AinSampler::stats();
+  const uint16_t log_hz = AinSampler::logRateHz();
+  const uint8_t flags = (uint8_t)((AinSampler::running() ? ain_config_flag_sampling : 0) |
+                                  (AinSampler::running() && log_hz && Telemetry::enabled() ? ain_config_flag_recording : 0));
+  uint8_t p[ain_config_reply_byte_count];
+  p[0] = ain_config_reply_version;
+  p[1] = AinSampler::activeMask();
+  p[2] = (uint8_t)AinSampler::kSampleRateHz; p[3] = (uint8_t)(AinSampler::kSampleRateHz >> 8);
+  p[4] = (uint8_t)log_hz;                    p[5] = (uint8_t)(log_hz >> 8);
+  p[6] = flags;
+  for (int i = 0; i < 4; ++i) {
+    p[7 + i]  = (uint8_t)(st.samples >> (8 * i));
+    p[11 + i] = (uint8_t)(st.missed >> (8 * i));
+    p[15 + i] = (uint8_t)(st.log_lost >> (8 * i));
+  }
+  p[19] = (uint8_t)st.isr_max_us; p[20] = (uint8_t)(st.isr_max_us >> 8);
+  current_source_->sendResponse(command_byte, 0, p, sizeof(p));
+}
+
+void CommandProcessor::serviceAnalogIn() {
+  // Move queued log samples (AinSampler.h) into the telemetry ring: one STATE
+  // record per active channel, mean of the log interval as calibrated mV.
+  // Samples are taken off the queue even while telemetry events are off (they
+  // are then dropped here, uncounted). The calibration applied is the one in
+  // force when the sample is written, not when it was taken.
+  AinSampler::LogSample s;
+  for (uint8_t budget = ain_log_drain_budget; budget && AinSampler::popLog(s); --budget) {
+    for (int i = 0; i < 2; ++i) {
+      if (!(s.mask & (1u << i))) continue;
+      float v = ainMvX16((uint8_t)(i + 1), (float)s.mean_x16[i]);
+      if (!isfinite(v)) v = 0.0f;
+      if (v > 32767.0f) v = 32767.0f;
+      if (v < -32768.0f) v = -32768.0f;
+      uint8_t code = (uint8_t)(i + 1);
+      if (ain_cal_.ch[i].valid) code |= Telemetry::kAinCodeCalibrated;
+      if (s.min[i] <= ain_over_range_guard_counts ||
+          s.max[i] >= (uint16_t)(adc_full_scale_counts - ain_over_range_guard_counts)) {
+        code |= Telemetry::kAinCodeClipped;
+      }
+      Telemetry::stateAt(s.t_us, Telemetry::ST_AIN_SAMPLE, code, (uint16_t)(int16_t)lroundf(v));
+    }
+  }
 }
 
 uint8_t CommandProcessor::ainFlags() const {
@@ -3008,26 +3131,57 @@ void CommandProcessor::ainCalReply(uint8_t command_byte) {
 
 void CommandProcessor::serviceClosedLoop() {
   if (frame_count_ == 0) return;
-  uint32_t sample_period_us = microseconds_per_second / mode4_sample_rate_hz;
-  uint32_t now = micros();
-  if ((now - last_sample_us_) < sample_period_us) return;
-
-  uint32_t dt_us = now - last_sample_us_;
-  last_sample_us_ = now;
-
-  // Bipolar BNC input volts (ainVoltsFromRaw; per-board calibration is F2),
-  // smoothed with the G3-style EWMA so one noisy conversion cannot step a
-  // frame. Same alpha as G3, but G3 sampled at 400 Hz and this loop runs at
-  // 500 Hz, so the time constant (-dt/ln(1-alpha)) is ~20 % shorter:
-  // ~3.9 ms here vs ~4.9 ms on G3 at alpha 0.4.
-  // The first sample after trial start seeds the filter.
-  float v_raw = ainMv(1, analogRead(mode4_ain_pin)) / 1000.0f;  // calibrated when a record exists
-  // The calibrated line extrapolates: keep the loop input finite and inside
-  // the front-end's range, or one bad conversion/record would poison the EWMA
-  // state for the rest of the trial (frame_accum_ is guarded below; the
-  // filter is not otherwise).
+  uint32_t dt_us;
+  float v_raw;
+  if (AinSampler::running()) {
+    // The background sampler owns the ADC whenever it runs (whichever channels
+    // are active), so the loop must not convert for itself. It takes every
+    // second 1 kHz sample of Analog In 1: 500 Hz on the sampler's clock. The
+    // step length is the time between the two samples used, so a late main
+    // loop or a dropped sample changes the step, not the integral.
+    AinSampler::Latest latest;
+    if (!AinSampler::latest(latest)) return;
+    if (!ain_loop_synced_ || latest.seq < ain_loop_seq_) {   // trial start, or the sampler restarted
+      ain_loop_seq_ = latest.seq;
+      ain_loop_t_us_ = latest.t_us;
+      ain_loop_synced_ = true;
+      return;
+    }
+    if (latest.seq - ain_loop_seq_ < mode4_sampler_decimation) return;
+    ain_loop_seq_ = latest.seq;
+    dt_us = latest.t_us - ain_loop_t_us_;
+    ain_loop_t_us_ = latest.t_us;
+    // The single conversions, not the sampler's filtered values: the smoother
+    // below is the loop's own, so a single-input loop behaves the same with
+    // or without the sampler. Each input is converted to volts with its own
+    // calibration before the two are subtracted. Analog In 2 is taken 0.5 ms
+    // after Analog In 1 here (about 40 us without the sampler), so a fast
+    // signal common to both inputs does not cancel completely
+    // (docs/analog-in-sampling.md).
+    v_raw = ainMv(1, (int)latest.raw[0]) / 1000.0f;
+    if (loop_input_ == mode4_input_ain1_minus_ain2) v_raw -= ainMv(2, (int)latest.raw[1]) / 1000.0f;
+  } else {
+    // No background sampler: convert here, paced by the main loop.
+    uint32_t sample_period_us = microseconds_per_second / mode4_sample_rate_hz;
+    uint32_t now = micros();
+    if ((now - last_sample_us_) < sample_period_us) return;
+    dt_us = now - last_sample_us_;
+    last_sample_us_ = now;
+    v_raw = ainMv(1, analogRead(mode4_ain_pin)) / 1000.0f;  // calibrated when a record exists
+    if (loop_input_ == mode4_input_ain1_minus_ain2) v_raw -= ainMv(2, analogRead(ain2_pin)) / 1000.0f;
+  }
+  // Smoothed with the G3-style EWMA so one noisy conversion cannot step a
+  // frame (time constant about 3.9 ms at alpha 0.4 and 500 Hz). The first
+  // sample after trial start seeds the filter. The calibrated line
+  // extrapolates: keep the loop input finite and inside the front-end's
+  // range, or one bad conversion/record would poison the EWMA state for the
+  // rest of the trial (frame_accum_ is guarded below; the filter is not
+  // otherwise).
   if (!isfinite(v_raw)) v_raw = 0.0f;
-  v_raw = fmaxf(-mode4_ain_input_range_volts, fminf(mode4_ain_input_range_volts, v_raw));
+  // A difference of two ±10 V inputs spans ±20 V.
+  const float v_limit = (loop_input_ == mode4_input_ain1_minus_ain2) ? 2.0f * mode4_ain_input_range_volts
+                                                                      : mode4_ain_input_range_volts;
+  v_raw = fmaxf(-v_limit, fminf(v_limit, v_raw));
   if (!ain_filter_primed_) {
     ain_filtered_v_ = v_raw;
     ain_filter_primed_ = true;
@@ -3036,6 +3190,8 @@ void CommandProcessor::serviceClosedLoop() {
   }
   // Deadband (F2): a static input a few mV off the calibrated zero must not
   // creep the pattern — |v| below the channel's deadband counts as 0 fps.
+  // Analog In 1's deadband is used for either loop input (for the difference
+  // it is the band around "the two inputs are equal").
   float v_eff = (fabsf(ain_filtered_v_) * 1000.0f < (float)ain_cal_.ch[0].deadband_mv)
                     ? 0.0f
                     : ain_filtered_v_;
@@ -3275,6 +3431,7 @@ bool CommandProcessor::enterPatternMode(ArenaState mode, uint16_t pattern_id,
   cur_frame_index_ = (frame_count_ > 0) ? (uint16_t)(init_frame % frame_count_) : 0;
   frame_accum_     = 0.0f;
   ain_filter_primed_ = false;  // Mode 4: re-seed the input smoother per trial
+  ain_loop_synced_ = false;    // Mode 4 with the background sampler: start counting samples from now
 
   if (!loadFrame(cur_frame_index_)) return false;  // showError already raised
 

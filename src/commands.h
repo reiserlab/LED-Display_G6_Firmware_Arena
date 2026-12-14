@@ -12,7 +12,7 @@ enum ArenaCommands : uint8_t {
   SYSTEM_RESET_CMD            = 0x01,  // software system reset (SCB_AIRCR SYSRESETREQ)
   SET_PATTERN_ID_CMD          = 0x03,  // [03 03 id_lo id_hi] load 1-based pattern into Mode 3 at frame 0
   SWITCH_GRAYSCALE_CMD        = 0x06,  // dropped for G6
-  TRIAL_PARAMS_CMD            = 0x08,  // "combined command": selects mode + pattern (Modes 2/3/4); param[11] = per-trial duty, 0 = pattern's stored (#33)
+  TRIAL_PARAMS_CMD            = 0x08,  // "combined command": selects mode + pattern (Modes 2/3/4); param[11] = per-trial duty, 0 = pattern's stored (#33); param[12] = Mode 4 loop input, 0 = Analog In 1, 1 = Analog In 1 - Analog In 2
   SET_REFRESH_RATE_CMD        = 0x16,
   GET_REFRESH_RATE_CMD        = 0x17,  // returns current refresh rate as uint16 LE Hz
   SET_PANEL_DISPLAY_MODE_CMD  = 0x1B,  // [02 1B mode] 0=oneshot 1=persist 2=triggered 3=gated; sticky, default=persist
@@ -42,7 +42,7 @@ enum ArenaCommands : uint8_t {
   GET_ANALOG_IN_CMD           = 0xA4,  // [01 A4] returns Analog In 1 + 2 as two int16 LE mV (calibrated when a per-board record exists) + flags byte (bit0/1 ch cal applied, bit2 12-bit, bit3/4 ch at an end of the ADC range)
   // 0xA_ block layout (g6_03 § G4 opcode compatibility): 0xA0-0xA3 analog OUT,
   // 0xA4-0xA7 analog IN, 0xA8/0xA9 telemetry ring, 0xAA-0xAF digital I/O.
-  // The sampled analog-in block stream (feature bit 2) has no opcode yet.
+  // Background analog-in sampling (feature bit 2) is configured with 0x90/0x91.
   // Set/get pairs sit on adjacent even/odd opcodes (A0/A1, A6/A7, A8/A9,
   // AA/AB, AC/AD). G4 never used 0xA0-0xAF.
   GET_ANALOG_IN_RAW_CMD       = 0xA5,  // [01 A5] → raw ADC counts of Analog In 1 + 2 as two uint16 LE (one averaged read each)
@@ -61,6 +61,10 @@ enum ArenaCommands : uint8_t {
   // read once LAB-211 picks a part) belong in this block too.
   GET_I2C_SCAN_CMD            = 0xB0,  // [01 B0] Qwiic bus scan; returns [count, addr...] 7-bit addresses that ACKed (0x08-0x77)
   I2C_TRANSFER_CMD            = 0xB1,  // [len B1 addr wlen w... rlen] write-then-read (repeated start); returns the rlen bytes read
+  // 0x90-0x9F: sampled inputs. Background analog-in sampling (src/AinSampler.h, feature bit 2); 0xB2-0xBF stay
+  // reserved for Qwiic sensor commands (g6_03). Opcodes decided 2026-12-13; g6_03 still has to list them.
+  SET_ANALOG_IN_CONFIG_CMD    = 0x90,  // [04 90 active_mask log_hz_lo log_hz_hi] active_mask bit0 Analog In 1, bit1 Analog In 2 (0 = sampling off); log rate 0 (off), 10, 50, 100, 250 or 500 Hz; reply as 0x91
+  GET_ANALOG_IN_CONFIG_CMD    = 0x91,  // [01 91] → [ver=1, active_mask, sample_hz u16, log_hz u16, flags (bit0 sampling, bit1 log samples are being recorded), samples u32, missed u32, log_lost u32, isr_max_us u16] (21 B)
   SET_ETHERNET_IP_ADDRESS_CMD = 0xC0,  // reserved — not yet implemented
   GET_ETHERNET_IP_ADDRESS_CMD = 0xC1,
   GET_CONTROLLER_INFO_CMD     = 0xC2,  // returns {version, capability_bitmap, mac[6]}

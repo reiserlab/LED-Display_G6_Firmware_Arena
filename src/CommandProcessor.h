@@ -39,6 +39,7 @@ class CommandProcessor {
   void serviceDownload();
   void serviceUpload();
   void serviceArchive();
+  void serviceAnalogIn();     // background analog-in sampler: move log samples into the telemetry ring
   void serviceI2c();          // Qwiic I2C bridge: timeouts + deferred 0xB0/0xB1 reply
   void serviceLateBootBlank();  // late boot blank + presence scan, panel_late_boot_blank_ms after reset
 
@@ -92,8 +93,12 @@ class CommandProcessor {
   uint8_t  trial_duty_      = 0;
   uint32_t last_advance_us_ = 0;   // Mode 2 frame-advance clock
   uint32_t last_sample_us_  = 0;   // Mode 4 AIN sample clock
+  uint8_t  loop_input_      = 0;   // Mode 4 input of this trial (constants.h mode4_input_*)
+  uint32_t ain_loop_seq_    = 0;   // Mode 4 with the background sampler: sample count at the last step
+  uint32_t ain_loop_t_us_   = 0;   // ... and that sample's time
+  bool     ain_loop_synced_ = false; // ... and whether that count is valid for this trial
   float    frame_accum_     = 0.0f;// Mode 4 fractional-frame accumulator
-  float    ain_filtered_v_  = 0.0f;// Mode 4 EWMA of the AIN0 input (volts)
+  float    ain_filtered_v_  = 0.0f;// Mode 4 EWMA of the loop input (volts)
   bool     ain_filter_primed_ = false; // first sample seeds the EWMA (no ramp from 0 V)
 
   // Per-board analog-input calibration (F2; constants.h § ai_cal). EEPROM is
@@ -129,6 +134,8 @@ class CommandProcessor {
   static const char *ainCalPairProblem(const AinCalPoint &a, const AinCalPoint &b);  // nullptr = usable
   void     ainSampleStats(uint8_t pin, AinSampleStats &out) const;
   float    ainMv(uint8_t ch, int raw) const;   // calibrated mV when valid, nominal otherwise
+  float    ainMvX16(uint8_t ch, float raw_x16) const;  // the same, from counts x 16 (filtered or averaged)
+  void     ainConfigReply(uint8_t command_byte);       // send the 0x91 record
   uint8_t  ainFlags() const;                    // the 0xA4 flags byte (without the over-range bits)
   void     ainCalReply(uint8_t command_byte);   // send the calibration record
   uint32_t trial_end_ms_    = 0;   // trial_params (0x08) Duration auto-stop deadline; 0 = not armed
