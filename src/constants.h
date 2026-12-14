@@ -260,13 +260,17 @@ constexpr uint8_t feature_bit_mode4_input     = 4;  // trial-params param[12]: M
 constexpr uint8_t feature_bit_psram_duty      = 5;  // 0x3A takes [index u16, duty u8] (issue #40). Without this bit
                                                     // the firmware accepts the same 3 bytes and IGNORES the duty.
 constexpr uint8_t feature_bit_panel_diag      = 6;  // 0xD6 panel diagnostics query (one panel)
+// bit 7 is set aside for ai_cal_short_span (analog-in calibration work, not in this build).
+constexpr uint8_t feature_bit_panel_tail      = 8;  // panel reply tail decoded and logged (PanelTail.h); 0xD5 takes
+                                                    // an optional third byte, the temperature log period
 constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
                                                (qwiic_present ? (1u << feature_bit_qwiic_i2c) : 0u) |
                                                (1u << feature_bit_ai_sampler) |
                                                (1u << feature_bit_mode4_input) |
                                                (1u << feature_bit_panel_reply_check) |
                                                (1u << feature_bit_psram_duty) |
-                                               (1u << feature_bit_panel_diag);
+                                               (1u << feature_bit_panel_diag) |
+                                               (1u << feature_bit_panel_tail);
 
 // -----------------------------------------------------------------------------
 // SD pattern backend — Modes 2/3/4 load .pat files from the built-in SD slot.

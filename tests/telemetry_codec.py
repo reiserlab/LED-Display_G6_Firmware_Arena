@@ -47,7 +47,10 @@ REC_NAMES = {REC_CMD: "cmd", REC_FRAME: "frame", REC_STATE: "state"}
 
 (ST_BOOT, ST_STATE_CHANGE, ST_ERROR_GLYPH, ST_SD_SLOW, ST_RING_OVERRUN, ST_TELEMETRY, ST_SD_OPEN,
  ST_WDOG_CONTEXT, ST_PREV_ISR_COUNT, ST_TIMER_FAIL, ST_SD_LAYOUT, ST_SD_SLOW_CTX, ST_SD_READS,
- ST_SD_READS_CKPT, ST_DIO_EDGE, ST_PANEL_REPLY, ST_PANEL_REPLY_RAW, ST_AIN_SAMPLE, ST_LOOP_CONFIG) = range(1, 20)
+ ST_SD_READS_CKPT, ST_DIO_EDGE, ST_PANEL_REPLY, ST_PANEL_REPLY_RAW, ST_AIN_SAMPLE, ST_LOOP_CONFIG,
+ ST_PANEL_TEMP, ST_PANEL_STATUS, ST_PANEL_ERROR) = range(1, 23)
+PANEL_STATUS_FLAG_NAMES = {0x01: "restarted", 0x02: "error_showing", 0x04: "error_event",   # src/PanelTail.h
+                           0x08: "queue_drop", 0x10: "scan_fault", 0x20: "psram_missing"}
 PANEL_REPLY_CLASS_NAMES = {0: "match", 1: "empty", 2: "none", 3: "mismatch",             # src/PanelReply.h
                            5: "psram_empty", 6: "psram_none", 7: "psram_mismatch"}       # the same after a PSRAM block
 SD_SLOW_PHASE_NAMES = {0: "unknown", 1: "seek", 2: "body", 3: "tail"}   # sd_slow code bits 0-1 (ring v2)
@@ -74,6 +77,9 @@ STATE_KIND_NAMES = {
     ST_PANEL_REPLY_RAW: "panel_reply_raw",
     ST_AIN_SAMPLE: "ain_sample",
     ST_LOOP_CONFIG: "loop_config",
+    ST_PANEL_TEMP: "panel_temp",
+    ST_PANEL_STATUS: "panel_status",
+    ST_PANEL_ERROR: "panel_error",
 }
 
 
@@ -264,6 +270,20 @@ def _decode_payload(rtype: int, body: bytes) -> dict[str, Any]:
         if kind == ST_LOOP_CONFIG:
             d["loop_input"] = code                                # 0 Analog In 1, 1 Analog In 1 - Analog In 2
             d["gain"] = arg - 0x10000 if arg & 0x8000 else arg    # int16, tenths of fps per volt
+        if kind == ST_PANEL_TEMP:
+            # Panel reply tail (src/PanelTail.h): one per panel each second by default (period set with 0xD5).
+            d["panel"] = code                       # 0-based
+            d["temp_c"] = arg / 10.0                # 0.0 = 0 C or below, 102.2 = that or above
+        if kind == ST_PANEL_STATUS:
+            d["panel"] = code
+            d["flags"] = arg & 0x7F
+            d["flags_seen"] = (arg >> 8) & 0x7F     # every flag seen since the panel's previous status record
+            d["flag_names"] = [n for b, n in PANEL_STATUS_FLAG_NAMES.items() if arg & b]
+            d["flags_seen_names"] = [n for b, n in PANEL_STATUS_FLAG_NAMES.items() if (arg >> 8) & b]
+        if kind == ST_PANEL_ERROR:
+            d["panel"] = code
+            d["error_code"] = arg & 0xFF            # 0 = ERR, 1-99 = PE01-PE99, 100-127 = CE (clamped)
+            d["lost_before"] = arg >> 8             # error events (any panel) dropped between the previous panel_error record and this one; 255 = that many or more
         if kind == ST_SD_READS_CKPT:
             d["reads"] = arg << code            # cumulative so far (lower bound if the run dies before sd_reads)
             d["checkpoint"] = True

@@ -791,12 +791,16 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
 
     case SET_PANEL_REPLY_CHECK_CMD: {
       // [02 D5 flags] bit0 = check panel replies, bit1 = clear the counters.
-      // Allowed while the display runs: it changes no frame, only whether the
-      // replies are received and counted.
-      if (claimed_len != 2 || (buf[pos] & ~0x03) != 0) {
-        current_source_->sendResponse(command_byte, 1, "Expected [02 D5 flags], flags bit0 check, bit1 clear");
+      // [03 D5 flags period] also sets the temperature log period per panel
+      // in 100 ms units (PanelReply.h "REPLY TAIL"): 10 = 1 Hz (boot default),
+      // 1 = 10 Hz, 0 = on change.
+      // The 2-byte form leaves the period as it is. Allowed while the display
+      // runs: it changes no frame, only what is received, counted and logged.
+      if ((claimed_len != 2 && claimed_len != 3) || (buf[pos] & ~0x03) != 0) {
+        current_source_->sendResponse(command_byte, 1, "Expected [02 D5 flags] or [03 D5 flags period], flags bit0 check, bit1 clear");
         break;
       }
+      if (claimed_len == 3) PanelReply::setTailTempPeriod(buf[pos + 1]);
       spi_.waitFrameDone();  // the check runs in the DMA interrupts while a frame is on the wire
       const bool on = (buf[pos] & 0x01) != 0;
       if (on != PanelReply::enabled()) PanelReply::setEnabled(on);

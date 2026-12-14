@@ -26,6 +26,7 @@ import pytest
 from .commands import (
     ALL_ON_CMD,
     FEATURE_PANEL_REPLY_CHECK,
+    FEATURE_PANEL_TAIL,
     GET_CONTROLLER_INFO_CMD,
     GET_PANEL_REPLY_STATS_CMD,
     GET_SPI_CLOCK_CMD,
@@ -179,7 +180,23 @@ def test_bad_requests_are_refused(transport, check):
     for params in (bytes([0]), bytes([check.panels_max + 1]), bytes([1, 2])):
         st, _, _, _ = transport.command(GET_PANEL_REPLY_STATS_CMD, params)
         assert st != 0, f"GET_PANEL_REPLY_STATS {params.hex()} must be refused"
-    for params in (b"", bytes([0x04]), bytes([1, 1])):
+    # A third byte is the panel temperature log period (feature bit 8,
+    # panel_tail); firmware without that feature takes exactly one byte.
+    for params in (b"", bytes([0x04]), bytes([0x04, 0]), bytes([1, 1, 1])):
         st, _, _, _ = transport.command(SET_PANEL_REPLY_CHECK_CMD, params)
         assert st != 0, f"SET_PANEL_REPLY_CHECK {params.hex()} must be refused"
     assert _summary(transport).check_on
+
+
+def test_temperature_period_byte_is_accepted(transport, check):
+    """[03 D5 flags period]: accepted with the same reply as the 2-byte form (feature bit 8)."""
+    st, _, info, _ = transport.command(GET_CONTROLLER_INFO_CMD)
+    if st != 0 or not controller_features(info) & (1 << FEATURE_PANEL_TAIL):
+        pytest.skip("firmware has no panel_tail feature (0xC2 feature bit 8)")
+    try:
+        for period in (1, 10, 255):
+            st, echo, payload, _ = transport.command(SET_PANEL_REPLY_CHECK_CMD, bytes([SET_FLAG_CHECK, period]))
+            assert (st, echo) == (0, SET_PANEL_REPLY_CHECK_CMD)
+            assert parse_summary(payload).check_on
+    finally:
+        transport.command(SET_PANEL_REPLY_CHECK_CMD, bytes([SET_FLAG_CHECK, 10]))   # back to the boot default, 1 Hz
