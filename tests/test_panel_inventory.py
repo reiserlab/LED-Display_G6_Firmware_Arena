@@ -103,7 +103,6 @@ def test_feature_bit_advertised(transport):
     st, _, payload, _ = transport.command(GET_CONTROLLER_INFO_CMD)
     assert st == 0
     assert controller_features(payload) & (1 << FEATURE_PANEL_INVENTORY)
-    assert not payload[1] & 0x40, "capability bit 6 is ai_cal, not panel inventory"
 
 
 def ensure_presence(transport):

@@ -52,6 +52,16 @@ little-endian:
 
 Hosts detect the feature with `GET_CONTROLLER_INFO` 0xC2 feature bit 2.
 
+`missed` counts a tick that found the previous conversion unfinished; that
+sample pair is dropped. A conversion needs most of the 500 microsecond tick, so
+anything that holds interrupts off for long delays one tick into the next. One
+such place was found and fixed (2026-12-14): reprogramming the watchdog for a
+long operation waited for the watchdog with interrupts off, which dropped 1 to
+3 pairs in about half of the panel fingerprint sweeps (`PANEL_INVENTORY_SCAN`
+0xD0 action 1; 10 pairs in 15 sweeps of 20 panels before, 0 in 60 after). The
+same wait ran at the start and end of an SD format and of a panel firmware
+update. New code that masks interrupts must stay well under 100 microseconds.
+
 ## Logged samples
 
 One telemetry STATE record (kind 18, `ain_sample`) per active channel per log
