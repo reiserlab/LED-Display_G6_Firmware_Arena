@@ -108,7 +108,9 @@ class CommandProcessor {
     int16_t  mv;           // the true voltage at the BNC, from the meter
   };
   struct __attribute__((packed)) AinCalChannel {
-    uint8_t  valid;        // 1 = both points committed together and consistent
+    uint8_t  valid;        // 0 = none; else both points committed together and consistent,
+                           // and the value is the method (ai_cal_method_*: 1 driven,
+                           // 2 Analog Out + meter, 3 Analog Out commanded)
     AinCalPoint p[2];      // point A, point B
     uint16_t deadband_mv;  // Mode 4 zero band
     uint32_t unix_time;    // when the pair was committed (0 = host sent none)
@@ -131,7 +133,8 @@ class CommandProcessor {
   void     ainCalLoad();
   bool     ainCalSave();
   bool     ainCalMirrorSd();
-  static const char *ainCalPairProblem(const AinCalPoint &a, const AinCalPoint &b);  // nullptr = usable
+  static const char *ainCalPairProblem(const AinCalPoint &a, const AinCalPoint &b,
+                                       uint8_t method);  // nullptr = usable
   void     ainSampleStats(uint8_t pin, AinSampleStats &out) const;
   float    ainMv(uint8_t ch, int raw) const;   // calibrated mV when valid, nominal otherwise
   float    ainMvX16(uint8_t ch, float raw_x16) const;  // the same, from counts x 16 (filtered or averaged)
