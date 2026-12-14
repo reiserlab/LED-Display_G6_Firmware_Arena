@@ -1,0 +1,127 @@
+# Analog-in sampling and logging
+
+**Status: built, not yet run on hardware (2026-12-13).** Opcodes 0x90/0x91 were
+decided 2026-12-13; `g6_03-controller.md` still has to list them. Source: `src/AinSampler.h`.
+
+## What it does
+
+When the host marks an analog input as active, the controller samples both
+inputs in the background at a fixed **1 kHz per channel**. With no channel
+active nothing is sampled and the analog-in commands convert on request, as
+before.
+
+| Consumer | With the sampler running |
+|---|---|
+| `GET_ANALOG_IN` 0xA4 | the latest lightly filtered value (calibrated mV); no conversion at request time |
+| `GET_ANALOG_IN_RAW` 0xA5 | the latest single conversion (counts) |
+| Mode 4 closed loop | every second sample (500 Hz on the sampler's clock) of its loop input, whichever channels are active. It uses the single conversions and its own smoother |
+| Logging | block means at 10, 50, 100, 250 or 500 Hz into the telemetry ring |
+| Calibration sampling (0xA6) | pauses the sampler for its 200 ms, then restarts it |
+
+The filter is an exponential average with weight 0.4 on the new sample. At
+1 kHz it settles in about 5 ms. Higher sample rates are possible on this
+hardware (one conversion takes tens of microseconds); 1 kHz is fixed here on
+purpose, so every consumer sees the same clock.
+
+Channel 2 is converted 0.5 ms after channel 1 (one converter takes the two
+inputs in turn, the same converter the calibration used).
+
+## Commands
+
+`SET_ANALOG_IN_CONFIG` 0x90: `[04 90 active_mask log_hz_lo log_hz_hi]`
+
+- `active_mask`: bit0 = Analog In 1, bit1 = Analog In 2. 0 stops sampling.
+- `log_hz`: 0 (off), 10, 50, 100, 250 or 500.
+- Not stored: the host sends it after connecting, from its rig configuration.
+- Refused during a closed-loop trial.
+
+`GET_ANALOG_IN_CONFIG` 0x91: `[01 91]`. Both commands reply with 21 bytes,
+little-endian:
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u8 | version = 1 |
+| 1 | u8 | active_mask |
+| 2 | u16 | sample rate, Hz (1000) |
+| 4 | u16 | log rate, Hz |
+| 6 | u8 | flags: bit0 sampling, bit1 log samples are being recorded (telemetry events on) |
+| 7 | u32 | sample pairs taken since sampling last started |
+| 11 | u32 | missed: a conversion was not finished at the next tick (expect 0) |
+| 15 | u32 | log samples lost because the main loop did not collect them in time |
+| 19 | u16 | longest sampler interrupt, microseconds |
+
+Hosts detect the feature with `GET_CONTROLLER_INFO` 0xC2 feature bit 2.
+
+## Logged samples
+
+One telemetry STATE record (kind 18, `ain_sample`) per active channel per log
+interval, read with `GET_TELEMETRY_BLOCK` 0xA9:
+
+- `t_us`: start of the log interval.
+- `code`: bits 1:0 channel (1 or 2); bit 7 the board's calibration was applied;
+  bit 6 a conversion in the interval was at an end of the ADC range (clipped).
+- `arg`: the mean of the interval, int16 mV.
+
+A logged value is the plain mean of the 1 kHz samples in the interval (at
+100 Hz, 10 samples), not the filtered value. The mean reduces fast noise but
+is not a sharp filter: a signal component above half the log rate is
+attenuated, not removed, and can appear at a false lower frequency (for
+example 60 Hz hum logged at 100 Hz keeps about half its amplitude). Log at
+500 Hz when that matters.
+
+The millivolt value uses the calibration in force when the record is written.
+A stop (`active_mask` 0) keeps the counters and still delivers the log samples
+already taken; the next start clears both.
+
+Ring budget: a record is 14 bytes. Two channels at 500 Hz write 14 kB per
+second and fill the 64 KiB ring in under 5 s if the host does not drain it; at
+100 Hz it takes about 23 s. Logging stops recording while telemetry events are
+off (`SET_TELEMETRY` 0xA8).
+
+## Closed loop without a separate DAQ
+
+Mode 4 can take its input from one input or from the difference of the two.
+Trial-params (0x08) `param[12]` selects it (0x0E frame length; hosts gate on
+0xC2 feature bit 4):
+
+| `param[12]` | Loop input | Frame rate |
+|---|---|---|
+| 0, or absent | Analog In 1 | `fps = V1 × gain / 10` |
+| 1 | Analog In 1 − Analog In 2 | `fps = (V1 − V2) × gain / 10` |
+
+`gain` is the signed int16 in tenths of fps per volt, so the sign of the gain
+sets the direction. Each input is converted to volts with its own calibration
+before the subtraction. Analog In 1's deadband applies to the loop input in
+both cases. The difference is limited to ±20 V.
+
+For a record of the experiment, set both channels active with a log rate
+(0x90, mask 3) before the trial: both inputs are then logged whichever loop
+input is used, next to the FRAME records that give the displayed frame index
+and time. Each closed-loop trial also writes a STATE record (kind 19,
+`loop_config`: code = loop input, arg = gain as int16), because the CMD
+record of trial-params keeps only its first 8 parameter bytes.
+
+Limits of the difference:
+
+- **Timing.** With the sampler running, Analog In 2 is converted 0.5 ms after
+  Analog In 1 (without it, about 40 microseconds). A fast signal present on
+  both inputs therefore does not cancel completely: 1 V of 60 Hz hum on both
+  leaves a false difference of roughly 0.1 V after the loop's smoother
+  (calculated, not measured). For slow signals this does not matter.
+- **Calibration.** Calibrate both inputs. An uncalibrated input reads about
+  0.1 V high, which appears directly in the difference as a steady drift.
+- **Range.** Each input clips near +9.8 V. Two clipped (or open) inputs
+  subtract to about zero whatever the real voltages are; the logged samples
+  carry the clipped flag per channel.
+- The logged values are interval means, the loop uses single conversions with
+  its own smoother: the log shows what the inputs did, not the exact numbers
+  the loop used.
+
+## Still to check on the bench
+
+- Sample rate, no missed conversions, interrupt time (`tests/test_analog_sampler.py`).
+- Display refresh timing with the sampler running (frame intervals with and
+  without it).
+- Readings with the display dark, all-on and running a pattern (the check in
+  `docs/analog-calibration.md` section 5).
+- Mode 4 frame rate against input voltage and gain.

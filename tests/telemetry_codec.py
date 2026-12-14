@@ -47,7 +47,7 @@ REC_NAMES = {REC_CMD: "cmd", REC_FRAME: "frame", REC_STATE: "state"}
 
 (ST_BOOT, ST_STATE_CHANGE, ST_ERROR_GLYPH, ST_SD_SLOW, ST_RING_OVERRUN, ST_TELEMETRY, ST_SD_OPEN,
  ST_WDOG_CONTEXT, ST_PREV_ISR_COUNT, ST_TIMER_FAIL, ST_SD_LAYOUT, ST_SD_SLOW_CTX, ST_SD_READS,
- ST_SD_READS_CKPT, ST_DIO_EDGE, ST_PANEL_REPLY, ST_PANEL_REPLY_RAW) = range(1, 18)
+ ST_SD_READS_CKPT, ST_DIO_EDGE, ST_PANEL_REPLY, ST_PANEL_REPLY_RAW, ST_AIN_SAMPLE, ST_LOOP_CONFIG) = range(1, 20)
 PANEL_REPLY_CLASS_NAMES = {0: "match", 1: "empty", 2: "none", 3: "mismatch",             # src/PanelReply.h
                            5: "psram_empty", 6: "psram_none", 7: "psram_mismatch"}       # the same after a PSRAM block
 SD_SLOW_PHASE_NAMES = {0: "unknown", 1: "seek", 2: "body", 3: "tail"}   # sd_slow code bits 0-1 (ring v2)
@@ -72,6 +72,8 @@ STATE_KIND_NAMES = {
     ST_DIO_EDGE: "dio_edge",
     ST_PANEL_REPLY: "panel_reply",
     ST_PANEL_REPLY_RAW: "panel_reply_raw",
+    ST_AIN_SAMPLE: "ain_sample",
+    ST_LOOP_CONFIG: "loop_config",
 }
 
 
@@ -253,6 +255,15 @@ def _decode_payload(rtype: int, body: bytes) -> dict[str, Any]:
             d["count_saturated"] = (arg & 0x0FFF) == 0x0FFF
         if kind == ST_PANEL_REPLY_RAW:
             d["raw"] = bytes([code, arg & 0xFF, arg >> 8]).hex()   # first 3 bytes as received, not realigned
+        if kind == ST_AIN_SAMPLE:
+            # Logged analog input (src/AinSampler.h): mean of one log interval; t_us = start of the interval.
+            d["channel"] = code & 0x03
+            d["calibrated"] = bool(code & 0x80)
+            d["clipped"] = bool(code & 0x40)
+            d["mv"] = arg - 0x10000 if arg & 0x8000 else arg   # int16
+        if kind == ST_LOOP_CONFIG:
+            d["loop_input"] = code                                # 0 Analog In 1, 1 Analog In 1 - Analog In 2
+            d["gain"] = arg - 0x10000 if arg & 0x8000 else arg    # int16, tenths of fps per volt
         if kind == ST_SD_READS_CKPT:
             d["reads"] = arg << code            # cumulative so far (lower bound if the run dies before sd_reads)
             d["checkpoint"] = True
