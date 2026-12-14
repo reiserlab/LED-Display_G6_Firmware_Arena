@@ -346,7 +346,9 @@ uint16_t watchdogCntNow();
 
 // PJRC CrashReport region: the top 128 B of OCRAM (arm_fault_info_struct at
 // 0x2027FF80, 44 B, len field = 11 words; PJRC's own breadcrumbs at
-// 0x2027FFC0). Raw passthrough for GET_CRASHREPORT (0xCC); never cleared here.
+// 0x2027FFC0). Raw passthrough for GET_CRASHREPORT (0xCC); a read never clears
+// it. Health::begin() zeroes the 44-byte record when its len is neither 0 nor
+// 11 (uninitialized RAM after an upload or a power-up); a len-11 record stays.
 constexpr uint32_t crashreport_addr = 0x2027FF80UL;
 constexpr uint8_t  crashreport_len  = 128;
 

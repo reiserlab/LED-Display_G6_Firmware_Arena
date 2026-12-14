@@ -282,11 +282,30 @@ void installWdogIrq() {
 }
 }  // namespace
 
+// PJRC's fault record at the top of OCRAM (cores/teensy4/CrashReport.cpp): the
+// fault handler writes len = 11 words first and the CRC last. Nothing
+// initializes that RAM, so after a program upload or a power-up it can hold
+// arbitrary bytes, which GET_CRASHREPORT 0xCC would pass on as a record with a
+// nonsense length. A length other than 11 cannot come from the fault handler:
+// zero the 44-byte record then, so len == 0 means "no fault recorded", as the
+// README says. A record with len == 11 is never touched here, valid CRC or
+// not: a bad CRC means a damaged or interrupted capture, which is evidence.
+// The core's breadcrumb words at 0x2027FFC0 are not touched either.
+void clearGarbageCrashRecord() {
+  static_assert(sizeof(arm_fault_info_struct) == 44, "PJRC fault record layout changed");
+  constexpr uint32_t kWords = sizeof(arm_fault_info_struct) / 4;
+  uint32_t *rec = reinterpret_cast<uint32_t *>(crashreport_addr);
+  if (rec[0] == kWords || rec[0] == 0) return;   // a record, or already empty (the core's clear leaves temp/time)
+  for (uint32_t w = 0; w < kWords; ++w) rec[w] = 0;
+  arm_dcache_flush(rec, kWords * sizeof(uint32_t));   // this RAM is cached; a reset would lose the write
+}
+
 void begin() {
   // Reset cause — capture once, then clear (w1c) so the NEXT boot reports only
   // its own cause instead of every sticky flag since power-on.
   stats.reset_cause = SRC_SRSR;
   SRC_SRSR = stats.reset_cause;
+  clearGarbageCrashRecord();
 
   // Harvest the previous boot's breadcrumb. Copy out first: the validity check
   // reads several fields and the volatile pointer would re-read each one.
