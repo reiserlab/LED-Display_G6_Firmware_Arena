@@ -409,7 +409,7 @@ The telemetry `STATE(boot).arg` low byte gains **bit1 = previous boot ended in t
 
 **3. `GET_CRASHREPORT` 0xCC.** `[01 CC]` → the raw **128 B** at `0x2027FF80..0x20280000`: PJRC's
 `arm_fault_info_struct` `{len@0, ipsr@4, cfsr@8, hfsr@12, mmfar@16, bfar@20, ret@24, xpsr@28,
-temp(float)@32, time@36, crc@40}` (`len` is in **words**: 11 when a fault is recorded, 0 when none) followed by PJRC's own breadcrumb
+temp(float)@32, time@36, crc@40}` (`len` is in **words**: 11 when a fault is recorded, 0 when none. That RAM can hold arbitrary bytes after an upload or a power-up, so at boot the firmware zeroes the record when `len` is neither 0 nor 11. A record with `len` 11 is never changed: check its CRC, a mismatch means a damaged or interrupted capture) followed by PJRC's own breadcrumb
 words at `0x2027FFC0`. Readable without `DEBUG_SERIAL`; **never cleared by this read**. Caveat: the
 `DEBUG_SERIAL` boot banner prints `CrashReport`, and the core's `printTo` clears it — so the debug
 build hands over an already-cleared record; the performance build preserves it until the next fault.

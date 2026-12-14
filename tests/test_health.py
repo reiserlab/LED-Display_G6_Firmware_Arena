@@ -293,6 +293,12 @@ def test_crashreport_passthrough(transport):
     assert len(payload) == 128
     length = struct.unpack_from("<I", bytes(payload), 0)[0]
     assert length in (0, 11), f"arm_fault_info_struct.len is 0 (none) or 11 words (44 B), got {length}"
+    # len 0: none (the firmware zeroes a garbage record at boot; the core's own clear, after the
+    # DEBUG_SERIAL banner printed a record, leaves temp and time). len 11: a record; its CRC tells
+    # a complete one from a damaged one, and the firmware keeps both.
+    words = struct.unpack_from("<11I", bytes(payload), 0)
+    if length == 0:
+        assert not any(words[1:8]) and words[10] == 0, "an empty record has no fault fields and no CRC"
     st2, _, payload2, _ = transport.command(GET_CRASHREPORT_CMD)
     assert bytes(payload2) == bytes(payload), "reading must not clear the record"
 

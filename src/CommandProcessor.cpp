@@ -1858,7 +1858,8 @@ void CommandProcessor::handleGetHealth() {
 // ---------------------------------------------------------------------------
 // get-crashreport (0xCC) — raw passthrough of the top 128 B of OCRAM: PJRC's
 // arm_fault_info_struct at 0x2027FF80 {len, ipsr, cfsr, hfsr, mmfar, bfar, ret,
-// xpsr, temp(float), time, crc} (44 B; len == 0 means no fault recorded), then
+// xpsr, temp(float), time, crc} (44 B; len == 0 means no fault recorded:
+// Health::begin() zeroes a record whose len is neither 0 nor 11), then
 // PJRC's own breadcrumb words at 0x2027FFC0. Readable without DEBUG_SERIAL and
 // NEVER cleared by this read (CrashReport.clear() is only called by the core's
 // printTo — which the DEBUG_SERIAL boot banner invokes, so DEBUG builds hand
