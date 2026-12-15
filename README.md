@@ -817,8 +817,8 @@ panel's latest temperature, status flags and error event, and writes them to
 the telemetry ring as STATE records of kinds 20, 21 and 22 (below) while
 telemetry events are on. Every record carries the time its value arrived
 from the panel. Hosts gate on feature bit 8 (`panel_tail`) of the
-`GET_CONTROLLER_INFO` (0xC2) feature bitmap. There is no host command for the
-per-panel values: the telemetry ring is the only way out.
+`GET_CONTROLLER_INFO` (0xC2) feature bitmap. `GET_PANEL_TAIL` (0xD8, below)
+returns the latest values at any time; the telemetry ring holds the history.
 
 What is logged:
 
@@ -833,6 +833,54 @@ What is logged:
   1 Hz, 20 panels write 280 B a second into the 64 kB ring; at 10 Hz about
   2.8 kB a second, so the host must read the ring every few seconds or the
   oldest records of every kind are overwritten.
+
+
+#### `GET_PANEL_TAIL` (0xD8): the latest values
+
+A question to the controller only: it answers from its memory, sends nothing
+to the panels, and is allowed while the display runs. It needs neither
+telemetry nor a stopped display, so it is the quick check ("what is every
+panel's temperature now, has any panel raised a flag"). The values are those
+of the last reply tails received, so they are current only while the display
+runs with the reply check on: read the age.
+
+| Command | Request | Reply |
+|---|---|---|
+| `GET_PANEL_TAIL` | `[01 D8]` | table of every panel, 4 + 4 × `panels_max` bytes (196 for 48 panels, the largest reply) |
+| `GET_PANEL_TAIL` | `[02 D8 panel]` (1-based) | one panel's record, 41 bytes |
+
+Table, little-endian:
+
+| Off | Type | Field | Meaning |
+|---|---|---|---|
+| 0 | u8 | `ver` | `1` |
+| 1 | u8 | `flags` | bit0 the reply check is on (off = no tails are received), bit1 telemetry events are on (off = nothing is logged) |
+| 2 | u8 | `temp_period` | temperature log period, 100 ms units (0 = on change) |
+| 3 | u8 | `panels` | panels the controller addresses; a record follows for every panel of the build: `panels_max` = (length − 4) / 4 |
+| 4 + 4i | u16 | `temp` | 0.1 °C; `0xFFFF` = this panel has never sent one |
+| 6 + 4i | u8 | `status` | status flags (bit0 restarted, bit1 error showing, bit2 error event, bit3 queue drop, bit4 scan fault, bit5 PSRAM missing); `0xFF` = never sent |
+| 7 + 4i | u8 | `temp_age` | age of the temperature, 100 ms units; 254 = 25.4 s or more; `0xFF` = no temperature |
+
+One panel: `ver` u8, `panel` u8, `flags` u8 (bit0 the controller addresses
+this panel, bit1 the inventory found it absent), `temp` u16, `status` u8,
+`last_error` u8 (0 = ERR, 1-99 = PE01-PE99, 100-127 = CE, `0xFF` = none), then
+u32 ages in ms of the temperature, the status and the error event
+(`0xFFFFFFFF` = none), then u32 `accepted`, `rejected` (wrong check, or a
+temperature jump that was not confirmed), `stale` (first reply after a
+pause), `unknown` (a message type this build does not know), u16
+`error_events`, and u32 `match` (the reply check's count for this panel: a
+panel with many matches at a display rate of 10 frames a second or more and
+`accepted` 0 most likely has no tail firmware). The counts are
+cleared with the reply-check counters (`0xD5` bit1) and by a reset; the latest
+values stay until a reset. The table has no age for the status flags: they
+are current when the temperature is (a panel sends both over the same path),
+and the one-panel record has the exact age. Ages wrap after 49.7 days. The
+rows of a table are read one after the other, not at one instant. Every 0xD8
+request writes a CMD record to the telemetry ring like any other command, so
+poll about once a second, not faster, while events are logged. Feature bit 8
+was never in a released build without 0xD8. Codec: `tests/panel_tail_codec.py` (`parse_table`,
+`parse_one`); tests: `tests/test_panel_tail_codec.py` (no hardware),
+`tests/test_panel_tail.py`.
 
 ### Panel diagnostics query (`GET_PANEL_DIAG` 0xD6)
 

@@ -126,6 +126,9 @@
 //     kTailTempLogDelta or more, and at least every kTailTempLogPeriodMs). At
 //     10 Hz 20 panels write about 2.8 kB a second into the 64 kB ring: the
 //     host must drain it often. At 1 Hz it is 280 B a second.
+// HOST. GET_PANEL_TAIL 0xD8 (CommandProcessor) returns the latest values and
+// counts; the log period is the optional third byte of 0xD5. Hosts gate both
+// on feature bit 8 (constants.h feature_bit_panel_tail).
 // Every record carries the time its value ARRIVED. Only the latest
 // temperature and the latest status of a panel wait to be logged: a value
 // that arrives before the previous one was logged replaces it (a pass writes

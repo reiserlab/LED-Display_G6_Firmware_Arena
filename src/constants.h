@@ -262,8 +262,8 @@ constexpr uint8_t feature_bit_psram_duty      = 5;  // 0x3A takes [index u16, du
 constexpr uint8_t feature_bit_panel_diag      = 6;  // 0xD6 panel diagnostics query (one panel)
 constexpr uint8_t feature_bit_ai_cal_short_span = 7;  // 0xA6 commit takes a method byte: Analog Out loopback
                                                       // calibration over a short span (ai_cal_method_*)
-constexpr uint8_t feature_bit_panel_tail      = 8;  // panel reply tail decoded and logged (PanelTail.h); 0xD5 takes
-                                                    // an optional third byte, the temperature log period
+constexpr uint8_t feature_bit_panel_tail      = 8;  // panel reply tail decoded and logged (PanelTail.h): 0xD8 reads the
+                                                    // latest values, 0xD5 takes an optional third byte (log period)
 constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
                                                (qwiic_present ? (1u << feature_bit_qwiic_i2c) : 0u) |
                                                (1u << feature_bit_ai_sampler) |
