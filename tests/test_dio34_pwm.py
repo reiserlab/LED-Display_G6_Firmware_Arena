@@ -8,8 +8,8 @@ logic analyzer on the BNC.
 
 NOTHING should be connected to the two BNCs that must not be switched: the
 tests drive both ports. Boards without the ports and firmware without feature
-bit 9 skip the file. Every test leaves the pair as inputs (the boot state) and
-the period at 1000 us. The file is part of the ordinary suite: do not run the
+bit 9 skip the file. Every test leaves the pair as inputs (the boot state), the
+period at 1000 us and the host timeout at 30 s. The file is part of the ordinary suite: do not run the
 suite with a load on these BNCs that must stay off.
 
 Run this file alone against a bench controller:
@@ -32,21 +32,25 @@ from .commands import (
     SET_DIO34_PWM_CMD,
     controller_features,
 )
+from .telemetry_codec import REC_STATE, ST_PWM_TIMEOUT
+from .test_telemetry import drain, enable
 
 MODE_INPUTS, MODE_OUTPUTS = 0, 1
-FLAG_PRESENT, FLAG_OUTPUTS, FLAG_RUNNING = 0x01, 0x02, 0x04
+FLAG_PRESENT, FLAG_OUTPUTS, FLAG_RUNNING, FLAG_TIMED_OUT = 0x01, 0x02, 0x04, 0x08
 DEFAULT_PERIOD_US = 1000
-REPLY_LEN = 14
+DEFAULT_TIMEOUT_S = 30
+REPLY_LEN = 16
 
 
 def parse(payload):
     payload = bytes(payload)
     assert len(payload) == REPLY_LEN, f"expected {REPLY_LEN} bytes, got {len(payload)}"
-    ver, flags, duty3, duty4, period_us, periods = struct.unpack("<BBHHII", payload)
+    ver, flags, duty3, duty4, period_us, periods, timeout_s, timeouts = struct.unpack("<BBHHIIBB", payload)
     assert ver == 1
     return {"present": bool(flags & FLAG_PRESENT), "outputs": bool(flags & FLAG_OUTPUTS),
-            "running": bool(flags & FLAG_RUNNING), "duty": {3: duty3, 4: duty4},
-            "period_us": period_us, "periods": periods}
+            "running": bool(flags & FLAG_RUNNING), "timed_out": bool(flags & FLAG_TIMED_OUT),
+            "duty": {3: duty3, 4: duty4}, "period_us": period_us, "periods": periods,
+            "timeout_s": timeout_s, "timeouts": timeouts}
 
 
 def get(transport):
@@ -65,6 +69,12 @@ def set_period(transport, period_us):
 
 def set_both(transport, channel, duty, period_us):
     return transport.command(SET_DIO34_PWM_CMD, struct.pack("<BHI", channel, duty, period_us))
+
+
+def set_timeout(transport, seconds):
+    st, echo, payload, _ = transport.command(SET_DIO34_PWM_CMD, bytes([seconds]))
+    assert (st, echo) == (0, SET_DIO34_PWM_CMD)
+    return parse(payload)
 
 
 def levels(transport):
@@ -96,6 +106,7 @@ def pwm(transport):
     assert transport.command(SET_DIO34_CMD, bytes([MODE_INPUTS, 0]))[0] == 0
     assert transport.command(SET_DIO34_CMD, bytes([MODE_OUTPUTS, 0]))[0] == 0
     assert set_period(transport, DEFAULT_PERIOD_US)[0] == 0
+    assert set_timeout(transport, DEFAULT_TIMEOUT_S)["timeout_s"] == DEFAULT_TIMEOUT_S
     try:
         yield transport
     finally:
@@ -104,6 +115,7 @@ def pwm(transport):
         try:
             transport.command(SET_DIO34_CMD, bytes([MODE_OUTPUTS, 0]))
             set_period(transport, DEFAULT_PERIOD_US)
+            transport.command(SET_DIO34_PWM_CMD, bytes([DEFAULT_TIMEOUT_S]))
         finally:
             stopped_again = transport.command(SET_DIO34_CMD, bytes([MODE_INPUTS, 0]))[0]
         assert stopped == 0 and stopped_again == 0, "could not return Digital IO 3/4 to inputs: PWM may still run"
@@ -131,7 +143,7 @@ def test_bad_requests_are_refused_and_change_nothing(pwm):
            struct.pack("<I", 99), struct.pack("<I", 1000001),
            struct.pack("<BHI", 4, 500, 99),      # good duty, bad period: the duty is not applied
            struct.pack("<BHI", 4, 1001, 5000),   # bad duty, good period: the period is not applied
-           b"", bytes([3]), bytes([3, 0]), bytes(5), bytes(6), bytes(8)]
+           b"", bytes([3, 0]), bytes(5), bytes(6), bytes(8)]
     for arg in bad:
         st, echo, _, _ = pwm.command(SET_DIO34_PWM_CMD, arg)
         assert (st, echo) == (1, SET_DIO34_PWM_CMD), arg.hex()
@@ -216,3 +228,56 @@ def test_period_change_keeps_the_duty(pwm):
     assert s["duty"][4] == 250 and s["period_us"] == 50000 and s["running"]
     _, f4 = high_fraction(pwm, 800)
     assert f4 == pytest.approx(0.25, abs=0.05), f4
+
+
+# --- host timeout ---
+
+def test_timeout_setting(pwm):
+    for seconds in (1, 255, 0, DEFAULT_TIMEOUT_S):
+        assert set_timeout(pwm, seconds)["timeout_s"] == seconds
+    # Allowed while the pair is inputs.
+    assert pwm.command(SET_DIO34_CMD, bytes([MODE_INPUTS, 0]))[0] == 0
+    assert set_timeout(pwm, 7)["timeout_s"] == 7
+
+
+def test_duty_drops_to_0_when_the_host_is_silent(pwm):
+    """Timeout 2 s: both PWM duties (one of them a full 1000) go to 0 after 2 s without a command."""
+    drain(pwm)
+    enable(pwm, True)
+    before = set_timeout(pwm, 2)
+    assert set_duty(pwm, 3, 400)[0] == 0 and set_duty(pwm, 4, 1000)[0] == 0
+    time.sleep(1.2)                         # shorter than the timeout: a command now keeps it alive
+    s = get(pwm)
+    assert s["duty"] == {3: 400, 4: 1000} and not s["timed_out"]
+    time.sleep(1.2)                         # 1.2 s after that command: still alive
+    assert get(pwm)["duty"] == {3: 400, 4: 1000}
+    time.sleep(2.6)                         # silence longer than the timeout
+    s = get(pwm)
+    assert s["duty"] == {3: 0, 4: 0} and s["timed_out"] and not s["running"]
+    assert s["timeouts"] == min(255, before["timeouts"] + 1)
+    assert levels(pwm) == (0, 0)
+    recs, _ = drain(pwm)
+    hits = [r for r in recs if r.type == REC_STATE and r.fields["kind"] == ST_PWM_TIMEOUT]
+    assert len(hits) == 1 and hits[0].fields["ports"] == [3, 4] and hits[0].fields["timeout_s"] == 2
+    # The next duty clears the flag and PWM runs again.
+    s = parse(set_duty(pwm, 3, 500)[2])
+    assert s["running"] and not s["timed_out"]
+
+
+def test_static_output_is_not_subject_to_the_timeout(pwm):
+    set_timeout(pwm, 1)
+    assert pwm.command(SET_DIGITAL_OUT_CMD, bytes([3, 1]))[0] == 0     # static HIGH
+    assert set_duty(pwm, 4, 300)[0] == 0                                # PWM
+    time.sleep(2.2)
+    s = get(pwm)
+    assert s["duty"] == {3: 1000, 4: 0} and s["timed_out"]
+    assert levels(pwm) == (1, 0)
+
+
+def test_timeout_0_means_no_timeout(pwm):
+    set_timeout(pwm, 1)
+    set_timeout(pwm, 0)
+    assert set_duty(pwm, 3, 250)[0] == 0
+    time.sleep(2.5)
+    s = get(pwm)
+    assert s["duty"][3] == 250 and s["running"] and not s["timed_out"]

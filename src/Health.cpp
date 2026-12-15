@@ -1,4 +1,5 @@
 #include "Health.h"
+#include "DioPair.h"
 
 namespace Health {
 
@@ -641,6 +642,9 @@ void watchdogBegin() {
 }
 
 void watchdogKick() {
+  // Every path that keeps the controller alive also enforces the PWM host
+  // timeout (DioPair.h), the long blocking operations included. Main context.
+  DioPair::checkHostTimeout();
   if (!wd_armed_ || wd_starve_) return;  // starve test lives HERE so every kick path honours it
   uint16_t before = (uint16_t)(WDOG3_CNT & 0xFFFF);   // ticks since the previous effective refresh
   rtwdogRefresh();

@@ -893,15 +893,18 @@ bit0 of the reply says whether this board has the ports. Details and limits:
 
 | Command | Request | Reply |
 |---|---|---|
-| `GET_DIO34_PWM` | `[01 92]` | state, 14 bytes |
+| `GET_DIO34_PWM` | `[01 92]` | state, 16 bytes |
 | `SET_DIO34_PWM` | `[04 93 channel duty]`: duty of port 3 or 4 (u16, thousandths, 0-1000) | state |
 | `SET_DIO34_PWM` | `[05 93 period_us]`: period of both ports (u32, 100-1,000,000 us = 10 kHz-1 Hz) | state |
 | `SET_DIO34_PWM` | `[08 93 channel duty period_us]`: both; nothing is applied when either is out of range | state |
+| `SET_DIO34_PWM` | `[02 93 timeout_s]`: host timeout in seconds (u8, 0 = off); allowed in every mode | state |
 
 State, little-endian: `ver` u8 (`1`), `flags` u8 (bit0 the build drives the
-ports, bit1 the pair is in output mode, bit2 the timer runs), `duty3` u16,
+ports, bit1 the pair is in output mode, bit2 the timer runs, bit3 a duty was
+dropped by the host timeout and none was set since), `duty3` u16,
 `duty4` u16, `period_us` u32, `periods` u32 (periods started since boot, for
-checking the frequency).
+checking the frequency), `timeout_s` u8, `timeouts` u8 (drops since boot,
+saturating at 255).
 
 - The period is 1000 us (1 kHz) after a reset and is shared by both ports.
   Both go HIGH at the start of the period.
@@ -916,8 +919,20 @@ checking the frequency).
   is about 1 %.
 - PWM stops and both duties return to 0 when the pair goes back to inputs
   and at a reset. Stopping the display does not touch it.
-- **There is no host timeout.** A heater stays at its duty if the host goes
-  away or crashes. Do not leave a heater unattended on this command yet.
+- **Host timeout, 30 s after a reset.** A duty set with `SET_DIO34_PWM`
+  (anything above 0, 1000 included) drops to 0 when the controller has
+  received no command from any host, on USB or Ethernet, for `timeout_s`.
+  A complete command counts when it arrives, and so do bytes that really
+  move in a file transfer, so a host that polls anything at all keeps the
+  output alive (and so does any second client); a host that only listens
+  does not. A stalled transfer, or a command that keeps the controller busy
+  longer than the timeout (formatting the SD card), does not renew it. The drop sets `flags` bit3, counts in `timeouts` and
+  writes a STATE record of kind 23 (`pwm_timeout`: `code` bit0 port 3, bit1
+  port 4; `arg` the timeout in seconds). The setting is not stored.
+- A level set with `SET_DIGITAL_OUT` is a static output and is **not**
+  dropped by the timeout.
+- The timeout does not cover a host that keeps talking with a wrong duty. A
+  heater that can overheat needs its own thermal cutoff.
 
 Tests: `tests/test_dio34_pwm.py` (no instrument: frequency from the period
 count, duty from reading the pin level).
@@ -1065,7 +1080,8 @@ Record: len u8 (total incl. this byte), type u8, seq u32, t_us u32 (micros()), p
              17 panel_reply_raw (follows every panel_reply: code = byte 0 of that first reply as received, arg = byte 1 | byte 2 << 8),
              20 panel_temp (panel reply tail; t_us = when the value arrived: code = panel (0-based), arg = panel temperature in 0.1 °C, 0 = 0 °C or below, 1022 = 102.2 °C or above; at the period set with 0xD5, 1 Hz per panel by default),
              21 panel_status (panel reply tail: code = panel (0-based), arg bits 6-0 = status flags now (bit0 restarted, bit1 error showing, bit2 error event, bit3 queue drop, bit4 scan fault, bit5 PSRAM missing), bits 14-8 = every flag seen since that panel's previous status record; logged when the flags changed and every 60 s),
-             22 panel_error (panel reply tail, one record per error event: code = panel (0-based), arg bits 7-0 = the error (0 = ERR, 1-99 = PE01-PE99, 100-127 = CE, clamped), bits 15-8 = min(255, error events of any panel that were dropped between the previous panel_error record and this one because 63 were already waiting))
+             22 panel_error (panel reply tail, one record per error event: code = panel (0-based), arg bits 7-0 = the error (0 = ERR, 1-99 = PE01-PE99, 100-127 = CE, clamped), bits 15-8 = min(255, error events of any panel that were dropped between the previous panel_error record and this one because 63 were already waiting)),
+             23 pwm_timeout (Digital IO 3/4 PWM dropped to duty 0 by the host timeout: code bit0 port 3, bit1 port 4; arg = the timeout in seconds),
       sd_slow code byte (ring v2): bits 0-1 = slowest phase of the read (1 seek, 2 body, 3 CRC trailer), bit7 = the read returned an error; threshold 10 ms (was 20 ms)
 ```
 

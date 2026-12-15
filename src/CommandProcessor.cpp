@@ -191,6 +191,7 @@ void CommandProcessor::processCommand() {
                         && !(ar_active_ && ar_source_ == &net_)
       && !(i2c_pending_ && i2c_source_ == &net_)) {
     current_source_ = &net_;
+    DioPair::hostActivity();   // PWM host timeout (DioPair.h): a command arrived. NOT renewed when it ends.
     const ParsedCommand &cmd = net_.command();
     if (cmd.is_bulk) {
       const bool fw_upload = (cmd.cmd == SET_FIRMWARE_FILE_CMD);  // synchronous image upload: 30 s watchdog window
@@ -211,6 +212,7 @@ void CommandProcessor::processCommand() {
                            && !(ar_active_ && ar_source_ == &serial_)
       && !(i2c_pending_ && i2c_source_ == &serial_)) {
     current_source_ = &serial_;
+    DioPair::hostActivity();
     const ParsedCommand &cmd = serial_.command();
     if (cmd.is_bulk) {
       const bool fw_upload = (cmd.cmd == SET_FIRMWARE_FILE_CMD);  // synchronous image upload: 30 s watchdog window
@@ -1029,11 +1031,16 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
     }
 
     case SET_DIO34_PWM_CMD: {
-      // [04 B3 channel duty u16], [05 93 period_us u32] or
+      // [02 93 timeout_s], [04 93 channel duty u16], [05 93 period_us u32] or
       // [08 93 channel duty u16 period_us u32] - see src/DioPair.h "PWM".
       // Everything is checked, then applied in one step (DioPair::setPwm).
+      if (claimed_len == 2) {   // [02 93 timeout_s]: host timeout, 0 = off
+        DioPair::setPwmTimeout(buf[pos]);
+        sendDio34Pwm(command_byte);
+        break;
+      }
       if (claimed_len != 4 && claimed_len != 5 && claimed_len != 8) {
-        current_source_->sendResponse(command_byte, 1, "Expected [04 93 channel duty16], [05 93 period32] or [08 93 channel duty16 period32]");
+        current_source_->sendResponse(command_byte, 1, "Expected [02 93 timeout], [04 93 channel duty16], [05 93 period32] or [08 93 channel duty16 period32]");
         break;
       }
       const bool has_duty   = claimed_len != 5;
@@ -1948,22 +1955,26 @@ void CommandProcessor::handleGetPanelTail(uint8_t command_byte, bool one_panel, 
   current_source_->sendResponse(command_byte, 0, payload, (size_t)(p - payload));
 }
 
-// GET_DIO34_PWM (0x92) reply, also the reply of SET_DIO34_PWM (0x93). 14 bytes,
+// GET_DIO34_PWM (0x92) reply, also the reply of SET_DIO34_PWM (0x93). 16 bytes,
 // little-endian: ver u8 (1), flags u8 (bit0 this build drives the ports,
-// bit1 the pair is in output mode, bit2 the timer runs), duty3 u16, duty4 u16
-// (thousandths), period_us u32, periods u32 (periods started since boot).
+// bit1 the pair is in output mode, bit2 the timer runs, bit3 a duty was
+// dropped by the host timeout and none was set since), duty3 u16, duty4 u16
+// (thousandths), period_us u32, periods u32 (periods started since boot),
+// timeout_s u8 (0 = off), timeouts u8 (drops since boot, saturating).
 void CommandProcessor::sendDio34Pwm(uint8_t command_byte) {
   const DioPair::PwmState s = DioPair::pwm();
-  uint8_t payload[14];
+  uint8_t payload[16];
   uint8_t *p = payload;
   p = put8(p, 1);
-  p = put8(p, (uint8_t)((DioPair::present() ? 0x01 : 0) |
+  p = put8(p, (uint8_t)((s.timed_out ? 0x08 : 0) | (DioPair::present() ? 0x01 : 0) |
                         (DioPair::mode() == DioPair::kModeOutputs ? 0x02 : 0) |
                         (s.running ? 0x04 : 0)));
   p = put16(p, s.duty[0]);
   p = put16(p, s.duty[1]);
   p = put32(p, s.period_us);
   p = put32(p, s.periods);
+  p = put8(p, s.timeout_s);
+  p = put8(p, s.timeouts);
   current_source_->sendResponse(command_byte, 0, payload, (size_t)(p - payload));
 }
 
@@ -2797,6 +2808,7 @@ void CommandProcessor::serviceDownload() {
   size_t n = (size_t)rd;
 
   size_t sent = dl_source_->sendRaw(chunk, n);
+  if (sent) DioPair::hostActivity();   // bytes the host took: PWM host timeout (DioPair.h)
   dl_remaining_ -= sent;
   if (sent < n) {
     DBG_PRINTF("[cmd] get-pattern-file STALL sent=%lu/%lu, %lu bytes remaining\n",
@@ -2877,6 +2889,7 @@ void CommandProcessor::serviceUpload() {
   static uint8_t chunk[4096];
   size_t want = (ul_remaining_ < sizeof(chunk)) ? (size_t)ul_remaining_ : sizeof(chunk);
   size_t got = ul_source_->readBulkBytes(chunk, want);
+  if (got) DioPair::hostActivity();    // bytes from the host: PWM host timeout (DioPair.h)
   if (got == 0) return;  // nothing new this tick; the checks above cover staleness
 
   if (ul_phase_ == UploadPhase::kWriting) {
@@ -4028,6 +4041,7 @@ bool CommandProcessor::handleSetFirmwareFile(const ParsedCommand &cmd) {
     Health::watchdogKick();  // synchronous upload (30 s idle deadline) in loop() context
     size_t want = (remaining < CHUNK) ? (size_t)remaining : CHUNK;
     size_t got  = current_source_->readBulkBytes(chunk, want);
+    if (got) DioPair::hostActivity();    // bytes from the host: PWM host timeout (DioPair.h)
     if (got > 0) {
       size_t written = f.write(chunk, got);
       if (written != got) {
@@ -4254,6 +4268,7 @@ void CommandProcessor::drainBulkData(uint32_t remaining) {
     Health::watchdogKick();  // up to 15 s of draining in loop() context; deadlines below unchanged
     size_t want = (remaining < sizeof(buf)) ? (size_t)remaining : sizeof(buf);
     size_t got = current_source_->readBulkBytes(buf, want);
+    if (got) DioPair::hostActivity();    // bytes from the host: PWM host timeout (DioPair.h)
     if (got > 0) {
       remaining -= (uint32_t)got;
       t0 = millis();
@@ -4389,6 +4404,7 @@ void CommandProcessor::serviceArchive() {
       memcpy(buf + 30, e.zip_name, e.name_len);
       size_t total = 30u + e.name_len;
       size_t sent = ar_source_->sendRaw(buf, total);
+      if (sent) DioPair::hostActivity();   // bytes the host took: PWM host timeout (DioPair.h)
       if (sent < total) { abortArchive(); return; }
 
       // Hand off to kFileData: open (or fail to open) the entry's file now,
@@ -4419,6 +4435,7 @@ void CommandProcessor::serviceArchive() {
           size_t got = (size_t)rd;
           ar_crc_ = G6::crc32_update(ar_crc_, chunk, got);
           size_t sent = ar_source_->sendRaw(chunk, got);
+          if (sent) DioPair::hostActivity();   // bytes the host took: PWM host timeout (DioPair.h)
           if (sent < got) { abortArchive(); return; }
           ar_file_remaining_ -= (uint32_t)got;
           ar_deadline_ = millis() + kArchiveIdleTimeoutMs;
@@ -4432,6 +4449,7 @@ void CommandProcessor::serviceArchive() {
       // No file open (never opened, or just closed above): zero-pad this tick.
       ar_crc_ = G6::crc32_update(ar_crc_, kZeros, want);
       size_t sent = ar_source_->sendRaw(kZeros, want);
+      if (sent) DioPair::hostActivity();   // bytes the host took: PWM host timeout (DioPair.h)
       if (sent < want) { abortArchive(); return; }
       ar_file_remaining_ -= (uint32_t)want;
       ar_deadline_ = millis() + kArchiveIdleTimeoutMs;
@@ -4449,6 +4467,7 @@ void CommandProcessor::serviceArchive() {
       dd[12]=(uint8_t)e.file_size;      dd[13]=(uint8_t)(e.file_size>>8);
       dd[14]=(uint8_t)(e.file_size>>16);dd[15]=(uint8_t)(e.file_size>>24);
       size_t sent = ar_source_->sendRaw(dd, sizeof(dd));
+      if (sent) DioPair::hostActivity();   // bytes the host took: PWM host timeout (DioPair.h)
       if (sent < sizeof(dd)) { abortArchive(); return; }
 
       ++ar_entry_idx_;
@@ -4480,6 +4499,7 @@ void CommandProcessor::serviceArchive() {
       memcpy(buf + 46, e.zip_name, e.name_len);
       size_t total = 46u + e.name_len;
       size_t sent = ar_source_->sendRaw(buf, total);
+      if (sent) DioPair::hostActivity();   // bytes the host took: PWM host timeout (DioPair.h)
       if (sent < total) { abortArchive(); return; }
 
       ++ar_entry_idx_;
@@ -4498,6 +4518,7 @@ void CommandProcessor::serviceArchive() {
       eocd[16]=(uint8_t)ar_cd_offset_;    eocd[17]=(uint8_t)(ar_cd_offset_>>8);
       eocd[18]=(uint8_t)(ar_cd_offset_>>16);eocd[19]=(uint8_t)(ar_cd_offset_>>24);
       size_t sent = ar_source_->sendRaw(eocd, sizeof(eocd));
+      if (sent) DioPair::hostActivity();   // bytes the host took: PWM host timeout (DioPair.h)
       if (sent < sizeof(eocd)) { abortArchive(); return; }
 
       DBG_PRINTF("[cmd] get-sd-archive complete: %u files\n", (unsigned)ar_entry_count_);

@@ -69,8 +69,25 @@
 //     value in the running period). A new period restarts the period.
 //   - PWM stops, and both duties return to 0, when the pair goes back to
 //     inputs (mode 0) and at a reset. STOP_DISPLAY and ALL_OFF do not touch
-//     it. THERE IS NO HOST TIMEOUT: a heater stays at its duty if the host
-//     goes away. Add one before a heater is left unattended.
+//     it.
+//   - HOST TIMEOUT. A duty set with SET_DIO34_PWM (any value above 0,
+//     1000 included) is dropped to 0 when the controller has received no
+//     command from any host, on USB or Ethernet, for the timeout:
+//     kPwmTimeoutDefaultS after a reset, settable 1..255 s, 0 = no timeout.
+//     Counted as "heard from a host": a complete command when it ARRIVES
+//     (accepted or refused), and bytes that really move in a file transfer.
+//     A transfer that stalls and a command that keeps the controller busy
+//     longer than the timeout (formatting the SD card) do not renew it: the
+//     duty drops during them. The check runs with every watchdog refresh,
+//     so also inside those long operations. A host that polls anything
+//     keeps the output alive; any second client does too. The drop sets a
+//     flag (cleared by the next accepted SET_DIO34_PWM duty or a mode
+//     change), counts, and writes STATE kind ST_PWM_TIMEOUT to the telemetry
+//     ring. A level set with SET_DIGITAL_OUT is NOT subject to the timeout:
+//     it is a static output as before. The timeout does not protect against
+//     a host that keeps talking with a stuck duty, or against a controller
+//     that hangs before its watchdog resets it (about a second); a heater
+//     that can overheat needs its own thermal cutoff.
 #pragma once
 
 #include <Arduino.h>
@@ -124,12 +141,16 @@ constexpr uint32_t kPwmPeriodMinUs     = 100;       // 10 kHz
 constexpr uint32_t kPwmPeriodMaxUs     = 1000000;   // 1 Hz
 constexpr uint32_t kPwmPeriodDefaultUs = 1000;      // 1 kHz
 constexpr uint16_t kPwmDutyMax         = 1000;
+constexpr uint8_t  kPwmTimeoutDefaultS = 30;        // host timeout after a reset; 0 = off
 
 struct PwmState {
   uint32_t period_us;
   uint16_t duty[2];   // port 3, port 4, thousandths
   bool     running;   // the timer runs (a port has a duty between 1 and 999)
   uint32_t periods;   // periods started since boot (wraps); for checking the frequency
+  uint8_t  timeout_s; // host timeout, 0 = off
+  bool     timed_out; // a duty was dropped by the host timeout and none was set since
+  uint8_t  timeouts;  // drops since boot, saturating at 255
 };
 PwmState pwm();
 
@@ -138,6 +159,16 @@ PwmState pwm();
 // with the old duty. `set_duty` false: `port` and `duty` are ignored;
 // `set_period` false: `period_us` is ignored.
 const char *setPwm(bool set_duty, uint8_t port, uint16_t duty, bool set_period, uint32_t period_us);
+
+// Host timeout in seconds, 0 = off. Allowed in every mode. Setting it also
+// counts as host activity.
+void setPwmTimeout(uint8_t seconds);
+// A host command arrived, or transfer bytes moved (CommandProcessor).
+void hostActivity();
+// Drop the watched duties when the host timeout has passed. Main context
+// only. Called with every watchdog refresh (Health::watchdogKick), so it
+// also runs inside operations that block the main loop.
+void checkHostTimeout();
 
 // Main loop: move queued edges into the telemetry ring; end a throttle gap.
 void service();

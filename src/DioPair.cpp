@@ -46,6 +46,12 @@ bool     pwm_inited_    = false;
 volatile uint32_t pwm_off_[2] = { 0, 0 };
 volatile uint32_t pwm_top_    = kPwmPeriodDefaultUs * kPwmCountsPerUs - 1;   // compare 1
 volatile uint32_t pwm_periods_ = 0;
+// Host timeout (DioPair.h). Main loop only.
+uint8_t  pwm_timeout_s_  = kPwmTimeoutDefaultS;
+bool     pwm_watched_[2] = { false, false };   // duty above 0 set with SET_DIO34_PWM
+bool     pwm_timed_out_  = false;
+uint8_t  pwm_timeouts_   = 0;
+uint32_t host_ms_        = 0;                  // millis() of the last host activity
 
 // The level of both ports follows from the count alone, so a late or merged
 // interrupt cannot leave a port at the wrong level for a period.
@@ -141,6 +147,26 @@ void pwmReset() {
   pwmStopTimer();
   pwm_duty_[0] = pwm_duty_[1] = 0;
   pwm_off_[0] = pwm_off_[1] = 0;
+  pwm_watched_[0] = pwm_watched_[1] = false;
+  pwm_timed_out_ = false;
+}
+
+// Main loop. Drop every duty that SET_DIO34_PWM set when no host was heard.
+void pwmCheckTimeout() {
+  if (!pwm_watched_[0] && !pwm_watched_[1]) return;
+  if (pwm_timeout_s_ == 0) return;
+  if ((uint32_t)(millis() - host_ms_) < (uint32_t)pwm_timeout_s_ * 1000u) return;
+  uint8_t dropped = 0;
+  for (uint8_t i = 0; i < 2; ++i) {
+    if (!pwm_watched_[i]) continue;
+    pwm_duty_[i] = 0;
+    pwm_watched_[i] = false;
+    dropped |= (uint8_t)(1u << i);
+  }
+  pwmApply(false);
+  pwm_timed_out_ = true;
+  if (pwm_timeouts_ != 0xFF) ++pwm_timeouts_;
+  Telemetry::state(Telemetry::ST_PWM_TIMEOUT, dropped, pwm_timeout_s_);
 }
 
 uint8_t edgeSel(uint8_t idx) { return (edges_ >> (2 * idx)) & 0x03; }
@@ -277,6 +303,7 @@ const char *setOutput(uint8_t port, bool high) {
   if (mode_ != kModeOutputs) return "Digital IO 3/4 are inputs - SET_DIO34 (0xAE) mode 1 first";
   // A static level is duty 0 or full: it also ends PWM on this port.
   pwm_duty_[port - 3] = high ? kPwmDutyMax : 0;
+  pwm_watched_[port - 3] = false;   // a static output: not subject to the host timeout
   pwmApply(false);
   return nullptr;
 }
@@ -288,6 +315,9 @@ PwmState pwm() {
   s.duty[1]   = pwm_duty_[1];
   s.running   = pwm_running_;
   s.periods   = pwm_periods_;
+  s.timeout_s = pwm_timeout_s_;
+  s.timed_out = pwm_timed_out_;
+  s.timeouts  = pwm_timeouts_;
   return s;
 }
 
@@ -298,10 +328,23 @@ const char *setPwm(bool set_duty, uint8_t port, uint16_t duty, bool set_period, 
   if (mode_ != kModeOutputs) return "Digital IO 3/4 are inputs - SET_DIO34 (0xAE) mode 1 first";
   const bool new_period = set_period && period_us != pwm_period_us_;
   if (new_period) pwm_period_us_ = period_us;
-  if (set_duty) pwm_duty_[port - 3] = duty;
+  if (set_duty) {
+    pwm_duty_[port - 3] = duty;
+    pwm_watched_[port - 3] = duty != 0;
+    pwm_timed_out_ = false;
+    host_ms_ = millis();
+  }
   pwmApply(new_period);
   return nullptr;
 }
+
+void setPwmTimeout(uint8_t seconds) {
+  pwm_timeout_s_ = seconds;
+  host_ms_ = millis();
+}
+
+void hostActivity() { host_ms_ = millis(); }
+void checkHostTimeout() { pwmCheckTimeout(); }
 
 void service() {
   // Idle cost: three loads and compares.
@@ -326,7 +369,10 @@ uint8_t  edges() { return 0; }
 uint8_t  level(uint8_t) { return 0; }
 uint16_t overflowEpisodes() { return 0; }
 const char *setOutput(uint8_t, bool) { return "this board has no Digital IO 3/4"; }
-PwmState pwm() { return PwmState{ kPwmPeriodDefaultUs, { 0, 0 }, false, 0 }; }
+PwmState pwm() { return PwmState{ kPwmPeriodDefaultUs, { 0, 0 }, false, 0, kPwmTimeoutDefaultS, false, 0 }; }
+void setPwmTimeout(uint8_t) {}
+void hostActivity() {}
+void checkHostTimeout() {}
 const char *setPwm(bool, uint8_t, uint16_t, bool, uint32_t) { return "this board has no Digital IO 3/4"; }
 void service() {}
 
