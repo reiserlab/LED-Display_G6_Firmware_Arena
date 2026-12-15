@@ -1031,16 +1031,16 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
     }
 
     case SET_DIO34_PWM_CMD: {
-      // [02 93 timeout_s], [04 93 channel duty u16], [05 93 period_us u32] or
-      // [08 93 channel duty u16 period_us u32] - see src/DioPair.h "PWM".
+      // [02 92 timeout_s], [04 92 channel duty u16], [05 92 period_us u32] or
+      // [08 92 channel duty u16 period_us u32] - see src/DioPair.h "PWM".
       // Everything is checked, then applied in one step (DioPair::setPwm).
-      if (claimed_len == 2) {   // [02 93 timeout_s]: host timeout, 0 = off
+      if (claimed_len == 2) {   // [02 92 timeout_s]: host timeout, 0 = off
         DioPair::setPwmTimeout(buf[pos]);
         sendDio34Pwm(command_byte);
         break;
       }
       if (claimed_len != 4 && claimed_len != 5 && claimed_len != 8) {
-        current_source_->sendResponse(command_byte, 1, "Expected [02 93 timeout], [04 93 channel duty16], [05 93 period32] or [08 93 channel duty16 period32]");
+        current_source_->sendResponse(command_byte, 1, "Expected [02 92 timeout], [04 92 channel duty16], [05 92 period32] or [08 92 channel duty16 period32]");
         break;
       }
       const bool has_duty   = claimed_len != 5;
@@ -1955,7 +1955,7 @@ void CommandProcessor::handleGetPanelTail(uint8_t command_byte, bool one_panel, 
   current_source_->sendResponse(command_byte, 0, payload, (size_t)(p - payload));
 }
 
-// GET_DIO34_PWM (0x92) reply, also the reply of SET_DIO34_PWM (0x93). 16 bytes,
+// GET_DIO34_PWM (0x93) reply, also the reply of SET_DIO34_PWM (0x92). 16 bytes,
 // little-endian: ver u8 (1), flags u8 (bit0 this build drives the ports,
 // bit1 the pair is in output mode, bit2 the timer runs, bit3 a duty was
 // dropped by the host timeout and none was set since), duty3 u16, duty4 u16

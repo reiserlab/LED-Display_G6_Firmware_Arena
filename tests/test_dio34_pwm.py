@@ -1,4 +1,4 @@
-"""PWM on "Digital IO 3/4 (5V)" (GET_DIO34_PWM 0x92 / SET_DIO34_PWM 0x93, src/DioPair.h "PWM").
+"""PWM on "Digital IO 3/4 (5V)" (GET_DIO34_PWM 0x93 / SET_DIO34_PWM 0x92, src/DioPair.h "PWM").
 
 Instrument-free: the frequency is checked with the firmware's count of started
 periods against the host clock, and the duty by reading the pin level
@@ -213,7 +213,7 @@ def test_going_back_to_inputs_stops_pwm(pwm):
 
 
 def test_period_and_duty_in_one_request(pwm):
-    """[08 93 ...] with duty 0 ends PWM: the new period never runs with the old duty."""
+    """[08 92 ...] with duty 0 ends PWM: the new period never runs with the old duty."""
     assert set_both(pwm, 3, 900, 1000)[0] == 0
     s = parse(set_both(pwm, 3, 0, 1000000)[2])       # 1 s period: an old-duty pulse would be HIGH for 0.9 s
     assert s["duty"][3] == 0 and s["period_us"] == 1000000 and not s["running"]

@@ -882,7 +882,7 @@ was never in a released build without 0xD8. Codec: `tests/panel_tail_codec.py` (
 `parse_one`); tests: `tests/test_panel_tail_codec.py` (no hardware),
 `tests/test_panel_tail.py`.
 
-### PWM on Digital IO 3/4 (`GET_DIO34_PWM` 0x92 / `SET_DIO34_PWM` 0x93)
+### PWM on Digital IO 3/4 (`GET_DIO34_PWM` 0x93 / `SET_DIO34_PWM` 0x92)
 
 Pulse-width modulation on the "Digital IO 3 (5V)" and "Digital IO 4 (5V)"
 BNCs, for slow loads: a heater through a MOSFET, LED power. Only while the
@@ -893,11 +893,11 @@ bit0 of the reply says whether this board has the ports. Details and limits:
 
 | Command | Request | Reply |
 |---|---|---|
-| `GET_DIO34_PWM` | `[01 92]` | state, 16 bytes |
-| `SET_DIO34_PWM` | `[04 93 channel duty]`: duty of port 3 or 4 (u16, thousandths, 0-1000) | state |
-| `SET_DIO34_PWM` | `[05 93 period_us]`: period of both ports (u32, 100-1,000,000 us = 10 kHz-1 Hz) | state |
-| `SET_DIO34_PWM` | `[08 93 channel duty period_us]`: both; nothing is applied when either is out of range | state |
-| `SET_DIO34_PWM` | `[02 93 timeout_s]`: host timeout in seconds (u8, 0 = off); allowed in every mode | state |
+| `GET_DIO34_PWM` | `[01 93]` | state, 16 bytes |
+| `SET_DIO34_PWM` | `[04 92 channel duty]`: duty of port 3 or 4 (u16, thousandths, 0-1000) | state |
+| `SET_DIO34_PWM` | `[05 92 period_us]`: period of both ports (u32, 100-1,000,000 us = 10 kHz-1 Hz) | state |
+| `SET_DIO34_PWM` | `[08 92 channel duty period_us]`: both; nothing is applied when either is out of range | state |
+| `SET_DIO34_PWM` | `[02 92 timeout_s]`: host timeout in seconds (u8, 0 = off); allowed in every mode | state |
 
 State, little-endian: `ver` u8 (`1`), `flags` u8 (bit0 the build drives the
 ports, bit1 the pair is in output mode, bit2 the timer runs, bit3 a duty was

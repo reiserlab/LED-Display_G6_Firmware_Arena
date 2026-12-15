@@ -6,7 +6,7 @@
 //   mode 1  both programmable outputs, driven with SET_DIGITAL_OUT (0xAA)
 //           channel 3 / 4
 // In mode 1 each port is either static (SET_DIGITAL_OUT) or pulse-width
-// modulated (SET_DIO34_PWM 0x93, "PWM" below).
+// modulated (SET_DIO34_PWM 0x92, "PWM" below).
 // There is no frame-scan or panel-trigger role here: frame scan stays on
 // Digital IO 1 and the panel trigger route on Digital IO 2 (CommandProcessor
 // DioRole). Boards without the ports (arena_12-18) report present() == false.

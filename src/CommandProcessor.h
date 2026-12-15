@@ -357,7 +357,7 @@ class CommandProcessor {
   void handleVerifyPanel(const ParsedCommand &cmd);      // g6-verify-panel (0xC9) — CRC running app flash
   void handlePanelInventoryScan(uint8_t action);  // panel-inventory-scan (0xD0)
   void handleGetPanelInventory(uint8_t first);     // get-panel-inventory (0xD1)
-  void sendDio34Pwm(uint8_t command_byte);  // 0x92 reply, also sent by 0x93 (src/DioPair.h "PWM")
+  void sendDio34Pwm(uint8_t command_byte);  // 0x93 reply, also sent by 0x92 (src/DioPair.h "PWM")
   void handleGetPanelTail(uint8_t command_byte, bool one_panel, uint8_t panel_number);  // 0xD8 (src/PanelReply.h "REPLY TAIL")
   void handleGetPanelDiag(uint8_t panel_number);   // 0xD6: diagnostics record of one panel
   void sendInventoryPage(uint8_t echo_cmd, uint8_t first);
