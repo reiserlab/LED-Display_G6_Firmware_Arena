@@ -919,7 +919,7 @@ saturating at 255).
   is about 1 %.
 - PWM stops and both duties return to 0 when the pair goes back to inputs
   and at a reset. Stopping the display does not touch it.
-- **Host timeout, 30 s after a reset.** A duty set with `SET_DIO34_PWM`
+- **Host timeout, 10 s after a reset.** A duty set with `SET_DIO34_PWM`
   (anything above 0, 1000 included) drops to 0 when the controller has
   received no command from any host, on USB or Ethernet, for `timeout_s`.
   A complete command counts when it arrives, and so do bytes that really

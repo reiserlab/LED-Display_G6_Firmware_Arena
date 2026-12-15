@@ -42,7 +42,7 @@ SET_DIGITAL_OUT_CMD         = 0xAA   # [03 AA ch state] drive "Digital IO 1/2 (5
 GET_DIGITAL_OUT_CMD         = 0xAB   # [01 AB] returns Digital IO 1 and 2 data-pin state as two bytes
 SET_DIO34_CMD               = 0xAE   # [03 AE mode edges] Digital IO 3/4 pair: mode 0 inputs / 1 outputs; edges bits 1:0 port 3, 3:2 port 4 (0 off, 1 rising, 2 falling, 3 both)
 GET_DIO34_PWM_CMD           = 0x92   # [01 92] returns [ver, flags (bit0 present, bit1 output mode, bit2 timer running, bit3 dropped by host timeout), duty3 u16, duty4 u16, period_us u32, periods u32, timeout_s u8, timeouts u8] (feature bit 9)
-SET_DIO34_PWM_CMD           = 0x93   # [04 93 ch duty16] / [05 93 period_us32] / [08 93 ch duty16 period_us32] / [02 93 timeout_s] (host timeout, default 30 s, 0 = off); duty in thousandths, period 100..1000000 us; SET_DIO34 mode 1 only; reply as 0x92
+SET_DIO34_PWM_CMD           = 0x93   # [04 93 ch duty16] / [05 93 period_us32] / [08 93 ch duty16 period_us32] / [02 93 timeout_s] (host timeout, default 10 s, 0 = off); duty in thousandths, period 100..1000000 us; SET_DIO34 mode 1 only; reply as 0x92
 GET_DIO34_CMD               = 0xAF   # [01 AF] returns [flags (bit0 present, bit1 edges being recorded), mode, edges, level3, level4, overflow_episodes u16 LE]
 SET_DIO_ROLE_CMD            = 0xAC   # [03 AC port role] 0=off 1=in_trigger 2=out_programmable 3=out_debug_framescan
 GET_DIO_ROLE_CMD            = 0xAD   # [01 AD] returns [role1, level1, role2, level2]

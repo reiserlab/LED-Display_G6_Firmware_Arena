@@ -141,7 +141,7 @@ constexpr uint32_t kPwmPeriodMinUs     = 100;       // 10 kHz
 constexpr uint32_t kPwmPeriodMaxUs     = 1000000;   // 1 Hz
 constexpr uint32_t kPwmPeriodDefaultUs = 1000;      // 1 kHz
 constexpr uint16_t kPwmDutyMax         = 1000;
-constexpr uint8_t  kPwmTimeoutDefaultS = 30;        // host timeout after a reset; 0 = off
+constexpr uint8_t  kPwmTimeoutDefaultS = 10;        // host timeout after a reset; 0 = off
 
 struct PwmState {
   uint32_t period_us;

@@ -9,7 +9,7 @@ logic analyzer on the BNC.
 NOTHING should be connected to the two BNCs that must not be switched: the
 tests drive both ports. Boards without the ports and firmware without feature
 bit 9 skip the file. Every test leaves the pair as inputs (the boot state), the
-period at 1000 us and the host timeout at 30 s. The file is part of the ordinary suite: do not run the
+period at 1000 us and the host timeout at 10 s. The file is part of the ordinary suite: do not run the
 suite with a load on these BNCs that must stay off.
 
 Run this file alone against a bench controller:
@@ -38,7 +38,7 @@ from .test_telemetry import drain, enable
 MODE_INPUTS, MODE_OUTPUTS = 0, 1
 FLAG_PRESENT, FLAG_OUTPUTS, FLAG_RUNNING, FLAG_TIMED_OUT = 0x01, 0x02, 0x04, 0x08
 DEFAULT_PERIOD_US = 1000
-DEFAULT_TIMEOUT_S = 30
+DEFAULT_TIMEOUT_S = 10
 REPLY_LEN = 16
 
 
