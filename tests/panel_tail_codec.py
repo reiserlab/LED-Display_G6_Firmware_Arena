@@ -11,6 +11,7 @@ draft 2). Used by the offline tests and by tools that read raw panel replies.
     bits 1-0    unused
 """
 
+import struct
 from typing import NamedTuple
 
 NOTHING, TEMP, STATUS, ERROR, UNKNOWN, REJECTED = range(6)
@@ -75,3 +76,102 @@ def decode(w: int) -> TailMessage:
 
 def status_flag_names(flags: int) -> list:
     return [name for bit, name in STATUS_FLAG_NAMES.items() if flags & bit]
+
+
+# --- GET_PANEL_TAIL (0xD8) replies -----------------------------------------
+
+SNAPSHOT_VER = 1
+TEMP_NONE = 0xFFFF
+STATUS_NONE = 0xFF
+ERROR_NONE = 0xFF
+AGE_NONE = 0xFFFFFFFF
+TABLE_AGE_NONE = 0xFF
+TABLE_AGE_MAX = 254          # 25.4 s or more
+TABLE_HEADER_LEN = 4
+TABLE_RECORD_LEN = 4
+ONE_PANEL_LEN = 41
+TABLE_FLAG_CHECK_ON = 0x01
+TABLE_FLAG_LOGGING = 0x02
+PANEL_FLAG_ADDRESSED = 0x01
+PANEL_FLAG_ABSENT = 0x02
+
+
+def error_name(code):
+    """Glyph a panel shows for an error event code (None = no event)."""
+    if code is None:
+        return None
+    if code == 0:
+        return "ERR"
+    return f"PE{code:02d}" if code < 100 else "CE"
+
+
+def parse_table(payload: bytes) -> dict:
+    """Reply to [01 D8]: the latest temperature, status flags and age of every panel.
+
+    A panel's `temp_c`, `flags` and `temp_age_s` are None while it has not
+    sent that value. `temp_age_s` of 25.4 means 25.4 s or more.
+    """
+    payload = bytes(payload)
+    if len(payload) < TABLE_HEADER_LEN:
+        raise ValueError(f"panel tail table: {len(payload)} bytes, expected at least {TABLE_HEADER_LEN}")
+    ver, flags, period, panels = payload[:TABLE_HEADER_LEN]
+    if ver != SNAPSHOT_VER:
+        raise ValueError(f"panel tail table: version {ver}, expected {SNAPSHOT_VER}")
+    panels_max, rest = divmod(len(payload) - TABLE_HEADER_LEN, TABLE_RECORD_LEN)
+    if rest:
+        raise ValueError(f"panel tail table: {len(payload)} bytes is not {TABLE_HEADER_LEN} + {TABLE_RECORD_LEN} per panel")
+    if panels > panels_max:
+        raise ValueError(f"panel tail table: {panels} panels addressed, {panels_max} records")
+    rows = []
+    for i in range(panels_max):
+        temp, status, age = struct.unpack_from("<HBB", payload, TABLE_HEADER_LEN + TABLE_RECORD_LEN * i)
+        if (temp == TEMP_NONE) != (age == TABLE_AGE_NONE):
+            raise ValueError(f"panel tail table: panel {i + 1} has temperature {temp:#06x} with age {age:#04x}")
+        rows.append({
+            "panel": i + 1,
+            "temp_c": None if temp == TEMP_NONE else temp / 10.0,
+            "flags": None if status == STATUS_NONE else status,
+            "flag_names": [] if status == STATUS_NONE else status_flag_names(status),
+            "temp_age_s": None if age == TABLE_AGE_NONE else age / 10.0,
+        })
+    return {
+        "ver": ver,
+        "check_on": bool(flags & TABLE_FLAG_CHECK_ON),
+        "logging": bool(flags & TABLE_FLAG_LOGGING),
+        "temp_period": period,
+        "panels": panels,
+        "panels_max": panels_max,
+        "rows": rows,
+    }
+
+
+def parse_one(payload: bytes) -> dict:
+    """Reply to [02 D8 panel]: one panel's latest values, their ages (ms) and counts."""
+    payload = bytes(payload)
+    if len(payload) != ONE_PANEL_LEN:
+        raise ValueError(f"panel tail record: {len(payload)} bytes, expected {ONE_PANEL_LEN}")
+    (ver, panel, flags, temp, status, err, temp_age, status_age, err_age,
+     accepted, rejected, stale, unknown, error_events, match) = struct.unpack("<BBBHBBIIIIIIIHI", payload)
+    if ver != SNAPSHOT_VER:
+        raise ValueError(f"panel tail record: version {ver}, expected {SNAPSHOT_VER}")
+    error_code = None if err == ERROR_NONE else err
+    return {
+        "ver": ver,
+        "panel": panel,
+        "addressed": bool(flags & PANEL_FLAG_ADDRESSED),
+        "absent": bool(flags & PANEL_FLAG_ABSENT),
+        "temp_c": None if temp == TEMP_NONE else temp / 10.0,
+        "flags": None if status == STATUS_NONE else status,
+        "flag_names": [] if status == STATUS_NONE else status_flag_names(status),
+        "error_code": error_code,
+        "error_name": error_name(error_code),
+        "temp_age_ms": None if temp_age == AGE_NONE else temp_age,
+        "status_age_ms": None if status_age == AGE_NONE else status_age,
+        "error_age_ms": None if err_age == AGE_NONE else err_age,
+        "accepted": accepted,
+        "rejected": rejected,
+        "stale": stale,
+        "unknown": unknown,
+        "error_events": error_events,
+        "match": match,
+    }
