@@ -41,6 +41,8 @@ GET_TELEMETRY_BLOCK_CMD     = 0xA9   # [08 A9 ack_seq(u32) max_bytes(u16) flags]
 SET_DIGITAL_OUT_CMD         = 0xAA   # [03 AA ch state] drive "Digital IO 1/2 (5V)" BNC (role-gated, #135)
 GET_DIGITAL_OUT_CMD         = 0xAB   # [01 AB] returns Digital IO 1 and 2 data-pin state as two bytes
 SET_DIO34_CMD               = 0xAE   # [03 AE mode edges] Digital IO 3/4 pair: mode 0 inputs / 1 outputs; edges bits 1:0 port 3, 3:2 port 4 (0 off, 1 rising, 2 falling, 3 both)
+GET_DIO34_PWM_CMD           = 0x92   # [01 92] returns [ver, flags (bit0 present, bit1 output mode, bit2 timer running), duty3 u16, duty4 u16, period_us u32, periods u32] (feature bit 9)
+SET_DIO34_PWM_CMD           = 0x93   # [04 93 ch duty16] / [05 93 period_us32] / [08 93 ch duty16 period_us32]; duty in thousandths, period 100..1000000 us; SET_DIO34 mode 1 only; reply as 0x92
 GET_DIO34_CMD               = 0xAF   # [01 AF] returns [flags (bit0 present, bit1 edges being recorded), mode, edges, level3, level4, overflow_episodes u16 LE]
 SET_DIO_ROLE_CMD            = 0xAC   # [03 AC port role] 0=off 1=in_trigger 2=out_programmable 3=out_debug_framescan
 GET_DIO_ROLE_CMD            = 0xAD   # [01 AD] returns [role1, level1, role2, level2]
@@ -81,6 +83,7 @@ FEATURE_PANEL_REPLY_CHECK = 3
 FEATURE_MODE4_INPUT     = 4   # trial-params param[12]: Mode 4 loop input
 FEATURE_PANEL_DIAG      = 6   # 0xD6 panel diagnostics query
 FEATURE_AI_CAL_SHORT_SPAN = 7   # 0xA6 commit takes a method byte (Analog Out loopback, short span)
+FEATURE_DIO34_PWM       = 9   # 0x92/0x93 PWM on Digital IO 3/4
 FEATURE_PANEL_TAIL      = 8   # panel reply tail: 0xD8 latest values, telemetry kinds 20-22, 0xD5 takes an optional period byte
 FEATURE_PSRAM_DUTY      = 5   # 0x3A takes [index u16, duty u8]; without it the firmware ignores a duty byte
 

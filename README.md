@@ -882,6 +882,46 @@ was never in a released build without 0xD8. Codec: `tests/panel_tail_codec.py` (
 `parse_one`); tests: `tests/test_panel_tail_codec.py` (no hardware),
 `tests/test_panel_tail.py`.
 
+### PWM on Digital IO 3/4 (`GET_DIO34_PWM` 0x92 / `SET_DIO34_PWM` 0x93)
+
+Pulse-width modulation on the "Digital IO 3 (5V)" and "Digital IO 4 (5V)"
+BNCs, for slow loads: a heater through a MOSFET, LED power. Only while the
+pair is in output mode (`SET_DIO34` 0xAE mode 1). Hosts gate on feature bit 9
+(`dio34_pwm`) of the `GET_CONTROLLER_INFO` (0xC2) feature bitmap; `flags`
+bit0 of the reply says whether this board has the ports. Details and limits:
+`src/DioPair.h` ("PWM").
+
+| Command | Request | Reply |
+|---|---|---|
+| `GET_DIO34_PWM` | `[01 92]` | state, 14 bytes |
+| `SET_DIO34_PWM` | `[04 93 channel duty]`: duty of port 3 or 4 (u16, thousandths, 0-1000) | state |
+| `SET_DIO34_PWM` | `[05 93 period_us]`: period of both ports (u32, 100-1,000,000 us = 10 kHz-1 Hz) | state |
+| `SET_DIO34_PWM` | `[08 93 channel duty period_us]`: both; nothing is applied when either is out of range | state |
+
+State, little-endian: `ver` u8 (`1`), `flags` u8 (bit0 the build drives the
+ports, bit1 the pair is in output mode, bit2 the timer runs), `duty3` u16,
+`duty4` u16, `period_us` u32, `periods` u32 (periods started since boot, for
+checking the frequency).
+
+- The period is 1000 us (1 kHz) after a reset and is shared by both ports.
+  Both go HIGH at the start of the period.
+- Duty 0 is a static LOW and 1000 a static HIGH. `SET_DIGITAL_OUT` (0xAA) on
+  channel 3 or 4 is the same as duty 0 or 1000, so it ends PWM on that port.
+- A new duty takes effect at once; a new period restarts the period.
+- The Teensy pins of these ports have no hardware PWM, so the edges are
+  written in a timer interrupt (GPT1, 24 MHz). An edge is normally late by
+  well under 1 us. A HIGH or LOW time shorter than about 1 us (duty 1 or 999
+  at 1 kHz, more steps at a shorter period) is not accurate and can be
+  skipped. At 10 kHz one duty step is 0.1 us, so the useful resolution there
+  is about 1 %.
+- PWM stops and both duties return to 0 when the pair goes back to inputs
+  and at a reset. Stopping the display does not touch it.
+- **There is no host timeout.** A heater stays at its duty if the host goes
+  away or crashes. Do not leave a heater unattended on this command yet.
+
+Tests: `tests/test_dio34_pwm.py` (no instrument: frequency from the period
+count, duty from reading the pin level).
+
 ### Panel diagnostics query (`GET_PANEL_DIAG` 0xD6)
 
 Asks **one** panel for its diagnostics record (temperature and counters).

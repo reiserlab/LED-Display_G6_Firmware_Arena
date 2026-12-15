@@ -1028,6 +1028,39 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       break;
     }
 
+    case SET_DIO34_PWM_CMD: {
+      // [04 B3 channel duty u16], [05 93 period_us u32] or
+      // [08 93 channel duty u16 period_us u32] - see src/DioPair.h "PWM".
+      // Everything is checked, then applied in one step (DioPair::setPwm).
+      if (claimed_len != 4 && claimed_len != 5 && claimed_len != 8) {
+        current_source_->sendResponse(command_byte, 1, "Expected [04 93 channel duty16], [05 93 period32] or [08 93 channel duty16 period32]");
+        break;
+      }
+      const bool has_duty   = claimed_len != 5;
+      const bool has_period = claimed_len != 4;
+      const uint8_t *q = buf + pos;
+      uint8_t  channel = 0;
+      uint16_t duty = 0;
+      uint32_t period = 0;
+      if (has_duty) {
+        channel = q[0];
+        duty = (uint16_t)(q[1] | (q[2] << 8));
+        q += 3;
+      }
+      if (has_period) period = (uint32_t)q[0] | ((uint32_t)q[1] << 8) | ((uint32_t)q[2] << 16) | ((uint32_t)q[3] << 24);
+      const char *err = DioPair::setPwm(has_duty, channel, duty, has_period, period);
+      if (err) {
+        current_source_->sendResponse(command_byte, 1, err);
+        break;
+      }
+      sendDio34Pwm(command_byte);
+      break;
+    }
+
+    case GET_DIO34_PWM_CMD:
+      sendDio34Pwm(command_byte);
+      break;
+
     case GET_DIO_ROLE_CMD: {
       // [01 AD] → [role1, level1, role2, level2]. `level` is a live read of
       // the data pin: the driven latch in output roles, the BNC level (through
@@ -1912,6 +1945,25 @@ void CommandProcessor::handleGetPanelTail(uint8_t command_byte, bool one_panel, 
       p = put8 (p, age);
     }
   }
+  current_source_->sendResponse(command_byte, 0, payload, (size_t)(p - payload));
+}
+
+// GET_DIO34_PWM (0x92) reply, also the reply of SET_DIO34_PWM (0x93). 14 bytes,
+// little-endian: ver u8 (1), flags u8 (bit0 this build drives the ports,
+// bit1 the pair is in output mode, bit2 the timer runs), duty3 u16, duty4 u16
+// (thousandths), period_us u32, periods u32 (periods started since boot).
+void CommandProcessor::sendDio34Pwm(uint8_t command_byte) {
+  const DioPair::PwmState s = DioPair::pwm();
+  uint8_t payload[14];
+  uint8_t *p = payload;
+  p = put8(p, 1);
+  p = put8(p, (uint8_t)((DioPair::present() ? 0x01 : 0) |
+                        (DioPair::mode() == DioPair::kModeOutputs ? 0x02 : 0) |
+                        (s.running ? 0x04 : 0)));
+  p = put16(p, s.duty[0]);
+  p = put16(p, s.duty[1]);
+  p = put32(p, s.period_us);
+  p = put32(p, s.periods);
   current_source_->sendResponse(command_byte, 0, payload, (size_t)(p - payload));
 }
 
