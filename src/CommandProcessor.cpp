@@ -769,6 +769,23 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       break;
     }
 
+    case GET_PANEL_BANK_WINDOWS_CMD:
+      if (claimed_len != 2) {
+        current_source_->sendResponse(command_byte, 1, "Expected [02 DC panel]");
+        break;
+      }
+      handleGetPanelBankWindows(buf[pos]);
+      break;
+
+    case SET_PANEL_BANK_WINDOWS_CMD:
+      if (claimed_len != 13) {
+        current_source_->sendResponse(command_byte, 1,
+                                      "Expected [0D DD first last action mode 4 x u16 ns]");
+        break;
+      }
+      handleSetPanelBankWindows(buf + pos);
+      break;
+
     case GET_PANEL_DIAG_CMD:
       if (claimed_len != 2) {
         current_source_->sendResponse(command_byte, 1, "Expected [02 D6 panel]");
@@ -4239,6 +4256,201 @@ FLASHMEM void CommandProcessor::handleGetPanelDiag(uint8_t panel_number) {
     n += snprintf(msg + n, sizeof(msg) - (size_t)n, "%02x", raw[i]);
   }
   current_source_->sendResponse(GET_PANEL_DIAG_CMD, 1, msg);
+}
+
+FLASHMEM bool CommandProcessor::panelQueryAllowed(uint8_t command_byte) {
+  if (state_ != ArenaState::ALL_OFF) {
+    current_source_->sendResponse(command_byte, CE_DISPLAY_ACTIVE,
+                                  "Stop display before addressing a panel");
+    return false;
+  }
+  if (inventory_.fingerprintActive()) {
+    current_source_->sendResponse(command_byte, 1, "Panel fingerprint sweep in progress");
+    return false;
+  }
+  return true;
+}
+
+// GET_PANEL_BANK_WINDOWS (0xDC): [02 DC panel], panel 1-based. Asks that one
+// panel for its scan configuration (panel command 0x06) and reads the answer
+// in the next transaction, exactly like GET_PANEL_DIAG (same rules: display
+// stopped, one read, only panel firmware that has the command).
+//   status 0: payload = [panel status, 20 payload bytes] (CRC-8 verified and
+//             dropped): format (1), flags, active mode, 4 x u16 LE active
+//             windows in ns, stored mode (0xFF = no stored record), 4 x u16
+//             LE stored windows. Flags: bit0 the scan runs the active table,
+//             bit1 a stored record exists, bit2 active == stored, bit3 active
+//             == build default, bit4 the last store or erase failed.
+//   status 1: an ASCII reason, then for "no valid reply" the 24 bytes in hex.
+FLASHMEM void CommandProcessor::handleGetPanelBankWindows(uint8_t panel_number) {
+  if (panel_number < 1 || panel_number > ArenaRows::panels()) {
+    current_source_->sendResponse(GET_PANEL_BANK_WINDOWS_CMD, 1, "Panel number out of range");
+    return;
+  }
+  if (!panelQueryAllowed(GET_PANEL_BANK_WINDOWS_CMD)) return;
+  uint8_t reply[G6::panel_diag_reply_byte_count];
+  uint8_t raw[G6::panel_diag_read_byte_count];
+  const char *err = "";
+  if (isp_.readPanelRecord((uint8_t)(panel_number - 1), G6::cmd_panel_get_bank_windows,
+                           reply, raw, &err)) {
+    current_source_->sendResponse(GET_PANEL_BANK_WINDOWS_CMD, 0, reply, sizeof(reply) - 1);
+    return;
+  }
+  char msg[24 + 2 * sizeof(raw) + 1];
+  int n = snprintf(msg, sizeof(msg), "%s:", err);
+  for (size_t i = 0; i < sizeof(raw) && n > 0 && (size_t)n + 2 < sizeof(msg); ++i) {
+    n += snprintf(msg + n, sizeof(msg) - (size_t)n, "%02x", raw[i]);
+  }
+  current_source_->sendResponse(GET_PANEL_BANK_WINDOWS_CMD, 1, msg);
+}
+
+// SET_PANEL_BANK_WINDOWS (0xDD): [0D DD first last action mode w0 w1 w2 w3],
+// panels first..last 1-based, windows u16 LE in ns (violet, blue, green,
+// yellow-orange). action 0 = apply in RAM (lost at the panel's next reboot),
+// 1 = apply and store in the panel's flash, 2 = erase the stored record and
+// return to the panel's build default (mode and windows are then ignored by
+// the panel; send zeros). mode 0 = legacy scan, 1 = bank windows.
+// The controller checks the request against the panel's limits (one window
+// at most 45000 ns, the four at most 48000 ns), so a panel never sees a table
+// it would refuse; adds the panel message's check byte; sends the message to
+// every panel of the range; keeps away from the panels while they write flash
+// (actions 1 and 2); then reads every panel back (panel command 0x06) and
+// compares. Blocks for the whole exchange: about 0.1 s for action 0 on 20
+// panels, 0.5 s for a store, up to 2 s more when a panel does not answer the
+// first read (the first store on a panel formats its filesystem, about 1 s).
+//   status 0: payload = [first, last, panels OK, one result byte per panel]:
+//             0 = read back and as requested, 1 = no valid reply (absent
+//             panel, or firmware without the command), 2 = read back but not
+//             as requested, 3 = the panel reports a failed store or erase
+//             (actions 1 and 2), 4 = the panel answered with a non-zero
+//             status, 5 = the panel holds the table but its scan does not
+//             run it yet (flag bit0 clear).
+//             Status 0 says the exchange ran; the host checks "panels OK".
+//   status 1: a refused request (ASCII reason); nothing was sent.
+// After result 1 the panel may still be busy or waiting for a read: send
+// STOP_DISPLAY and read it with 0xDC before using the display.
+// "As requested" is: the scan runs the active table (flag bit0); action 0
+// and 1, active mode and windows equal the request; action 1 also a stored record equal to the request; action 2, no
+// stored record and the active table equal to the panel's build default. Send it only to panels whose firmware has the command: older
+// firmware shows an error glyph (PE04) and reports result 1.
+FLASHMEM void CommandProcessor::handleSetPanelBankWindows(const uint8_t *args) {
+  constexpr uint8_t kCmd = SET_PANEL_BANK_WINDOWS_CMD;
+  constexpr uint32_t kFlashWaitMs  = 400;    // panel: "up to about 200 ms" after a store or erase
+  constexpr uint32_t kApplyWaitMs  = 20;     // RAM only: the scan takes the table before its next frame
+  constexpr uint32_t kRetryWaitMs  = 1500;   // first store on a never-formatted panel: about 1 s
+  constexpr uint32_t kScanRetryWaitMs = 100; // table accepted, the scan has not taken it yet
+  const uint8_t first = args[0], last = args[1], action = args[2], mode = args[3];
+  uint16_t w[G6::bank_window_count];
+  uint32_t total = 0;
+  bool too_long = false;
+  for (uint8_t k = 0; k < G6::bank_window_count; ++k) {
+    w[k] = (uint16_t)(args[4 + 2 * k] | (args[5 + 2 * k] << 8));
+    total += w[k];
+    if (w[k] > G6::bank_window_max_ns) too_long = true;
+  }
+  if (first < 1 || last < first || last > ArenaRows::panels()) {
+    current_source_->sendResponse(kCmd, 1, "Panel range out of range");
+    return;
+  }
+  if (action > G6::bank_action_erase) {
+    current_source_->sendResponse(kCmd, 1, "Action must be 0 (RAM), 1 (store) or 2 (erase)");
+    return;
+  }
+  if (action != G6::bank_action_erase) {
+    if (mode > 1) {
+      current_source_->sendResponse(kCmd, 1, "Mode must be 0 (legacy) or 1 (bank windows)");
+      return;
+    }
+    if (too_long) {
+      current_source_->sendResponse(kCmd, 1, "A window is longer than 45000 ns");
+      return;
+    }
+    if (total > G6::bank_window_total_max_ns) {
+      current_source_->sendResponse(kCmd, 1, "The four windows total more than 48000 ns");
+      return;
+    }
+  }
+  if (!panelQueryAllowed(kCmd)) return;
+
+  const uint8_t count = (uint8_t)(last - first + 1);
+  uint8_t payload[3 + AC::constants::panel_count_per_frame];
+  payload[0] = first;
+  payload[1] = last;
+  uint8_t *result = payload + 3;
+  bool sent[AC::constants::panel_count_per_frame];
+  for (uint8_t i = 0; i < count; ++i) {
+    sent[i] = isp_.sendPanelBankWindows((uint8_t)(first - 1 + i), action, mode, w);
+    Health::watchdogKick();
+  }
+  // Nothing may reach a panel while it writes flash.
+  const uint32_t wait_ms = (action == G6::bank_action_apply) ? kApplyWaitMs : kFlashWaitMs;
+  auto keepAway = [&](uint32_t ms) {
+    // The analog-in log queue holds about 0.25 s at 500 Hz: keep moving it
+    // into the telemetry ring, or a store would lose samples.
+    for (uint32_t t0 = millis(); millis() - t0 < ms;) {
+      Health::watchdogKick();
+      serviceAnalogIn();
+      delay(1);
+    }
+  };
+  keepAway(wait_ms);
+
+  auto readBack = [&](uint8_t i) -> uint8_t {
+    uint8_t reply[G6::panel_diag_reply_byte_count];
+    uint8_t raw[G6::panel_diag_read_byte_count];
+    const char *err = "";
+    if (!sent[i] || !isp_.readPanelRecord((uint8_t)(first - 1 + i), G6::cmd_panel_get_bank_windows,
+                                          reply, raw, &err)) {
+      return 1;
+    }
+    if (reply[0] != 0 || reply[1] != G6::bank_reply_format) return 4;
+    const uint8_t flags = reply[2];
+    // The flag is "the LAST store or erase failed" and stays set through a
+    // RAM-only apply: it judges actions 1 and 2 only.
+    if (action != G6::bank_action_apply && (flags & G6::bank_flag_store_failed)) return 3;
+    const bool stored = (flags & G6::bank_flag_stored_valid) != 0;
+    const uint8_t done = (flags & G6::bank_flag_applied) ? 0 : 5;   // 5: the scan does not run it yet
+    if (action == G6::bank_action_erase) {
+      return (!stored && (flags & G6::bank_flag_match_default)) ? done : 2;
+    }
+    auto same = [&](const uint8_t *p) {   // p = mode, then 4 x u16 LE
+      if (p[0] != mode) return false;
+      for (uint8_t k = 0; k < G6::bank_window_count; ++k) {
+        if ((uint16_t)(p[1 + 2 * k] | (p[2 + 2 * k] << 8)) != w[k]) return false;
+      }
+      return true;
+    };
+    if (!same(reply + 3)) return 2;
+    if (action == G6::bank_action_store && !(stored && same(reply + 12))) return 2;
+    return done;
+  };
+
+  bool retry_flash = false, retry_scan = false;
+  for (uint8_t i = 0; i < count; ++i) {
+    result[i] = readBack(i);
+    if (result[i] == 1 && sent[i] && action != G6::bank_action_apply) retry_flash = true;
+    if (result[i] == 5) retry_scan = true;
+    Health::watchdogKick();
+    serviceAnalogIn();
+  }
+  if (retry_flash || retry_scan) {
+    // No valid reply after a store or erase: the panel may still be writing
+    // (the first store formats its filesystem). Table accepted but not yet
+    // run by the scan: it takes it before its next frame. Leave the panels
+    // alone once more, then ask those panels again, once.
+    keepAway(retry_flash ? kRetryWaitMs : kScanRetryWaitMs);
+    for (uint8_t i = 0; i < count; ++i) {
+      if ((result[i] == 1 && sent[i] && action != G6::bank_action_apply) || result[i] == 5) {
+        result[i] = readBack(i);
+      }
+      Health::watchdogKick();
+      serviceAnalogIn();
+    }
+  }
+  uint8_t ok = 0;
+  for (uint8_t i = 0; i < count; ++i) if (result[i] == 0) ++ok;
+  payload[2] = ok;
+  current_source_->sendResponse(kCmd, 0, payload, (size_t)3 + count);
 }
 
 FLASHMEM void CommandProcessor::handleGetPanelInventory(uint8_t first) {

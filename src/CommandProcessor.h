@@ -360,6 +360,9 @@ class CommandProcessor {
   void sendDio34Pwm(uint8_t command_byte);  // 0x93 reply, also sent by 0x92 (src/DioPair.h "PWM")
   void handleGetPanelTail(uint8_t command_byte, bool one_panel, uint8_t panel_number);  // 0xD8 (src/PanelReply.h "REPLY TAIL")
   void handleGetPanelDiag(uint8_t panel_number);   // 0xD6: diagnostics record of one panel
+  void handleGetPanelBankWindows(uint8_t panel_number);     // 0xDC: bank-window tables of one panel
+  void handleSetPanelBankWindows(const uint8_t *args);      // 0xDD: args = first, last, action, mode, 8 window bytes
+  bool panelQueryAllowed(uint8_t command_byte);             // display stopped, no fingerprint sweep
   void sendInventoryPage(uint8_t echo_cmd, uint8_t first);
   void drainBulkData(uint32_t remaining_bytes);
   // Qwiic I2C bridge (0xB0/0xB1): a request started in QwiicBus whose reply

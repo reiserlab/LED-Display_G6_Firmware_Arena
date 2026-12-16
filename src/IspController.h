@@ -80,6 +80,18 @@ class IspController {
   // panel between the three transactions. Restores the caller's SPI clock.
   bool readPanelDiag(uint8_t panel_index, uint8_t *reply, uint8_t *raw, const char **err);
 
+  // The same exchange for any 5-byte v3 query with a 22-byte reply: `cmd` is
+  // G6::cmd_panel_diag or G6::cmd_panel_get_bank_windows.
+  bool readPanelRecord(uint8_t panel_index, uint8_t cmd, uint8_t *reply, uint8_t *raw,
+                       const char **err);
+
+  // Send ONE panel the 13-byte SET_BANK_WINDOWS message (G6PanelProtocol.h);
+  // computes the check byte. No wait and no read-back: the caller keeps away
+  // from the panel while it writes flash (actions 1 and 2) and reads the
+  // result with readPanelRecord. Restores the caller's SPI clock.
+  bool sendPanelBankWindows(uint8_t panel_index, uint8_t action, uint8_t mode,
+                            const uint16_t window_ns[G6::bank_window_count]);
+
   // Read /firmware/panel.bin's 32-byte footer: the reference image for
   // verifyPanel and the panel inventory. Returns false (with *err) when the
   // SD card has no usable image — missing, no G6PANFW magic, or a footer

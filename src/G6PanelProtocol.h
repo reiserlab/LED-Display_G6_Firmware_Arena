@@ -68,6 +68,29 @@ constexpr uint16_t block_byte_count_panel_diag  = 5;
 constexpr uint16_t panel_diag_reply_byte_count  = 22;  // status + 20 + crc
 constexpr uint16_t panel_diag_read_byte_count   = 24;  // reply + 2 fillers
 
+// ---- V3 — bank-window table (panel firmware bank_store_logic.h) ----
+// SET 0x05: [hdr, 0x05, action, mode, 4 x u16 LE ns, crc8] = 13 bytes; the
+// crc8 is CRC-8/AUTOSAR over the 10 bytes action..last window. The panel
+// answers with its normal confirmation and is deaf for about 200 ms after
+// action 1 or 2 (about 1 s for the first store on a panel whose filesystem
+// was never formatted). GET 0x06: a 5-byte query answered like the
+// diagnostics query (22 bytes + 2 fillers on the next transaction).
+constexpr uint8_t  cmd_panel_set_bank_windows       = 0x05;
+constexpr uint8_t  cmd_panel_get_bank_windows       = 0x06;
+constexpr uint16_t block_byte_count_set_bank_windows = 13;
+constexpr uint8_t  bank_window_count                = 4;
+constexpr uint8_t  bank_action_apply                = 0;  // RAM only
+constexpr uint8_t  bank_action_store                = 1;  // apply and store
+constexpr uint8_t  bank_action_erase                = 2;  // erase the stored record
+constexpr uint32_t bank_window_max_ns               = 45000;
+constexpr uint32_t bank_window_total_max_ns         = 48000;
+// Reply payload offsets (after the panel status byte).
+constexpr uint8_t  bank_reply_format                = 1;
+constexpr uint8_t  bank_flag_applied                = 1u << 0;
+constexpr uint8_t  bank_flag_stored_valid           = 1u << 1;
+constexpr uint8_t  bank_flag_match_default          = 1u << 3;
+constexpr uint8_t  bank_flag_store_failed           = 1u << 4;
+
 // Compute the parity bit (0 or 1) over a candidate message. The header byte
 // is passed *without* its own parity bit (i.e. version bits only); the parity
 // is set so the popcount across {version_bits, cmd, payload} is even.

@@ -937,6 +937,67 @@ saturating at 255).
 Tests: `tests/test_dio34_pwm.py` (no instrument: frequency from the period
 count, duty from reading the pin level).
 
+### Bank-window table of the panels (`GET_PANEL_BANK_WINDOWS` 0xDC, `SET_PANEL_BANK_WINDOWS` 0xDD)
+
+A four-color panel lights one LED bank at a time inside each row slot; the
+bank-window table says for how long (ns at duty 255): violet, blue, green,
+yellow-orange. The table and the scan mode are per panel and can be stored in
+the panel's flash. Hosts gate on feature bit 10 (`panel_bank_windows`).
+
+| Request | Reply |
+|---|---|
+| `[02 DC panel]` (panel 1-based) | status 0: `[panel status, payload[20]]` |
+| `[0D DD first last action mode w0 w1 w2 w3]` (panels 1-based, windows u16 LE ns) | status 0: `[first, last, panels OK, result per panel]` |
+
+- **Only for panels whose firmware has the panel commands 0x05/0x06** (panel
+  `main` 9d9f5b4 or later). Older panel firmware shows an error glyph. The
+  panels of an arena can carry different LEDs and so different tables: name
+  the panels a table belongs to, do not send one table to the whole arena
+  unless every panel is the same.
+- **The display must be stopped** (status 10 otherwise), and the fingerprint
+  sweep of the panel inventory must have ended (status 1).
+- `GET` payload (after the panel status byte, which is 0), format 1:
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u8 | format = 1 |
+| 1 | u8 | flags: bit0 the scan runs the active table, bit1 a stored record exists, bit2 active == stored, bit3 active == build default, bit4 the last store or erase failed |
+| 2 | u8 | active mode: 0 legacy scan, 1 bank windows |
+| 3 | 4 x u16 | active windows, ns |
+| 11 | u8 | stored mode, 0xFF = no stored record |
+| 12 | 4 x u16 | stored windows, 0 without a record |
+
+- `SET` actions: 0 = apply in RAM (lost at the panel's next reboot), 1 = apply
+  and store, 2 = erase the stored record and return to the panel's build
+  default (send mode and windows as 0). Limits, checked by the controller
+  before anything is sent (status 1): one window at most 45000 ns, the four
+  together at most 48000 ns, mode 0 or 1.
+- The controller adds the panel message's check byte, sends the message to
+  every panel of the range, keeps away from the panels while they write flash
+  (0.4 s after action 1 or 2; a panel is deaf for about 0.2 s and blinks
+  once), then reads every panel back and compares. A panel that gives no
+  valid reply after a store or erase is asked once more 1.5 s later (the
+  first store on a panel formats its filesystem, about 1 s). The command
+  answers when all of that is done: allow 5 s.
+- Result per panel: 0 = read back and as requested, 1 = no valid reply (empty
+  position, or firmware without the command), 2 = read back but not as
+  requested, 3 = the panel reports a failed store or erase (actions 1 and 2
+  only; the panel's flag stays set until its next good store), 4 = the panel
+  answered with a non-zero status, 5 = the panel holds the table but its scan
+  does not run it yet (flag bit0 clear after a second read 0.1 s later).
+  "As requested" includes flag bit0: the scan runs the table. **Status 0 only says the exchange ran:
+  check that "panels OK" equals the number of panels.**
+- After result 1 the panel may still be busy or waiting for its read: send
+  `STOP_DISPLAY` and read the panel with `0xDC` before using the display. A
+  range is not atomic: every panel gets the message before any is read back,
+  so after a lost reply read the panels (`0xDC`) to see what each holds.
+- **Before a store, save what `0xDC` returns for each panel.** Erase returns
+  a panel to its firmware's build default, not to its previous stored table.
+- The analog-in log keeps running during the waits.
+- A stored record outlives a panel firmware update. A RAM table (action 0)
+  is gone after the panel's next power cycle.
+- Codec and tests: `tests/panel_bank_codec.py`, `tests/test_panel_bank_windows.py`.
+
 ### Panel diagnostics query (`GET_PANEL_DIAG` 0xD6)
 
 Asks **one** panel for its diagnostics record (temperature and counters).

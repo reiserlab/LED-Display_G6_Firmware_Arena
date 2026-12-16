@@ -66,6 +66,8 @@ SET_ACTIVE_ROWS_CMD         = 0xD3   # [02 D3 rows] store + apply the active pan
 GET_PANEL_TAIL_CMD          = 0xD8   # [01 D8] latest reply-tail values of every panel; [02 D8 panel] one panel's record (panel 1-based) (feature bit 8)
 GET_PANEL_REPLY_STATS_CMD   = 0xD4   # [01 D4] panel reply check summary; [02 D4 panel] one panel's counters (panel 1-based) (feature bit 3)
 SET_PANEL_REPLY_CHECK_CMD   = 0xD5   # [02 D5 flags] bit0 = check panel replies (default on), bit1 = clear the counters; reply as [01 D4]
+GET_PANEL_BANK_WINDOWS_CMD  = 0xDC   # [02 DC panel] ONE panel's bank-window tables (1-based): 21 bytes, tests/panel_bank_codec.py; display stopped (feature bit 10)
+SET_PANEL_BANK_WINDOWS_CMD  = 0xDD   # [0D DD first last action mode 4 x u16 ns] set the table of panels first..last; reply [first, last, ok count, result per panel]; display stopped
 GET_PANEL_DIAG_CMD          = 0xD6   # [02 D6 panel] diagnostics record of ONE panel (1-based): [panel status, 20 payload bytes]; display stopped; only for panel firmware with the query (feature bit 6)
 SET_SD_DIAG_CMD             = 0xCE   # [02 CE flags] bench A/B: bit0 legacy seek (next open), bit1 no same-index skip; echoes flags; readback 0xCD byte 29
 G6_VERIFY_PANEL_CMD         = 0xC9   # [02 C9 panel_number] CRC running app vs /firmware/panel.bin
@@ -84,6 +86,7 @@ FEATURE_MODE4_INPUT     = 4   # trial-params param[12]: Mode 4 loop input
 FEATURE_PANEL_DIAG      = 6   # 0xD6 panel diagnostics query
 FEATURE_AI_CAL_SHORT_SPAN = 7   # 0xA6 commit takes a method byte (Analog Out loopback, short span)
 FEATURE_DIO34_PWM       = 9   # 0x92/0x93 PWM on Digital IO 3/4
+FEATURE_PANEL_BANK_WINDOWS = 10   # 0xDC/0xDD read and set the panels' bank-window table
 FEATURE_PANEL_TAIL      = 8   # panel reply tail: 0xD8 latest values, telemetry kinds 20-22, 0xD5 takes an optional period byte
 FEATURE_PSRAM_DUTY      = 5   # 0x3A takes [index u16, duty u8]; without it the firmware ignores a duty byte
 
