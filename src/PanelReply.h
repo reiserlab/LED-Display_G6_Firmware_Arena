@@ -97,6 +97,45 @@
 // the first reply that is not a match is logged on the next loop pass, then
 // at most once per second, so a dead panel cannot fill the ring. A second
 // that had bad replies and PSRAM-block replies gets one pair for each.
+//
+// REPLY TAIL (PanelTail.h). Bytes 4-5 of a reply can carry a message from the
+// panel: its temperature, its status flags, or an error event. A tail is
+// decoded only from a reply whose first 3 bytes are the expected confirmation
+// or the empty reply, received in a transaction of at least 5 bytes; any other
+// reply's tail is ignored. A tail that fails its check is counted
+// (`rejected`) and is never a bad reply. Two more rules of the spec:
+//   * the panel queues a reply before it waits for the transaction, so the
+//     tail of a panel's first reply after a pause (kTailPauseUs without a
+//     transaction, and the first one after boot) is as old as the pause: its
+//     temperature or status is not taken (`stale`). A display slower than
+//     10 frames a second therefore delivers neither;
+//   * the 3-bit check misses some 2-bit errors, so a temperature more than
+//     kTailTempMaxJump from the last one is taken only when the next value
+//     agrees with it (`rejected` otherwise). The latest values per panel are kept
+// (tail()), and service() logs them (STATE kinds 20-22, Telemetry.h):
+//   * status flags: when they differ from the last record of that panel, and
+//     every kTailStatusLogPeriodMs while status messages arrive (so a host
+//     that lost the older records still learns the state);
+//   * error events: one record each, with its own code, through a queue of
+//     kTailErrorQueue - 1 events; an event that finds the queue full is
+//     dropped and counted in the record of the next event that is queued;
+//   * temperature: at a fixed period per panel, kTailTempPeriodDefault at
+//     boot (1 Hz). setTailTempPeriod() (SET_PANEL_REPLY_CHECK 0xD5, optional
+//     third byte) changes it, in 100 ms units: 1 = 10 Hz, the rate a panel
+//     reports at; 0 = on change only (a panel's first value, then a move of
+//     kTailTempLogDelta or more, and at least every kTailTempLogPeriodMs). At
+//     10 Hz 20 panels write about 2.8 kB a second into the 64 kB ring: the
+//     host must drain it often. At 1 Hz it is 280 B a second.
+// HOST. GET_PANEL_TAIL 0xD8 (CommandProcessor) returns the latest values and
+// counts; the log period is the optional third byte of 0xD5. Hosts gate both
+// on feature bit 8 (constants.h feature_bit_panel_tail).
+// Every record carries the time its value ARRIVED. Only the latest
+// temperature and the latest status of a panel wait to be logged: a value
+// that arrives before the previous one was logged replaces it (a pass writes
+// at most kTailRecordsPerPass records). While telemetry events are off
+// nothing is logged and the same values, and the queued error events, wait.
+// Panels without the feature send 00 00: no message, no count. What waits is
+// in RAM only: a reset loses it.
 // ---------------------------------------------------------------------------
 namespace PanelReply {
 
@@ -116,6 +155,20 @@ constexpr size_t   kRxBytes  = 256;   // one panel block (203 B at most), rounde
 constexpr uint8_t  kRawBytes = 4;     // 3 reply bytes + 1 for the bit realign
 constexpr uint8_t  kReplyBytes = 3;
 constexpr uint32_t kTelemetryPeriodMs = 1000;
+constexpr uint32_t kTailServicePeriodMs  = 20;     // how often service() looks for tail values to log
+constexpr uint8_t  kTailRecordsPerPass   = 12;     // most records one such pass writes (600 a second)
+constexpr uint8_t  kTailErrorQueue       = 64;     // error events waiting to be logged (one slot stays empty):
+                                                   // room for one from every panel of the largest arena at once
+constexpr uint8_t  kTailErrorsPerPass    = 8;      // of kTailRecordsPerPass; the rest is for status and temperature
+constexpr uint32_t kTailStatusLogPeriodMs = 60000; // repeat an unchanged status this often
+constexpr uint8_t  kTailTempPeriodDefault = 10;    // temperature log period at boot, 100 ms units: 1 Hz per panel
+constexpr uint16_t kTailTempLogDelta     = 5;      // 0.5 C: log a temperature that moved this far
+constexpr uint32_t kTailTempLogPeriodMs  = 10000;  // ...and at least this often while values arrive (period 0 only)
+constexpr uint32_t kTailPauseUs          = 100000; // a panel's reply this long after its previous one is "after a pause"
+constexpr uint16_t kTailTempMaxJump      = 50;     // 5.0 C: a larger step needs a second value to confirm it
+constexpr uint16_t kTailTempNone   = 0xFFFF;       // TailStats::temp: no temperature received yet
+constexpr uint8_t  kTailStatusNone = 0xFF;         // TailStats::status: no status received yet
+constexpr uint8_t  kTailErrorNone  = 0xFF;         // TailStats::last_error: no error event received yet
 
 struct Totals {
   uint32_t checked;     // replies judged = match + every counter below up to absent
@@ -145,6 +198,21 @@ struct PanelStats {
   uint8_t  last_exp[kReplyBytes];   // ...and the 3 bytes that were expected
 };
 
+// Reply tail of one panel (PanelTail.h): latest values and counts.
+struct TailStats {
+  uint32_t accepted;      // temperature, status and error messages taken
+  uint32_t rejected;      // tails that failed the check, and temperatures refused as implausible jumps
+  uint32_t stale;         // temperature or status on the first reply after a pause: not taken
+  uint32_t unknown;       // tails with a right check and a type this build does not know
+  uint32_t temp_ms;       // millis() of the latest temperature, status, error event
+  uint32_t status_ms;
+  uint32_t error_ms;
+  uint16_t temp;          // 0.1 C; kTailTempNone before the first one
+  uint16_t error_events;  // error events received (saturates)
+  uint8_t  status;        // PanelTail::kStatus* flags; kTailStatusNone before the first one
+  uint8_t  last_error;    // latest error event: 0 = ERR, 1-99 = PE01-PE99, 100-127 = CE; kTailErrorNone before the first one
+};
+
 struct LastBad {
   uint8_t  panel;                   // 0-based; 0xFF = no bad reply since the counters were cleared
   uint8_t  cls;
@@ -168,10 +236,11 @@ void clearCounters();       // no frame may be in flight
 // transaction. Call before the frame's first transaction.
 void expectFrame(const uint8_t *blocks, uint8_t panels, uint16_t block_byte_count);
 
-// Judge the reply `rx` (at least kRawBytes received bytes) of `panel` against
-// the block it was sent in its previous transaction, then make the block of
-// this transaction (expectFrame) the one to compare next time.
-void check(uint8_t panel, const uint8_t *rx);
+// Judge the reply `rx` (`rx_len` received bytes, at least kRawBytes) of
+// `panel` against the block it was sent in its previous transaction, then make
+// the block of this transaction (expectFrame) the one to compare next time.
+// Also takes the reply tail (see REPLY TAIL above).
+void check(uint8_t panel, const uint8_t *rx, uint16_t rx_len);
 
 // Mark a panel as absent / fitted (the panel inventory's presence scan). Call
 // with no frame in flight.
@@ -190,6 +259,10 @@ void service();
 Totals     totals();
 PanelStats panel(uint8_t panel);   // panel < kPanels
 LastBad    lastBad();
+TailStats  tail(uint8_t panel);    // panel < kPanels
+// Temperature log period per panel in 100 ms units (kTailTempPeriodDefault at boot); 0 = on change.
+uint8_t    tailTempPeriod();
+void       setTailTempPeriod(uint8_t period_100ms);
 // empty + none + mismatch of every panel, saturating at 65535 each.
 void       badPerPanel(uint16_t out[kPanels]);
 bool              known(uint8_t panel);       // an expected reply is stored for this panel

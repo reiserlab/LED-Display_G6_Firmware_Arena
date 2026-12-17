@@ -789,14 +789,34 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       break;
     }
 
-    case SET_PANEL_REPLY_CHECK_CMD: {
-      // [02 D5 flags] bit0 = check panel replies, bit1 = clear the counters.
-      // Allowed while the display runs: it changes no frame, only whether the
-      // replies are received and counted.
-      if (claimed_len != 2 || (buf[pos] & ~0x03) != 0) {
-        current_source_->sendResponse(command_byte, 1, "Expected [02 D5 flags], flags bit0 check, bit1 clear");
+    case GET_PANEL_TAIL_CMD: {
+      // [01 D8] every panel, [02 D8 panel] one panel (1-based). Layout at
+      // handleGetPanelTail. Reads the controller's memory only: no panel
+      // traffic, allowed in every state.
+      if (claimed_len != 1 && claimed_len != 2) {
+        current_source_->sendResponse(command_byte, 1, "Expected [01 D8] or [02 D8 panel]");
         break;
       }
+      if (claimed_len == 2 && (buf[pos] < 1 || buf[pos] > PanelReply::kPanels)) {
+        current_source_->sendResponse(command_byte, 1, "Panel number out of range");
+        break;
+      }
+      handleGetPanelTail(command_byte, claimed_len == 2, claimed_len == 2 ? buf[pos] : 0);
+      break;
+    }
+
+    case SET_PANEL_REPLY_CHECK_CMD: {
+      // [02 D5 flags] bit0 = check panel replies, bit1 = clear the counters.
+      // [03 D5 flags period] also sets the temperature log period per panel
+      // in 100 ms units (PanelReply.h "REPLY TAIL"): 10 = 1 Hz (boot default),
+      // 1 = 10 Hz, 0 = on change.
+      // The 2-byte form leaves the period as it is. Allowed while the display
+      // runs: it changes no frame, only what is received, counted and logged.
+      if ((claimed_len != 2 && claimed_len != 3) || (buf[pos] & ~0x03) != 0) {
+        current_source_->sendResponse(command_byte, 1, "Expected [02 D5 flags] or [03 D5 flags period], flags bit0 check, bit1 clear");
+        break;
+      }
+      if (claimed_len == 3) PanelReply::setTailTempPeriod(buf[pos + 1]);
       spi_.waitFrameDone();  // the check runs in the DMA interrupts while a frame is on the wire
       const bool on = (buf[pos] & 0x01) != 0;
       if (on != PanelReply::enabled()) PanelReply::setEnabled(on);
@@ -1782,6 +1802,101 @@ void CommandProcessor::handleGetPanelReplyStats(uint8_t command_byte, bool one_p
     for (uint8_t i = 0; i < PanelReply::kReplyBytes; ++i) p = put8(p, lb.exp[i]);
     p = put32(p, lb.ms);
     for (uint8_t i = 0; i < PanelReply::kPanels; ++i) p = put16(p, bad[i]);
+  }
+  current_source_->sendResponse(command_byte, 0, payload, (size_t)(p - payload));
+}
+
+// GET_PANEL_TAIL (0xD8): what each panel last reported in its reply tail
+// (PanelReply.h "REPLY TAIL"). Little-endian. Ages are counted by the
+// controller from the moment the value arrived, on a 32-bit millisecond clock:
+// a value kept for more than 49.7 days reports its age modulo that.
+//
+// [01 D8], every panel (4 + 4 * panels of this build bytes; the number of
+// records is (length - 4) / 4):
+//   off 0  u8  version (1)
+//   off 1  u8  flags: bit0 reply check on (off = no tails are received),
+//                     bit1 telemetry events on (off = nothing is logged)
+//   off 2  u8  temperature log period, 100 ms units (0 = on change only)
+//   off 3  u8  panels addressed now (active rows); the records cover every
+//              panel of this build
+//   then per panel, 4 bytes:
+//     u16 temperature, 0.1 C (0 = 0 C or below, 1022 = 102.2 C or above);
+//         0xFFFF = this panel has never sent one
+//     u8  status flags (bit0 restarted, bit1 error showing, bit2 error event,
+//         bit3 queue drop, bit4 scan fault, bit5 PSRAM missing);
+//         0xFF = this panel has never sent a status
+//     u8  age of the temperature, 100 ms units, 254 = 25.4 s or more;
+//         0xFF = no temperature
+//
+// [02 D8 panel], one panel (41 bytes):
+//   off 0  u8  version (1)
+//   off 1  u8  panel (1-based)
+//   off 2  u8  flags: bit0 addressed (within the active rows),
+//                     bit1 marked absent by the panel inventory
+//   off 3  u16 temperature (as above)
+//   off 5  u8  status flags (as above)
+//   off 6  u8  latest error event: 0 = ERR, 1-99 = PE01-PE99, 100-127 = CE;
+//              0xFF = none
+//   off 7  u32 age of the temperature, ms; 0xFFFFFFFF = none
+//   off 11 u32 age of the status, ms; 0xFFFFFFFF = none
+//   off 15 u32 age of the error event, ms; 0xFFFFFFFF = none
+//   off 19 u32 accepted   temperature, status and error messages taken
+//   off 23 u32 rejected   wrong check, or a temperature jump not confirmed
+//   off 27 u32 stale      temperature or status on the first reply after a pause
+//   off 31 u32 unknown    right check, a type this build does not know
+//   off 35 u16 error events received (saturates at 65535)
+//   off 37 u32 replies of this panel that matched (the reply check's count):
+//              a panel that matches and never reports has no tail firmware
+// The counts are cleared with the reply-check counters (0xD5 bit1); the
+// latest values stay.
+void CommandProcessor::handleGetPanelTail(uint8_t command_byte, bool one_panel, uint8_t panel_number) {
+  constexpr uint8_t kVer = 1;
+  constexpr size_t  kAllLen = 4 + 4 * (size_t)PanelReply::kPanels;
+  // sendResponse drops a payload unless 3 + length < byte_count_per_response_max.
+  static_assert(3 + kAllLen < byte_count_per_response_max, "panel tail table must fit one framed reply");
+  static_assert(kAllLen >= 41, "the buffer also holds the one-panel record");
+  uint8_t payload[kAllLen];
+  uint8_t *p = payload;
+  // The clock is read AFTER each snapshot: a value that arrives (in the
+  // transfer-complete interrupt) in between is in neither, so an age is never
+  // a wrapped difference.
+  p = put8(p, kVer);
+  if (one_panel) {
+    const uint8_t idx = (uint8_t)(panel_number - 1);
+    const PanelReply::TailStats t = PanelReply::tail(idx);
+    const uint32_t now = millis();
+    uint8_t flags = 0;
+    if (idx < ArenaRows::panels()) flags |= 0x01;
+    if (PanelReply::absent(idx))   flags |= 0x02;
+    p = put8 (p, panel_number);
+    p = put8 (p, flags);
+    p = put16(p, t.temp);
+    p = put8 (p, t.status);
+    p = put8 (p, t.last_error);
+    p = put32(p, t.temp       == PanelReply::kTailTempNone   ? 0xFFFFFFFFu : (uint32_t)(now - t.temp_ms));
+    p = put32(p, t.status     == PanelReply::kTailStatusNone ? 0xFFFFFFFFu : (uint32_t)(now - t.status_ms));
+    p = put32(p, t.last_error == PanelReply::kTailErrorNone  ? 0xFFFFFFFFu : (uint32_t)(now - t.error_ms));
+    p = put32(p, t.accepted);
+    p = put32(p, t.rejected);
+    p = put32(p, t.stale);
+    p = put32(p, t.unknown);
+    p = put16(p, t.error_events);
+    p = put32(p, PanelReply::panel(idx).match);
+  } else {
+    p = put8(p, (uint8_t)((PanelReply::enabled() ? 0x01 : 0x00) | (Telemetry::enabled() ? 0x02 : 0x00)));
+    p = put8(p, PanelReply::tailTempPeriod());
+    p = put8(p, ArenaRows::panels());
+    for (uint8_t i = 0; i < PanelReply::kPanels; ++i) {
+      const PanelReply::TailStats t = PanelReply::tail(i);
+      uint8_t age = 0xFF;
+      if (t.temp != PanelReply::kTailTempNone) {
+        const uint32_t tenths = (uint32_t)(millis() - t.temp_ms) / 100u;
+        age = (uint8_t)(tenths > 254u ? 254u : tenths);
+      }
+      p = put16(p, t.temp);
+      p = put8 (p, t.status);
+      p = put8 (p, age);
+    }
   }
   current_source_->sendResponse(command_byte, 0, payload, (size_t)(p - payload));
 }

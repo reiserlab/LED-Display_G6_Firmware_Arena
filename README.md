@@ -743,7 +743,7 @@ send of the performance branch):
 |---|---|---|
 | `GET_PANEL_REPLY_STATS` | `[01 D4]` | summary, below |
 | `GET_PANEL_REPLY_STATS` | `[02 D4 panel]` (panel 1-based) | one panel, below |
-| `SET_PANEL_REPLY_CHECK` | `[02 D5 flags]`: bit0 check on, bit1 clear the counters | summary |
+| `SET_PANEL_REPLY_CHECK` | `[02 D5 flags]`: bit0 check on, bit1 clear the counters. `[03 D5 flags period]` (feature bit 8) also sets the panel temperature log period, see "Panel reply tail" | summary |
 
 Hosts gate both on feature bit 3 (`panel_reply_check`) of the
 `GET_CONTROLLER_INFO` (0xC2) feature bitmap. Nothing is
@@ -788,6 +788,99 @@ reply that is not a match is logged at once, then at most once per second, so
 a dead panel cannot fill the ring. Codec:
 `tests/panel_reply_codec.py`; tests: `tests/test_panel_reply_codec.py` (no
 hardware), `tests/test_panel_reply.py`.
+
+### Panel reply tail (temperature, status flags, error events)
+
+Bytes 4-5 of a panel's normal 5-byte reply can carry a 16-bit message from the
+panel (`src/PanelTail.h`; spec `panel-reply-tail-spec-2026-12-14.md`, draft 2,
+not yet in the protocol documents). No released panel firmware sends it yet:
+those panels send `00 00`, which means "no message".
+
+| Bits of `(byte4 << 8) \| byte5` | Field |
+|---|---|
+| 15 | marker: 1 = temperature, 0 = typed message |
+| 14-5 (marker 1) | temperature in 0.1 °C; 0 = 0 °C or below, 1022 = 102.2 °C or above, 1023 never sent |
+| 14-12 (marker 0) | type: 0 nothing, 1 status flags, 2 error event, 3-6 unassigned, 7 reserved |
+| 11-5 (marker 0) | payload, 7 bits |
+| 4-2 | CRC-3 (x^3 + x + 1, initial value 0) over bits 15-5 |
+| 1-0 | unused (a reply arrives up to 2 bits late, so a 5-byte block does not deliver them) |
+
+The controller decodes a tail only from a reply whose first 3 bytes are the
+expected confirmation or the empty reply, in a transaction of 5 bytes or
+more, and only while the reply check is on. A tail that fails its check is
+counted and ignored; it is never a bad reply. A temperature or status on a
+panel's first reply after a pause of 100 ms or more is not taken (the panel
+queued it before the pause), so a display slower than 10 frames a second
+delivers neither. A temperature more than 5 °C from the previous one is taken
+only when the next value agrees with it. The controller keeps each
+panel's latest temperature, status flags and error event, and writes them to
+the telemetry ring as STATE records of kinds 20, 21 and 22 (below) while
+telemetry events are on. Every record carries the time its value arrived
+from the panel. Hosts gate on feature bit 8 (`panel_tail`) of the
+`GET_CONTROLLER_INFO` (0xC2) feature bitmap. `GET_PANEL_TAIL` (0xD8, below)
+returns the latest values at any time; the telemetry ring holds the history.
+
+What is logged:
+
+- **Status flags** (kind 21): when a panel's flags change, and every 60 s
+  while status messages arrive.
+- **Error events** (kind 22): one record per event, with its code.
+- **Temperature** (kind 20): one record per panel each second by default.
+  `[03 D5 flags period]` sets the period per panel in units of 100 ms: `10` =
+  1 Hz (the value after a controller reset), `1` = 10 Hz (the rate a panel
+  reports at), `0` = on change only (a panel's first value, then a change of
+  0.5 °C or more, and at least every 10 s). The setting is not stored. At
+  1 Hz, 20 panels write 280 B a second into the 64 kB ring; at 10 Hz about
+  2.8 kB a second, so the host must read the ring every few seconds or the
+  oldest records of every kind are overwritten.
+
+
+#### `GET_PANEL_TAIL` (0xD8): the latest values
+
+A question to the controller only: it answers from its memory, sends nothing
+to the panels, and is allowed while the display runs. It needs neither
+telemetry nor a stopped display, so it is the quick check ("what is every
+panel's temperature now, has any panel raised a flag"). The values are those
+of the last reply tails received, so they are current only while the display
+runs with the reply check on: read the age.
+
+| Command | Request | Reply |
+|---|---|---|
+| `GET_PANEL_TAIL` | `[01 D8]` | table of every panel, 4 + 4 × `panels_max` bytes (196 for 48 panels, the largest reply) |
+| `GET_PANEL_TAIL` | `[02 D8 panel]` (1-based) | one panel's record, 41 bytes |
+
+Table, little-endian:
+
+| Off | Type | Field | Meaning |
+|---|---|---|---|
+| 0 | u8 | `ver` | `1` |
+| 1 | u8 | `flags` | bit0 the reply check is on (off = no tails are received), bit1 telemetry events are on (off = nothing is logged) |
+| 2 | u8 | `temp_period` | temperature log period, 100 ms units (0 = on change) |
+| 3 | u8 | `panels` | panels the controller addresses; a record follows for every panel of the build: `panels_max` = (length − 4) / 4 |
+| 4 + 4i | u16 | `temp` | 0.1 °C; `0xFFFF` = this panel has never sent one |
+| 6 + 4i | u8 | `status` | status flags (bit0 restarted, bit1 error showing, bit2 error event, bit3 queue drop, bit4 scan fault, bit5 PSRAM missing); `0xFF` = never sent |
+| 7 + 4i | u8 | `temp_age` | age of the temperature, 100 ms units; 254 = 25.4 s or more; `0xFF` = no temperature |
+
+One panel: `ver` u8, `panel` u8, `flags` u8 (bit0 the controller addresses
+this panel, bit1 the inventory found it absent), `temp` u16, `status` u8,
+`last_error` u8 (0 = ERR, 1-99 = PE01-PE99, 100-127 = CE, `0xFF` = none), then
+u32 ages in ms of the temperature, the status and the error event
+(`0xFFFFFFFF` = none), then u32 `accepted`, `rejected` (wrong check, or a
+temperature jump that was not confirmed), `stale` (first reply after a
+pause), `unknown` (a message type this build does not know), u16
+`error_events`, and u32 `match` (the reply check's count for this panel: a
+panel with many matches at a display rate of 10 frames a second or more and
+`accepted` 0 most likely has no tail firmware). The counts are
+cleared with the reply-check counters (`0xD5` bit1) and by a reset; the latest
+values stay until a reset. The table has no age for the status flags: they
+are current when the temperature is (a panel sends both over the same path),
+and the one-panel record has the exact age. Ages wrap after 49.7 days. The
+rows of a table are read one after the other, not at one instant. Every 0xD8
+request writes a CMD record to the telemetry ring like any other command, so
+poll about once a second, not faster, while events are logged. Feature bit 8
+was never in a released build without 0xD8. Codec: `tests/panel_tail_codec.py` (`parse_table`,
+`parse_one`); tests: `tests/test_panel_tail_codec.py` (no hardware),
+`tests/test_panel_tail.py`.
 
 ### Panel diagnostics query (`GET_PANEL_DIAG` 0xD6)
 
@@ -929,7 +1022,10 @@ Record: len u8 (total incl. this byte), type u8, seq u32, t_us u32 (micros()), p
              13 sd_reads (at STOP / next trial start: reads = arg << code, readFrame calls while that pattern was open),
              14 sd_reads_ckpt (every 30k reads while a pattern is open: cumulative so far = arg << code — a lower bound if the run dies before kind 13),
              16 panel_reply (panel reply check: the first reply that is not a match is logged at once, then at most once per second. code = panel (0-based) of the first such reply since the last record, arg bits 15-12 = its class (1 empty, 2 none, 3 mismatch; 5, 6, 7 = the same after a PSRAM index block), bits 11-0 = min(4095, replies of that group since the last record, all panels); the bad replies (1-3) and the replies after a PSRAM block (5-7) are two groups, each with its own record),
-             17 panel_reply_raw (follows every panel_reply: code = byte 0 of that first reply as received, arg = byte 1 | byte 2 << 8)
+             17 panel_reply_raw (follows every panel_reply: code = byte 0 of that first reply as received, arg = byte 1 | byte 2 << 8),
+             20 panel_temp (panel reply tail; t_us = when the value arrived: code = panel (0-based), arg = panel temperature in 0.1 °C, 0 = 0 °C or below, 1022 = 102.2 °C or above; at the period set with 0xD5, 1 Hz per panel by default),
+             21 panel_status (panel reply tail: code = panel (0-based), arg bits 6-0 = status flags now (bit0 restarted, bit1 error showing, bit2 error event, bit3 queue drop, bit4 scan fault, bit5 PSRAM missing), bits 14-8 = every flag seen since that panel's previous status record; logged when the flags changed and every 60 s),
+             22 panel_error (panel reply tail, one record per error event: code = panel (0-based), arg bits 7-0 = the error (0 = ERR, 1-99 = PE01-PE99, 100-127 = CE, clamped), bits 15-8 = min(255, error events of any panel that were dropped between the previous panel_error record and this one because 63 were already waiting))
       sd_slow code byte (ring v2): bits 0-1 = slowest phase of the read (1 seek, 2 body, 3 CRC trailer), bit7 = the read returned an error; threshold 10 ms (was 20 ms)
 ```
 
