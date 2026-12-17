@@ -1257,19 +1257,33 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
           break;
         }
         case ai_cal_action_commit: {
+          // [len A6 ch 03 (time u32 (method))]: the method byte follows the time,
+          // so a host that names a method sends the time too (0 = none). Any
+          // other length is a malformed frame, not an undated commit.
+          if (claimed_len != 3 && claimed_len != 7 && claimed_len != 8) {
+            current_source_->sendResponse(command_byte, 1,
+                                          "commit takes nothing, [time u32] or [time u32, method]");
+            return;
+          }
+          const uint8_t method = (claimed_len >= 8) ? buf[pos + 4] : ai_cal_method_driven;
+          if (method != ai_cal_method_driven && method != ai_cal_method_ao_meter &&
+              method != ai_cal_method_ao_commanded) {
+            current_source_->sendResponse(command_byte, 1, ai_cal_bad_method_text);
+            return;
+          }
           if (ain_pending_mask_[ch - 1] != 0x03) {
             current_source_->sendResponse(command_byte, 1, "commit needs both points sampled (A and B)");
             return;
           }
           const AinCalPoint &a = ain_pending_[ch - 1][0];
           const AinCalPoint &b = ain_pending_[ch - 1][1];
-          if (const char *why = ainCalPairProblem(a, b)) {
+          if (const char *why = ainCalPairProblem(a, b, method)) {
             current_source_->sendResponse(command_byte, 1, why);
             return;
           }
           c.p[0] = a;
           c.p[1] = b;
-          c.valid = 1;
+          c.valid = method;   // nonzero = calibrated; the value says how
           c.unix_time = 0;
           if (claimed_len >= 7) {
             c.unix_time = (uint32_t)buf[pos] | ((uint32_t)buf[pos + 1] << 8) |
@@ -2978,7 +2992,7 @@ void CommandProcessor::ainCalLoad() {
     for (int i = 0; i < 2; ++i) {
       if (r.ch[i].deadband_mv > ai_cal_deadband_max_mv) r.ch[i].deadband_mv = ai_cal_deadband_default_mv;
       if (!r.ch[i].valid) continue;
-      if (const char *why = ainCalPairProblem(r.ch[i].p[0], r.ch[i].p[1])) {
+      if (const char *why = ainCalPairProblem(r.ch[i].p[0], r.ch[i].p[1], r.ch[i].valid)) {
         DBG_PRINTF("[ain] cal ch%d dropped: %s\n", i + 1, why);
         (void)why;
         r.ch[i].valid = 0;
@@ -3060,18 +3074,33 @@ bool CommandProcessor::ainCalMirrorSd() {
   return ok;
 }
 
-const char *CommandProcessor::ainCalPairProblem(const AinCalPoint &a, const AinCalPoint &b) {
+const char *CommandProcessor::ainCalPairProblem(const AinCalPoint &a, const AinCalPoint &b,
+                                                uint8_t method) {
   // The pair must span enough of the range and imply a gain and a zero near
   // the circuit's nominal values. Anything else is a mistyped voltage, leads
   // not swapped for the negative point, or a board fault — never stored.
+  // The method (constants.h § ai_cal_method_*) sets the span and gain limits:
+  // Analog Out reaches 0..5 V only, and its commanded value is about 2 % off.
+  if (method != ai_cal_method_driven && method != ai_cal_method_ao_meter &&
+      method != ai_cal_method_ao_commanded) {
+    return ai_cal_bad_method_text;
+  }
+  const bool short_span = (method != ai_cal_method_driven);
+  const bool commanded  = (method == ai_cal_method_ao_commanded);
+  const int32_t min_span = short_span ? ai_cal_short_span_mv : ai_cal_min_span_mv;
+  const float   gain_tol = commanded ? ai_cal_gain_tolerance_commanded : ai_cal_gain_tolerance;
   const int32_t dmv = (int32_t)b.mv - (int32_t)a.mv;
   const int32_t draw_x16 = (int32_t)b.raw_x16 - (int32_t)a.raw_x16;
-  if (dmv > -ai_cal_min_span_mv && dmv < ai_cal_min_span_mv) return "points too close: need at least 8 V between them";
+  if (dmv > -min_span && dmv < min_span) {
+    return short_span ? "points too close: need at least 3 V between them"
+                      : "points too close: need at least 8 V between them";
+  }
   if (draw_x16 == 0) return "both points read the same counts";
   const float mv_per_count = (float)dmv * 16.0f / (float)draw_x16;
-  if (mv_per_count < ai_cal_nominal_mv_per_count * (1.0f - ai_cal_gain_tolerance) ||
-      mv_per_count > ai_cal_nominal_mv_per_count * (1.0f + ai_cal_gain_tolerance)) {
-    return "gain off nominal by more than 3 %: voltage mistyped, leads not swapped, or board fault";
+  if (mv_per_count < ai_cal_nominal_mv_per_count * (1.0f - gain_tol) ||
+      mv_per_count > ai_cal_nominal_mv_per_count * (1.0f + gain_tol)) {
+    return commanded ? "gain off nominal by more than 5 %: wrong cable or output, or board fault"
+                     : "gain off nominal by more than 3 %: voltage mistyped, leads not swapped, or board fault";
   }
   const float zero_mv = (float)a.mv + mv_per_count * (ai_cal_nominal_zero_counts - (float)a.raw_x16 / 16.0f);
   if (zero_mv < -ai_cal_zero_tolerance_mv || zero_mv > ai_cal_zero_tolerance_mv) {

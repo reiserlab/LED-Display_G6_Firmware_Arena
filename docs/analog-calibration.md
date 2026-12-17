@@ -94,10 +94,10 @@ For each point:
 
 When both points are in, **commit**. The controller checks the pair and stores it once:
 
-- the two voltages differ by at least 8 V;
-- the gain is within ±3 % of nominal (4.835 mV per count) and the zero within ±300 mV
-  of nominal (*provisional*). Outside that, a voltage was mistyped, the leads were not
-  swapped, or the board has a fault.
+- the two voltages differ by at least 8 V (3 V for the Analog Out methods, section 4.1);
+- the gain is within ±3 % of nominal (4.835 mV per count; ±5 % for Analog Out with
+  commanded values) and the zero within ±300 mV of nominal (*provisional*). Outside
+  that, a voltage was mistyped, the leads were not swapped, or the board has a fault.
 
 Nothing is stored until the commit, so an interrupted calibration leaves the old record
 in force (issue 64). The held points stay in RAM until a commit, a discard or a reset, so
@@ -109,7 +109,8 @@ record flags show "only one good EEPROM copy", set the deadband again (same valu
 to rewrite both.
 
 Commands: `SET_ANALOG_CAL` 0xA6 with actions *sample point A*, *sample point B* (each
-with the true voltage as int16 mV), *commit* (with the date as Unix time), *discard*,
+with the true voltage as int16 mV), *commit* (with the date as Unix time and, after it,
+an optional method byte, section 4.1), *discard*,
 *set deadband*, *clear*. `GET_ANALOG_CAL` 0xA7 returns the record. `GET_ANALOG_IN` 0xA4
 has flag bits for "channel at the end of its range". With the tool:
 
@@ -118,6 +119,65 @@ has flag bits for "channel at the end of its range". With the tool:
     scripts/analog_cal.py PORT sample 1 B 5498
     scripts/analog_cal.py PORT commit 1
     scripts/analog_cal.py PORT verify 1 -8000 --log record.jsonl
+
+### 4.1 Calibration from Analog Out (short span)
+
+For a rig with no bench supply: loop Analog Out into the input with a BNC cable (a tee
+serves both inputs) and use two output levels as the points. Analog Out reaches 0 to 5 V
+only, so the commit must say how the points were made. The **method** is one byte after
+the time in the commit, `[08 A6 ch 03 time(u32) method]` (send time 0 for "no date"):
+
+| Method | Points | Minimum span | Gain limit |
+|---|---|---|---|
+| 1 (default, byte absent) | Driven by a supply, meter reading typed | 8 V | ±3 % |
+| 2 | Analog Out, meter reading typed | 3 V | ±3 % |
+| 3 | Analog Out, commanded value taken as true | 3 V | ±5 % |
+
+Any other value is refused. The method is stored in the channel's `valid` byte of the
+record (0 = not calibrated, otherwise the method), so a host reads "nonzero = calibrated"
+and the value says how far to trust it. Hosts gate the method byte on **feature bit 7**
+(`ai_cal_short_span`) of the `GET_CONTROLLER_INFO` (0xC2) feature bitmap. Firmware
+without the bit ignores the byte and judges the pair as method 1 ("need at least 8 V").
+Firmware older than this that loads a method 2 or 3 record drops that channel's points,
+and its next save (a deadband change, for example) stores the channel as not calibrated:
+going back to newer firmware does not bring the points back.
+
+**A commit replaces the stored points, whatever made them.** There is no history, so a
+method 3 commit overwrites a supply calibration. A host should warn before it replaces a
+method 1 record with method 2 or 3 (`scripts/analog_cal.py` asks for `--replace`). Read
+the record first (`status`) and keep a copy.
+
+**Use the same method on both channels when Mode 4 follows Analog In 1 − Analog In 2.**
+A method 3 gain is about 2 % low: with one channel on method 1 and the other on method 3,
+equal 5 V inputs read about 100 mV apart, which is outside the default deadband.
+
+Steps: display stopped, `SET_AO_MODE` 0, discard, command **500 mV**, wait 100 ms,
+sample A, command **4500 mV**, wait, sample B, commit with the method, command 0 mV.
+Both levels keep clear of the ends of the DAC range.
+
+    scripts/analog_cal.py PORT sample 1 A 500
+    scripts/analog_cal.py PORT sample 1 B 4500
+    scripts/analog_cal.py PORT commit 1 --method 3
+
+What to expect. The accuracy figures are estimates from the circuit; **no loopback
+calibration has been committed and verified yet**.
+
+- **Method 3 is approximate.** The DAC reference is the 5 V panel rail, and the output
+  reads about 2 % high with panels dark (section 6; measured below). The stored gain
+  comes out that much low: readings are right near 0 V and about 2 % of reading off
+  elsewhere (about 200 mV at ±10 V). The zero should be good to 10 to 20 mV.
+- **Method 2** removes the output's error: about 0.3 % of reading (30 mV at −10 V),
+  set by the meter and the ADC's linearity over a 4 V span.
+- Neither method exercises the negative half of the range.
+- The input pulls the source toward +10 V through about 20 k: Analog Out must sink
+  0.48 mA at 500 mV. Measured 2026-12-14 on the first 10-14 board, panels dark: the
+  meter on Analog Out with nothing connected read 504 mV and 4584 mV for 500 and
+  4500 mV commanded (gain +2.0 %); Analog In 1 (supply calibration) through the cable
+  read 511 mV and 4590 mV, while Analog In 2 with its ground cap read +7.5 mV. So the
+  loading is at most about 7 mV and probably much less. Not yet repeated with a tee
+  and the meter on the loaded output.
+
+For a board record (section 8), use method 1.
 
 ## 5. Verification and pass limits
 
@@ -170,7 +230,8 @@ with a board that passes.
 
 Stored on the controller, in the Teensy EEPROM (the source of truth), with a readable
 copy on the SD card (`/config/analog_cal.json`, written at each commit, never read back):
-per channel the two points (mean counts and true millivolts), the deadband, and the date.
+per channel the method (the `valid` byte, section 4.1), the two points (mean counts and
+true millivolts), the deadband, and the date.
 
 Kept in the lab, one JSON file per calibration under `docs/calibration/records/` in the
 firmware repository, named `<board>_<teensy serial>_<date>.json`:
@@ -185,7 +246,7 @@ firmware repository, named `<board>_<teensy serial>_<date>.json`:
 ## 9. Tools
 
 - **Now:** `scripts/analog_cal.py` in the firmware repository. One command per step
-  (status, read, sample, commit, verify, deadband, clear); `verify --log` appends each
+  (status, read, sample, commit [--method N], verify, deadband, clear); `verify --log` appends each
   check to a record file.
 - **Arena Studio:** the calibration panel from webDisplayTools pull 191 was closed on
   2026-10-18 with its branch kept. It was built for the open-input recipe. When the

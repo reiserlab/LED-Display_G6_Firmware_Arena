@@ -4,7 +4,11 @@
   analog_cal.py PORT status
   analog_cal.py PORT read [N]                 mean / sd of N reads of 0xA4 (mV) and 0xA5 (counts)
   analog_cal.py PORT sample CH A|B MV         sample a point; MV = the meter reading in millivolts
-  analog_cal.py PORT commit CH                check the pair and store it
+  analog_cal.py PORT commit CH [--method N]   check the pair and store it. N: 1 driven points (default),
+                                              2 Analog Out loopback with a meter reading,
+                                              3 Analog Out loopback, commanded values (approximate)
+                                              Add --replace to overwrite a stored driven-points
+                                              calibration with method 2 or 3 (there is no undo).
   analog_cal.py PORT discard CH
   analog_cal.py PORT verify CH MV [--log F]   compare the calibrated reading with the meter reading
   analog_cal.py PORT deadband CH MV
@@ -21,9 +25,13 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from tests.transport import SerialTransport  # noqa: E402
+from tests.commands import controller_features  # noqa: E402
 
 GET_AIN, GET_RAW, SET_CAL, GET_CAL, GET_FW = 0xA4, 0xA5, 0xA6, 0xA7, 0xCB
 A_SAMPLE_A, A_SAMPLE_B, A_DEADBAND, A_COMMIT, A_DISCARD, A_CLEAR = 0, 1, 2, 3, 4, 0xFF
+GET_INFO, FEATURE_SHORT_SPAN = 0xC2, 7
+METHODS = {1: "driven points", 2: "Analog Out loopback, meter reading",
+           3: "Analog Out loopback, commanded values (approximate)"}
 
 
 def parse_record(p):
@@ -41,7 +49,8 @@ def show(rec):
           f"{'   WARNING: only one good EEPROM copy' if rec['flags'] & 0x20 else ''}")
     for i, c in enumerate(rec["ch"]):
         held = (rec["flags"] >> (1 + 2 * i)) & 3
-        line = f"  Analog In {i + 1}: {'CALIBRATED' if c['valid'] else 'not calibrated'}, deadband {c['deadband_mv']} mV"
+        how = f"CALIBRATED ({METHODS.get(c['valid'], 'method %d' % c['valid'])})" if c["valid"] else "not calibrated"
+        line = f"  Analog In {i + 1}: {how}, deadband {c['deadband_mv']} mV"
         if c["valid"]:
             gain = (c["mv_b"] - c["mv_a"]) / (c["raw_b"] - c["raw_a"])
             line += (f", A = {c['mv_a']} mV at {c['raw_a']:.2f} counts, B = {c['mv_b']} mV at {c['raw_b']:.2f} counts, "
@@ -84,6 +93,16 @@ def main():
         i = args.index("--log")
         log = args[i + 1]
         del args[i:i + 2]
+    replace = "--replace" in args
+    if replace:
+        args.remove("--replace")
+    method = 1
+    if "--method" in args:
+        i = args.index("--method")
+        if i + 1 >= len(args) or args[i + 1] not in ("1", "2", "3"):
+            sys.exit("--method must be 1, 2 or 3")
+        method = int(args[i + 1])
+        del args[i:i + 2]
     needs_ch = verb in ("sample", "commit", "discard", "clear", "deadband", "verify")
     if needs_ch and (not args or args[0] not in ("1", "2")):
         sys.exit("CH must be 1 or 2")
@@ -115,13 +134,25 @@ def main():
             print(f"Analog In {ch} point {pt}: {mv} mV at {mean / 16:.2f} counts (sd {sd / 16:.2f}, min {mn}, max {mx}, n {n}); held in RAM")
         elif verb == "commit":
             ch = int(args[0])
-            show(parse_record(cmd(t, SET_CAL, bytes([ch, A_COMMIT]) + struct.pack("<I", int(time.time())))))
+            frame = bytes([ch, A_COMMIT]) + struct.pack("<I", int(time.time()))
+            if method != 1:
+                # Firmware without the feature bit ignores the method byte and
+                # would judge (and label) the pair as driven points.
+                if not controller_features(cmd(t, GET_INFO)) & (1 << FEATURE_SHORT_SPAN):
+                    sys.exit(f"firmware {fw} has no short-span calibration (feature bit 7); nothing sent")
+                if parse_record(rec0)["ch"][ch - 1]["valid"] == 1 and not replace:
+                    sys.exit(f"Analog In {ch} holds a driven-points calibration; method {method} would replace it "
+                             "with a less exact one and there is no undo. Note the record (status) and add "
+                             "--replace to go ahead; nothing sent")
+                frame += bytes([method])
+            show(parse_record(cmd(t, SET_CAL, frame)))
         elif verb in ("discard", "clear"):
             show(parse_record(cmd(t, SET_CAL, bytes([int(args[0]), A_DISCARD if verb == "discard" else A_CLEAR]))))
         elif verb == "deadband":
             show(parse_record(cmd(t, SET_CAL, bytes([int(args[0]), A_DEADBAND]) + struct.pack("<H", int(args[1])))))
         elif verb == "verify":
             ch, applied = int(args[0]), float(args[1])
+            how = parse_record(cmd(t, GET_CAL))["ch"][ch - 1]["valid"]
             n_reads = 300
             s = read_stats(t, n_reads)[ch - 1]
             residual = s["mv"] - applied
@@ -131,6 +162,10 @@ def main():
                    "read_mv": round(s["mv"], 1), "residual_mv": round(residual, 1), "sd_mv": round(s["mv_sd"], 1),
                    "raw": round(s["raw"], 2), "calibrated": s["calibrated"], "over_range": s["over_range"], "n": n_reads}
             row["limit_mv"] = limit
+            row["method"] = how
+            if how == 3:
+                print("note: this channel holds an approximate calibration (Analog Out, commanded values); "
+                      "expect about 2 % of reading, so the limits below are for a board record, not for it")
             row["pass"] = bool(s["calibrated"] and not s["over_range"] and abs(residual) <= limit)
             print(f"Analog In {ch}: applied {applied:.0f} mV, read {row['read_mv']} mV, residual {row['residual_mv']:+.1f} mV, "
                   f"sd {row['sd_mv']} mV{'' if s['calibrated'] else '  (UNCALIBRATED)'}{'  OVER RANGE' if s['over_range'] else ''}")

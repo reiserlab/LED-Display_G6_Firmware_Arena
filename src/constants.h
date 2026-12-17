@@ -260,7 +260,8 @@ constexpr uint8_t feature_bit_mode4_input     = 4;  // trial-params param[12]: M
 constexpr uint8_t feature_bit_psram_duty      = 5;  // 0x3A takes [index u16, duty u8] (issue #40). Without this bit
                                                     // the firmware accepts the same 3 bytes and IGNORES the duty.
 constexpr uint8_t feature_bit_panel_diag      = 6;  // 0xD6 panel diagnostics query (one panel)
-// bit 7 is set aside for ai_cal_short_span (analog-in calibration work, not in this build).
+constexpr uint8_t feature_bit_ai_cal_short_span = 7;  // 0xA6 commit takes a method byte: Analog Out loopback
+                                                      // calibration over a short span (ai_cal_method_*)
 constexpr uint8_t feature_bit_panel_tail      = 8;  // panel reply tail decoded and logged (PanelTail.h): 0xD8 reads the
                                                     // latest values, 0xD5 takes an optional third byte (log period)
 constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
@@ -270,6 +271,7 @@ constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventor
                                                (1u << feature_bit_panel_reply_check) |
                                                (1u << feature_bit_psram_duty) |
                                                (1u << feature_bit_panel_diag) |
+                                               (1u << feature_bit_ai_cal_short_span) |
                                                (1u << feature_bit_panel_tail);
 
 // -----------------------------------------------------------------------------
@@ -420,11 +422,27 @@ constexpr uint32_t ai_cal_sample_window_us    = 200000;
 // either end of the ADC range (about 0.3 V of input): its mean would be biased.
 constexpr uint16_t ai_cal_clip_guard_counts   = 64;
 // Commit checks on the pair of points (refused, nothing stored, otherwise).
-constexpr int32_t  ai_cal_min_span_mv         = 8000;   // |mv1 - mv0| at least this
+// The commit names how the points were made (the "method"); it is stored in
+// the channel's `valid` byte, so the record says how far to trust it.
+//   1 driven:        a supply on the BNC, meter reading typed (the default)
+//   2 ao_meter:      Analog Out looped into the input, meter reading typed
+//   3 ao_commanded:  Analog Out looped in, the commanded value taken as true.
+//                    Approximate: the DAC reference is the 5 V panel rail, so the
+//                    output reads about 1.7 % high with panels dark and the
+//                    stored gain comes out that much low (docs/analog-calibration.md).
+// Analog Out spans 0..5 V only, so methods 2 and 3 accept a shorter span.
+constexpr uint8_t  ai_cal_method_driven       = 1;
+constexpr uint8_t  ai_cal_method_ao_meter     = 2;
+constexpr uint8_t  ai_cal_method_ao_commanded = 3;
+constexpr char     ai_cal_bad_method_text[] =
+    "method must be 1 (driven), 2 (Analog Out, meter) or 3 (Analog Out, commanded)";
+constexpr int32_t  ai_cal_min_span_mv         = 8000;   // method 1: |mv1 - mv0| at least this
+constexpr int32_t  ai_cal_short_span_mv       = 3000;   // methods 2 and 3
 // Nominal transfer of the circuit: raw = (V_in + 10 V)/6 / 3.3 V * 4095.
 constexpr float    ai_cal_nominal_mv_per_count = 19800.0f / 4095.0f;          // 4.835
 constexpr float    ai_cal_nominal_zero_counts  = 10000.0f / 19800.0f * 4095.0f;  // 2068.2
-constexpr float    ai_cal_gain_tolerance      = 0.03f;  // gain within +/-3 % of nominal
+constexpr float    ai_cal_gain_tolerance      = 0.03f;  // methods 1 and 2: gain within +/-3 % of nominal
+constexpr float    ai_cal_gain_tolerance_commanded = 0.05f;  // method 3: +/-5 % (covers the DAC's rail error)
 constexpr float    ai_cal_zero_tolerance_mv   = 300.0f; // 0 V within +/-300 mV of nominal
 constexpr uint16_t ai_cal_deadband_default_mv = 20;     // Mode 4: |v| below this → 0 fps
 constexpr uint16_t ai_cal_deadband_max_mv     = 2000;
@@ -434,7 +452,9 @@ constexpr char     ai_cal_sd_path[] = "/config/analog_cal.json";
 constexpr uint8_t  ai_cal_action_sample_a     = 0;      // [mv i16 LE] sample now as point A; held in RAM
 constexpr uint8_t  ai_cal_action_sample_b     = 1;      // [mv i16 LE] sample now as point B; held in RAM
 constexpr uint8_t  ai_cal_action_set_deadband = 2;      // [mv u16 LE] stored at once
-constexpr uint8_t  ai_cal_action_commit       = 3;      // ([unix time u32 LE]) check the pair, store it
+constexpr uint8_t  ai_cal_action_commit       = 3;      // ([unix time u32 LE] ([method])) check the pair, store it.
+                                                        // The method byte needs the time before it (0 = no time);
+                                                        // absent = 1. Firmware without feature bit 7 ignores it.
 constexpr uint8_t  ai_cal_action_discard      = 4;      // forget the points held in RAM
 constexpr uint8_t  ai_cal_action_clear        = 0xFF;   // forget this channel's stored points
 // Sample reply (12 B): [ch][point 0|1][mean x16 u16][sd x16 u16][min u16][max u16][n u16].

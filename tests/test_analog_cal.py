@@ -18,6 +18,9 @@ from .commands import (
     GET_ANALOG_IN_CMD,
     GET_ANALOG_IN_RAW_CMD,
     SET_ANALOG_CAL_CMD,
+    FEATURE_AI_CAL_SHORT_SPAN,
+    GET_CONTROLLER_INFO_CMD,
+    controller_features,
 )
 
 ACTION_SAMPLE_A = 0
@@ -26,6 +29,10 @@ ACTION_SET_DEADBAND = 2
 ACTION_COMMIT = 3
 ACTION_DISCARD = 4
 ACTION_CLEAR = 0xFF
+# Commit methods, stored in the channel's valid byte (constants.h ai_cal_method_*).
+METHOD_DRIVEN, METHOD_AO_METER, METHOD_AO_COMMANDED = 1, 2, 3
+# method: (minimum span in mV, gain tolerance)
+METHOD_LIMITS = {METHOD_DRIVEN: (8000, 0.03), METHOD_AO_METER: (3000, 0.03), METHOD_AO_COMMANDED: (3000, 0.05)}
 FLAG_CH1_CAL, FLAG_CH2_CAL, FLAG_12BIT = 0x01, 0x02, 0x04
 RECORD_LEN = 34
 CLIP_GUARD = 64
@@ -58,17 +65,48 @@ def test_get_analog_cal_shape(transport):
     assert rec["source"] in (0, 1), f"source must be 0 (none) or 1 (eeprom), got {rec['source']}"
     assert not (rec["flags"] & ~0x3F), f"unknown record flag bits: 0x{rec['flags']:02x}"
     for c in rec["ch"]:
-        assert c["valid"] in (0, 1)
+        assert c["valid"] in (0, METHOD_DRIVEN, METHOD_AO_METER, METHOD_AO_COMMANDED), \
+            f"valid byte must be 0 or a commit method, got {c['valid']}"
         assert c["deadband_mv"] <= 2000
         if c["valid"]:
-            # The commit checks (constants.h): at least 8 V between the points,
-            # gain within 3 % of the circuit's nominal 19800 mV / 4095 counts.
+            # The commit checks (constants.h), by method: a minimum span between
+            # the points and a gain near the circuit's nominal 19800 mV / 4095 counts.
+            min_span, gain_tol = METHOD_LIMITS[c["valid"]]
             dmv = c["mv_b"] - c["mv_a"]
             draw = (c["raw_b_x16"] - c["raw_a_x16"]) / 16.0
-            assert abs(dmv) >= 8000, f"valid channel with points only {dmv} mV apart"
+            assert abs(dmv) >= min_span, f"method {c['valid']} channel with points only {dmv} mV apart"
             assert draw != 0
             gain = dmv / draw
-            assert abs(gain / (19800 / 4095) - 1) <= 0.03, f"valid channel with implausible gain {gain:.4f} mV/count"
+            assert abs(gain / (19800 / 4095) - 1) <= gain_tol, \
+                f"method {c['valid']} channel with implausible gain {gain:.4f} mV/count"
+
+
+def test_short_span_feature_bit(transport):
+    st, _, info, _ = transport.command(GET_CONTROLLER_INFO_CMD)
+    assert st == 0
+    assert controller_features(info) & (1 << FEATURE_AI_CAL_SHORT_SPAN), \
+        "feature bit 7 (ai_cal_short_span) must be set: the commit takes a method byte"
+
+
+def test_commit_method_byte_is_checked(transport):
+    """A commit of a wrong length or with an unknown method is refused before
+    anything else, so this needs no voltage on the input. A known method with no points held gets
+    the usual 'both points' refusal. Neither stores anything."""
+    before = read_record(transport)
+    if before["flags"] & 0x18:
+        pytest.skip("Analog In 2 has calibration points held in RAM; commit or discard them first")
+    for tail in (b"\x00", b"\x00" * 3, b"\x00" * 6):
+        st, _, payload, _ = transport.command(SET_ANALOG_CAL_CMD, bytes([2, ACTION_COMMIT]) + tail)
+        assert st != 0 and b"commit takes" in bytes(payload), f"{len(tail)} extra bytes: {st} {bytes(payload)!r}"
+    for bad in (0, 4, 0xFF):
+        st, _, payload, _ = transport.command(
+            SET_ANALOG_CAL_CMD, bytes([2, ACTION_COMMIT]) + struct.pack("<IB", 0, bad))
+        assert st != 0 and b"method" in bytes(payload), f"method {bad}: {st} {bytes(payload)!r}"
+    for good in (METHOD_DRIVEN, METHOD_AO_METER, METHOD_AO_COMMANDED):
+        st, _, payload, _ = transport.command(
+            SET_ANALOG_CAL_CMD, bytes([2, ACTION_COMMIT]) + struct.pack("<IB", 0, good))
+        assert st != 0 and b"both points" in bytes(payload), f"method {good}: {st} {bytes(payload)!r}"
+    assert read_record(transport)["ch"] == before["ch"], "a refused commit must not change the record"
 
 
 def test_get_analog_in_raw_shape(transport):
