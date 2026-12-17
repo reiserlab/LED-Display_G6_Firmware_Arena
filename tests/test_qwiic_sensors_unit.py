@@ -4,6 +4,8 @@ use the `transport` fixture, so it runs without a controller attached."""
 
 import struct
 
+import pytest
+
 from scripts import arena_port
 from .qwiic_sensors import TSL2591, VEML7700, flatten
 
@@ -61,6 +63,7 @@ def test_list_arena_ports_prefers_named_and_reports_ambiguity(monkeypatch):
     class P:
         def __init__(self, device, product=None, vid=None, pid=None):
             self.device, self.product, self.vid, self.pid = device, product, vid, pid
+            self.serial_number = None
 
     fake = [
         P("/dev/cu.other", product="Foo", vid=0x1234, pid=1),
@@ -69,7 +72,10 @@ def test_list_arena_ports_prefers_named_and_reports_ambiguity(monkeypatch):
     ]
     monkeypatch.setattr(arena_port.list_ports, "comports", lambda: fake)
     assert arena_port.list_arena_ports() == ["/dev/cu.arenaA", "/dev/cu.teensyB"]
-    assert arena_port.find_arena_port() == "/dev/cu.arenaA"
+    # Two candidates: find_arena_port() refuses to choose (fails closed).
+    with pytest.raises(arena_port.AmbiguousArenaPort) as exc:
+        arena_port.find_arena_port()
+    assert exc.value.candidates == ["/dev/cu.arenaA", "/dev/cu.teensyB"]
     monkeypatch.setattr(arena_port.list_ports, "comports", lambda: fake[:1])
     assert arena_port.list_arena_ports() == [] and arena_port.find_arena_port() is None
 
