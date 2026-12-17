@@ -226,6 +226,8 @@ enum StateKind : uint8_t {
                            // the panel's previous status record; logged when the flags changed and every 60 s
   ST_PANEL_ERROR     = 22, // one per error event: arg bits 7-0 = error (0 = ERR, 1-99 = PE01-PE99, 100-127 = CE),
                            // bits 15-8 = min(255, error events of any panel dropped (queue full) between the previous record and this one)
+  ST_PWM_TIMEOUT     = 23, // Digital IO 3/4 PWM dropped to duty 0 by the host timeout (DioPair.h): code bit0 port 3,
+                           // bit1 port 4, arg = the timeout in seconds
 };
 // sd_slow (kind 4) code byte: which phase of readFrame was slowest, + error flag.
 constexpr uint8_t kAinCodeCalibrated = 0x80;

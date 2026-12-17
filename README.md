@@ -882,6 +882,122 @@ was never in a released build without 0xD8. Codec: `tests/panel_tail_codec.py` (
 `parse_one`); tests: `tests/test_panel_tail_codec.py` (no hardware),
 `tests/test_panel_tail.py`.
 
+### PWM on Digital IO 3/4 (`GET_DIO34_PWM` 0x93 / `SET_DIO34_PWM` 0x92)
+
+Pulse-width modulation on the "Digital IO 3 (5V)" and "Digital IO 4 (5V)"
+BNCs, for slow loads: a heater through a MOSFET, LED power. Only while the
+pair is in output mode (`SET_DIO34` 0xAE mode 1). Hosts gate on feature bit 9
+(`dio34_pwm`) of the `GET_CONTROLLER_INFO` (0xC2) feature bitmap; `flags`
+bit0 of the reply says whether this board has the ports. Details and limits:
+`src/DioPair.h` ("PWM").
+
+| Command | Request | Reply |
+|---|---|---|
+| `GET_DIO34_PWM` | `[01 93]` | state, 16 bytes |
+| `SET_DIO34_PWM` | `[04 92 channel duty]`: duty of port 3 or 4 (u16, thousandths, 0-1000) | state |
+| `SET_DIO34_PWM` | `[05 92 period_us]`: period of both ports (u32, 100-1,000,000 us = 10 kHz-1 Hz) | state |
+| `SET_DIO34_PWM` | `[08 92 channel duty period_us]`: both; nothing is applied when either is out of range | state |
+| `SET_DIO34_PWM` | `[02 92 timeout_s]`: host timeout in seconds (u8, 0 = off); allowed in every mode | state |
+
+State, little-endian: `ver` u8 (`1`), `flags` u8 (bit0 the build drives the
+ports, bit1 the pair is in output mode, bit2 the timer runs, bit3 a duty was
+dropped by the host timeout and none was set since), `duty3` u16,
+`duty4` u16, `period_us` u32, `periods` u32 (periods started since boot, for
+checking the frequency), `timeout_s` u8, `timeouts` u8 (drops since boot,
+saturating at 255).
+
+- The period is 1000 us (1 kHz) after a reset and is shared by both ports.
+  Both go HIGH at the start of the period.
+- Duty 0 is a static LOW and 1000 a static HIGH. `SET_DIGITAL_OUT` (0xAA) on
+  channel 3 or 4 is the same as duty 0 or 1000, so it ends PWM on that port.
+- A new duty takes effect at once; a new period restarts the period.
+- The Teensy pins of these ports have no hardware PWM, so the edges are
+  written in a timer interrupt (GPT1, 24 MHz). An edge is normally late by
+  well under 1 us. A HIGH or LOW time shorter than about 1 us (duty 1 or 999
+  at 1 kHz, more steps at a shorter period) is not accurate and can be
+  skipped. At 10 kHz one duty step is 0.1 us, so the useful resolution there
+  is about 1 %.
+- PWM stops and both duties return to 0 when the pair goes back to inputs
+  and at a reset. Stopping the display does not touch it.
+- **Host timeout, 10 s after a reset.** A duty set with `SET_DIO34_PWM`
+  (anything above 0, 1000 included) drops to 0 when the controller has
+  received no command from any host, on USB or Ethernet, for `timeout_s`.
+  A complete command counts when it arrives, and so do bytes that really
+  move in a file transfer, so a host that polls anything at all keeps the
+  output alive (and so does any second client); a host that only listens
+  does not. A stalled transfer, or a command that keeps the controller busy
+  longer than the timeout (formatting the SD card), does not renew it. The drop sets `flags` bit3, counts in `timeouts` and
+  writes a STATE record of kind 23 (`pwm_timeout`: `code` bit0 port 3, bit1
+  port 4; `arg` the timeout in seconds). The setting is not stored.
+- A level set with `SET_DIGITAL_OUT` is a static output and is **not**
+  dropped by the timeout.
+- The timeout does not cover a host that keeps talking with a wrong duty. A
+  heater that can overheat needs its own thermal cutoff.
+
+Tests: `tests/test_dio34_pwm.py` (no instrument: frequency from the period
+count, duty from reading the pin level).
+
+### Bank-window table of the panels (`GET_PANEL_BANK_WINDOWS` 0xDC, `SET_PANEL_BANK_WINDOWS` 0xDD)
+
+A four-color panel lights one LED bank at a time inside each row slot; the
+bank-window table says for how long (ns at duty 255): violet, blue, green,
+yellow-orange. The table and the scan mode are per panel and can be stored in
+the panel's flash. Hosts gate on feature bit 10 (`panel_bank_windows`).
+
+| Request | Reply |
+|---|---|
+| `[02 DC panel]` (panel 1-based) | status 0: `[panel status, payload[20]]` |
+| `[0D DD first last action mode w0 w1 w2 w3]` (panels 1-based, windows u16 LE ns) | status 0: `[first, last, panels OK, result per panel]` |
+
+- **Only for panels whose firmware has the panel commands 0x05/0x06** (panel
+  `main` 9d9f5b4 or later). Older panel firmware shows an error glyph. The
+  panels of an arena can carry different LEDs and so different tables: name
+  the panels a table belongs to, do not send one table to the whole arena
+  unless every panel is the same.
+- **The display must be stopped** (status 10 otherwise), and the fingerprint
+  sweep of the panel inventory must have ended (status 1).
+- `GET` payload (after the panel status byte, which is 0), format 1:
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u8 | format = 1 |
+| 1 | u8 | flags: bit0 the scan runs the active table, bit1 a stored record exists, bit2 active == stored, bit3 active == build default, bit4 the last store or erase failed |
+| 2 | u8 | active mode: 0 legacy scan, 1 bank windows |
+| 3 | 4 x u16 | active windows, ns |
+| 11 | u8 | stored mode, 0xFF = no stored record |
+| 12 | 4 x u16 | stored windows, 0 without a record |
+
+- `SET` actions: 0 = apply in RAM (lost at the panel's next reboot), 1 = apply
+  and store, 2 = erase the stored record and return to the panel's build
+  default (send mode and windows as 0). Limits, checked by the controller
+  before anything is sent (status 1): one window at most 45000 ns, the four
+  together at most 48000 ns, mode 0 or 1.
+- The controller adds the panel message's check byte, sends the message to
+  every panel of the range, keeps away from the panels while they write flash
+  (0.4 s after action 1 or 2; a panel is deaf for about 0.2 s and blinks
+  once), then reads every panel back and compares. A panel that gives no
+  valid reply after a store or erase is asked once more 1.5 s later (the
+  first store on a panel formats its filesystem, about 1 s). The command
+  answers when all of that is done: allow 5 s.
+- Result per panel: 0 = read back and as requested, 1 = no valid reply (empty
+  position, or firmware without the command), 2 = read back but not as
+  requested, 3 = the panel reports a failed store or erase (actions 1 and 2
+  only; the panel's flag stays set until its next good store), 4 = the panel
+  answered with a non-zero status, 5 = the panel holds the table but its scan
+  does not run it yet (flag bit0 clear after a second read 0.1 s later).
+  "As requested" includes flag bit0: the scan runs the table. **Status 0 only says the exchange ran:
+  check that "panels OK" equals the number of panels.**
+- After result 1 the panel may still be busy or waiting for its read: send
+  `STOP_DISPLAY` and read the panel with `0xDC` before using the display. A
+  range is not atomic: every panel gets the message before any is read back,
+  so after a lost reply read the panels (`0xDC`) to see what each holds.
+- **Before a store, save what `0xDC` returns for each panel.** Erase returns
+  a panel to its firmware's build default, not to its previous stored table.
+- The analog-in log keeps running during the waits.
+- A stored record outlives a panel firmware update. A RAM table (action 0)
+  is gone after the panel's next power cycle.
+- Codec and tests: `tests/panel_bank_codec.py`, `tests/test_panel_bank_windows.py`.
+
 ### Panel diagnostics query (`GET_PANEL_DIAG` 0xD6)
 
 Asks **one** panel for its diagnostics record (temperature and counters).
@@ -1025,7 +1141,8 @@ Record: len u8 (total incl. this byte), type u8, seq u32, t_us u32 (micros()), p
              17 panel_reply_raw (follows every panel_reply: code = byte 0 of that first reply as received, arg = byte 1 | byte 2 << 8),
              20 panel_temp (panel reply tail; t_us = when the value arrived: code = panel (0-based), arg = panel temperature in 0.1 °C, 0 = 0 °C or below, 1022 = 102.2 °C or above; at the period set with 0xD5, 1 Hz per panel by default),
              21 panel_status (panel reply tail: code = panel (0-based), arg bits 6-0 = status flags now (bit0 restarted, bit1 error showing, bit2 error event, bit3 queue drop, bit4 scan fault, bit5 PSRAM missing), bits 14-8 = every flag seen since that panel's previous status record; logged when the flags changed and every 60 s),
-             22 panel_error (panel reply tail, one record per error event: code = panel (0-based), arg bits 7-0 = the error (0 = ERR, 1-99 = PE01-PE99, 100-127 = CE, clamped), bits 15-8 = min(255, error events of any panel that were dropped between the previous panel_error record and this one because 63 were already waiting))
+             22 panel_error (panel reply tail, one record per error event: code = panel (0-based), arg bits 7-0 = the error (0 = ERR, 1-99 = PE01-PE99, 100-127 = CE, clamped), bits 15-8 = min(255, error events of any panel that were dropped between the previous panel_error record and this one because 63 were already waiting)),
+             23 pwm_timeout (Digital IO 3/4 PWM dropped to duty 0 by the host timeout: code bit0 port 3, bit1 port 4; arg = the timeout in seconds),
       sd_slow code byte (ring v2): bits 0-1 = slowest phase of the read (1 seek, 2 body, 3 CRC trailer), bit7 = the read returned an error; threshold 10 ms (was 20 ms)
 ```
 

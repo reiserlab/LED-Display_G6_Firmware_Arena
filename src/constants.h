@@ -264,6 +264,10 @@ constexpr uint8_t feature_bit_ai_cal_short_span = 7;  // 0xA6 commit takes a met
                                                       // calibration over a short span (ai_cal_method_*)
 constexpr uint8_t feature_bit_panel_tail      = 8;  // panel reply tail decoded and logged (PanelTail.h): 0xD8 reads the
                                                     // latest values, 0xD5 takes an optional third byte (log period)
+constexpr uint8_t feature_bit_dio34_pwm       = 9;  // 0x92/0x93 PWM on Digital IO 3/4 (DioPair.h); 0x93 flags bit0 says
+                                                    // whether THIS board has the ports
+constexpr uint8_t feature_bit_panel_bank_windows = 10;  // 0xDC/0xDD read and set the panels' bank-window table
+                                                        // (panel firmware with commands 0x05/0x06)
 constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
                                                (qwiic_present ? (1u << feature_bit_qwiic_i2c) : 0u) |
                                                (1u << feature_bit_ai_sampler) |
@@ -272,7 +276,9 @@ constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventor
                                                (1u << feature_bit_psram_duty) |
                                                (1u << feature_bit_panel_diag) |
                                                (1u << feature_bit_ai_cal_short_span) |
-                                               (1u << feature_bit_panel_tail);
+                                               (1u << feature_bit_panel_tail) |
+                                               (1u << feature_bit_dio34_pwm) |
+                                               (1u << feature_bit_panel_bank_windows);
 
 // -----------------------------------------------------------------------------
 // SD pattern backend — Modes 2/3/4 load .pat files from the built-in SD slot.

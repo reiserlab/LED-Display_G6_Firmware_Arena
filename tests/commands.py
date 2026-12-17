@@ -41,6 +41,8 @@ GET_TELEMETRY_BLOCK_CMD     = 0xA9   # [08 A9 ack_seq(u32) max_bytes(u16) flags]
 SET_DIGITAL_OUT_CMD         = 0xAA   # [03 AA ch state] drive "Digital IO 1/2 (5V)" BNC (role-gated, #135)
 GET_DIGITAL_OUT_CMD         = 0xAB   # [01 AB] returns Digital IO 1 and 2 data-pin state as two bytes
 SET_DIO34_CMD               = 0xAE   # [03 AE mode edges] Digital IO 3/4 pair: mode 0 inputs / 1 outputs; edges bits 1:0 port 3, 3:2 port 4 (0 off, 1 rising, 2 falling, 3 both)
+GET_DIO34_PWM_CMD           = 0x93   # [01 93] returns [ver, flags (bit0 present, bit1 output mode, bit2 timer running, bit3 dropped by host timeout), duty3 u16, duty4 u16, period_us u32, periods u32, timeout_s u8, timeouts u8] (feature bit 9)
+SET_DIO34_PWM_CMD           = 0x92   # [04 92 ch duty16] / [05 92 period_us32] / [08 92 ch duty16 period_us32] / [02 92 timeout_s] (host timeout, default 10 s, 0 = off); duty in thousandths, period 100..1000000 us; SET_DIO34 mode 1 only; reply as 0x93
 GET_DIO34_CMD               = 0xAF   # [01 AF] returns [flags (bit0 present, bit1 edges being recorded), mode, edges, level3, level4, overflow_episodes u16 LE]
 SET_DIO_ROLE_CMD            = 0xAC   # [03 AC port role] 0=off 1=in_trigger 2=out_programmable 3=out_debug_framescan
 GET_DIO_ROLE_CMD            = 0xAD   # [01 AD] returns [role1, level1, role2, level2]
@@ -64,6 +66,8 @@ SET_ACTIVE_ROWS_CMD         = 0xD3   # [02 D3 rows] store + apply the active pan
 GET_PANEL_TAIL_CMD          = 0xD8   # [01 D8] latest reply-tail values of every panel; [02 D8 panel] one panel's record (panel 1-based) (feature bit 8)
 GET_PANEL_REPLY_STATS_CMD   = 0xD4   # [01 D4] panel reply check summary; [02 D4 panel] one panel's counters (panel 1-based) (feature bit 3)
 SET_PANEL_REPLY_CHECK_CMD   = 0xD5   # [02 D5 flags] bit0 = check panel replies (default on), bit1 = clear the counters; reply as [01 D4]
+GET_PANEL_BANK_WINDOWS_CMD  = 0xDC   # [02 DC panel] ONE panel's bank-window tables (1-based): 21 bytes, tests/panel_bank_codec.py; display stopped (feature bit 10)
+SET_PANEL_BANK_WINDOWS_CMD  = 0xDD   # [0D DD first last action mode 4 x u16 ns] set the table of panels first..last; reply [first, last, ok count, result per panel]; display stopped
 GET_PANEL_DIAG_CMD          = 0xD6   # [02 D6 panel] diagnostics record of ONE panel (1-based): [panel status, 20 payload bytes]; display stopped; only for panel firmware with the query (feature bit 6)
 SET_SD_DIAG_CMD             = 0xCE   # [02 CE flags] bench A/B: bit0 legacy seek (next open), bit1 no same-index skip; echoes flags; readback 0xCD byte 29
 G6_VERIFY_PANEL_CMD         = 0xC9   # [02 C9 panel_number] CRC running app vs /firmware/panel.bin
@@ -81,6 +85,8 @@ FEATURE_PANEL_REPLY_CHECK = 3
 FEATURE_MODE4_INPUT     = 4   # trial-params param[12]: Mode 4 loop input
 FEATURE_PANEL_DIAG      = 6   # 0xD6 panel diagnostics query
 FEATURE_AI_CAL_SHORT_SPAN = 7   # 0xA6 commit takes a method byte (Analog Out loopback, short span)
+FEATURE_DIO34_PWM       = 9   # 0x92/0x93 PWM on Digital IO 3/4
+FEATURE_PANEL_BANK_WINDOWS = 10   # 0xDC/0xDD read and set the panels' bank-window table
 FEATURE_PANEL_TAIL      = 8   # panel reply tail: 0xD8 latest values, telemetry kinds 20-22, 0xD5 takes an optional period byte
 FEATURE_PSRAM_DUTY      = 5   # 0x3A takes [index u16, duty u8]; without it the firmware ignores a duty byte
 

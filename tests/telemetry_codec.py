@@ -48,7 +48,7 @@ REC_NAMES = {REC_CMD: "cmd", REC_FRAME: "frame", REC_STATE: "state"}
 (ST_BOOT, ST_STATE_CHANGE, ST_ERROR_GLYPH, ST_SD_SLOW, ST_RING_OVERRUN, ST_TELEMETRY, ST_SD_OPEN,
  ST_WDOG_CONTEXT, ST_PREV_ISR_COUNT, ST_TIMER_FAIL, ST_SD_LAYOUT, ST_SD_SLOW_CTX, ST_SD_READS,
  ST_SD_READS_CKPT, ST_DIO_EDGE, ST_PANEL_REPLY, ST_PANEL_REPLY_RAW, ST_AIN_SAMPLE, ST_LOOP_CONFIG,
- ST_PANEL_TEMP, ST_PANEL_STATUS, ST_PANEL_ERROR) = range(1, 23)
+ ST_PANEL_TEMP, ST_PANEL_STATUS, ST_PANEL_ERROR, ST_PWM_TIMEOUT) = range(1, 24)
 PANEL_STATUS_FLAG_NAMES = {0x01: "restarted", 0x02: "error_showing", 0x04: "error_event",   # src/PanelTail.h
                            0x08: "queue_drop", 0x10: "scan_fault", 0x20: "psram_missing"}
 PANEL_REPLY_CLASS_NAMES = {0: "match", 1: "empty", 2: "none", 3: "mismatch",             # src/PanelReply.h
@@ -80,6 +80,7 @@ STATE_KIND_NAMES = {
     ST_PANEL_TEMP: "panel_temp",
     ST_PANEL_STATUS: "panel_status",
     ST_PANEL_ERROR: "panel_error",
+    ST_PWM_TIMEOUT: "pwm_timeout",
 }
 
 
@@ -284,6 +285,9 @@ def _decode_payload(rtype: int, body: bytes) -> dict[str, Any]:
             d["panel"] = code
             d["error_code"] = arg & 0xFF            # 0 = ERR, 1-99 = PE01-PE99, 100-127 = CE (clamped)
             d["lost_before"] = arg >> 8             # error events (any panel) dropped between the previous panel_error record and this one; 255 = that many or more
+        if kind == ST_PWM_TIMEOUT:
+            d["ports"] = [port for bit, port in ((1, 3), (2, 4)) if code & bit]   # Digital IO ports whose duty was dropped to 0
+            d["timeout_s"] = arg
         if kind == ST_SD_READS_CKPT:
             d["reads"] = arg << code            # cumulative so far (lower bound if the run dies before sd_reads)
             d["checkpoint"] = True
