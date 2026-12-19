@@ -11,6 +11,7 @@
 #include "PanelReply.h"
 #include "BootDiag.h"
 #include "DioPair.h"
+#include "PowerInput.h"
 
 NetworkManager   net;
 SerialManager    serial;
@@ -139,6 +140,10 @@ void setup() {
   // net.begin();
   serial.begin();
   cmdProc.begin();
+  // Power input (arena_10-10 v2: eFuse PG / IMON, FUSB302). After begin():
+  // needs Wire and the ADC resolution. Leaves the chip in its power-up state.
+  // (A POWER_INPUT_PD_AT_BOOT build starts PD at the end of setup().)
+  PowerInput::begin();
   spi.begin();  // waits out panel_power_settle_ms before driving any CS line
   sd.begin();  // mounts BUILTIN_SDCARD for Modes 2/3/4; safe with no card
 
@@ -169,6 +174,23 @@ void setup() {
   // misses both stays lit while the controller reports ALL_OFF — verified per reset on
   // the bench, not by the firmware (there is no panel acceptance readback).
   cmdProc.blankPanelsAtBoot();
+
+#ifdef POWER_INPUT_PD_AT_BOOT
+  // Bench build (LAB-365): negotiate USB-C PD now, as the last step before
+  // loop() takes over the polling: nothing after this blocks in setup(). A
+  // source that is still advertising answers within tens of ms; one that has
+  // stopped needs the Soft_Reset opener and takes about 0.9 s (bench
+  // 2026-12-15). If there is no contract in time, PD is turned off again, so
+  // the chip never acknowledges a message that the slow first loop passes
+  // would leave unanswered. The watchdog is kicked first, so the bounded
+  // 1500 ms wait stays under its 2 s.
+  if (PowerInput::pdStart(PowerInput::kDefaultMaxMa) == nullptr) {
+    Health::watchdogKick();
+    PowerInput::serviceUntilSettled(1500);
+    if (!PowerInput::contract()) PowerInput::pdStop(true);
+    Health::watchdogKick();   // the first loop passes are slow: start them with a full window
+  }
+#endif
 }
 
 // The external-trigger input path (BNC "Digital IO 2 (5V)"/J4 -> U3 SN74LVC1T45
@@ -194,6 +216,7 @@ void loop() {
   cmdProc.serviceDisplay();   // 3.  Re-transmit current frame at refresh rate
   Health::loadMark(Health::LOAD_DISPLAY);
   cmdProc.serviceAnalogIn();  // 3.  Logged analog-in samples -> telemetry ring; one compare when idle
+  PowerInput::service();      // 3.  eFuse PG / IMON, USB-C PD polling (arena_10-10 v2); a few compares on other boards
   DioPair::service();         // 3.  Digital IO 3/4 input edges -> telemetry ring; one compare when idle
   PanelReply::service();      // 3.  Panel reply check: at most one telemetry record pair per second
   Telemetry::service();       // 3a. Telemetry ring: heap guard + synthetic producer (T1); one compare when idle
@@ -202,6 +225,7 @@ void loop() {
   cmdProc.serviceArchive();   // 3d. Stream one 0x8A archive step, if one is in flight
   cmdProc.serviceI2c();       // 3d2. Qwiic I2C bridge: timeouts, deferred 0xB0/0xB1 reply
   cmdProc.serviceLateBootBlank(); // 3e. Late boot blank + presence scan (once, retried once), after the panels' PE window
+  cmdProc.serviceLedScan();   // 3g. Bench LED scan step (arena_10-10 v2 bench builds); nothing otherwise
   cmdProc.serviceInventory(); // 3f. Fingerprint one panel, if a sweep is pending and the display is idle
   Health::loadMark(Health::LOAD_BACKGROUND);
   // net.flushResponses();       // 4a. Send queued responses over TCP

@@ -31,6 +31,8 @@ class CommandProcessor {
   // background fingerprint sweep. Run by serviceLateBootBlank() in the late
   // boot step and by a host 0xD0.
   void beginPanelInventory();
+  void serviceLedScan();    // bench LED hold-current scan (src/LedScan.h); nothing in other builds
+  void stopLedScanFor(const ParsedCommand &cmd);   // a bulk or stream command ends a running LED scan
   void serviceInventory();  // one fingerprint-sweep step per loop() while idle
   void initAnalogOut();  // call first in setup(): Analog Out to 0 V now, and 0 V stored as the DAC's power-on default
   void processCommand();
