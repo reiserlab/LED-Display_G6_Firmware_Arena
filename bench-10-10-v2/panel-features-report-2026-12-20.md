@@ -235,33 +235,52 @@ pixi run python bench-10-10-v2/light_tests.py <port> triggered --panels 3 --rate
   When mixing gains, tie them together with an overlap reading because of the 7 % step at gain 512.
 Log: `logs/gain-check_20261220_*.csv`.
 
-## "Dim" mode: how far down, relative to nominal (documented 2026-12-20; open for a better linear scheme)
+## "Dim" mode: one-shot at a reduced refresh rate (measured 2026-12-20; open for a better linear scheme)
 
 Nominal = Persistent frame, full v0.5 table, duty 255, gray level 15 = 1.
 
+**Dim mode = display mode one-shot (0x1B mode 0) with the controller's refresh rate lowered (SET_REFRESH_RATE
+0x16), then gray level, then duty.** Measured on panel 3 with `oneshot_rate.py` (the controller ran the
+boot-scan branch build, main 5eaebdd plus; no panel-identity commands are needed for this). Log:
+`logs/oneshot-rate_20261220_*.csv`.
+
 There are three independent ways to dim:
 
-1. **Fewer scans per second** (linear to 0.4 %, measured). A Persistent panel rescans the frame by itself, about
-   960 times a second (from the Triggered data: the full 45 us of windows at 400 scans/s gives 0.415 of nominal).
-   In Triggered mode the trigger sets the scan rate: 8 kHz = 400 scans/s, 4 kHz = 200 scans/s, and the light was
-   proportional (0.499 to 0.502). One-shot mode should behave the same, one scan per frame sent, so 400 frames/s
-   = 0.415 and 200 frames/s = 0.208 of nominal. **One-shot itself was not measured**; the numbers come from
-   Triggered mode at the same scan rate.
+1. **Fewer scans per second** (linear to 0.3 %, measured). A Persistent panel rescans the frame by itself, about
+   967 times a second. In one-shot mode the panel shows a frame once each time it gets it, and **the controller
+   re-sends a streamed frame at its refresh rate (400 Hz by default for Gray_16 on this board)**. So the light
+   follows the controller's refresh rate; the rate at which the host streams makes no difference (0, 100, 200
+   and 400 host frames a second gave the same light to 0.2 %, `logs/oneshot-host-rate_20261220.csv`).
+   Triggered mode does the same with the trigger as the clock (8 kHz = 400 scans/s; 4 kHz gave 0.500 of 8 kHz).
 2. **Gray level** (linear, 15:1, measured): level 1 = 1/15.
 3. **Pulse width** = bank window x duty/255 (within 1 % only while the shortest lit pulse stays above about
    500 ns; never shorter than 33 ns).
 
-| Setting | Light relative to nominal | Linear? |
-|---|---|---|
-| Persistent, level 15 | 1 | reference |
-| 200 scans/s (one-shot 200 fps or 4 kHz trigger), level 15 | 1 / 4.8 | yes (measured in Triggered mode) |
-| Persistent, level 1 | 1 / 15 | yes (measured, 0.3 %) |
-| 200 scans/s, level 1 | 1 / 72 | yes (product of two measured linear controls) |
-| 200 scans/s, level 1, window or duty at 1/2 | 1 / 148 | 3 % low (level 1 at 1/2 measured in Persistent mode) |
-| 200 scans/s, level 1, window or duty at 1/4 | 1 / 325 | no: 11 % low |
-| Persistent, level 1, window 1/8 | 1 / 162 | no (26 % low), still responds |
-| Persistent floor: one gray plane at the 33 ns minimum pulse | 1 / 1018 | end stop |
-| 200 scans/s floor | about 1 / 4900 | end stop |
+| One-shot, refresh rate | Level | Duty | Light relative to nominal | Measured / proportional |
+|---|---|---|---|---|
+| (Persistent) | 15 | 255 | 1 | reference |
+| 400 Hz (default) | 15 | 255 | 1 / 2.4 | reference for the rows below |
+| 200 Hz | 15 | 255 | 1 / 4.8 | 0.998 |
+| 100 Hz | 15 | 255 | 1 / 9.7 | 0.997 |
+| 50 Hz | 15 | 255 | 1 / 19 | 0.997 |
+| 200 Hz | 8 | 255 | 1 / 9.0 | 1.007 |
+| 200 Hz | 4 | 255 | 1 / 18 | 1.016 |
+| 200 Hz | 2 | 255 | 1 / 36 | 1.020 |
+| **200 Hz** | **1** | **255** | **1 / 72** | **1.006** |
+| 200 Hz | 1 | 128 | 1 / 148 | 0.975 |
+| 200 Hz | 1 | 64 | 1 / 326 | 0.887 |
+| 100 Hz | 1 | 255 | 1 / 144 | 1.008 |
+| 50 Hz | 1 | 255 | 1 / 289 | 1.003 |
+| 50 Hz | 1 | 128 | 1 / 595 | 0.972 |
+
+- **Dim mode at 200 Hz: 72 times dimmer than nominal with everything proportional to 2 %** (refresh rate x gray
+  level), 148 times with duty at 1/2 (2.5 % low). The 15 gray levels stay evenly spaced there.
+- Lower refresh rates extend it in proportion (1/289 at 50 Hz, level 1, still within 1 %), at the cost of
+  flicker; whether 100 or 50 Hz is acceptable is a question for the experiment, not the panel.
+- Not proportional below that: duty or window under about 1/2 at level 1 (11 % low at 1/4). End stops, not
+  measured in one-shot mode but following from the Persistent floor of 1/1018 (one gray plane at the 33 ns
+  minimum pulse): about 1/4900 at 200 Hz, about 1/20 000 at 50 Hz.
+- Display current in dim mode is at the frame overhead (within the monitor's noise).
 
 Why 15 x 255 settings do not give a 3825:1 range: gray level and duty both act on the same thing, the pulse width
 of a gray plane. Gray level 1 at the full table is already a pulse of only 0.5 to 1.1 us (bank window / 15).
