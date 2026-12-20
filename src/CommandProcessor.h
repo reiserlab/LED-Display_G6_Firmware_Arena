@@ -6,6 +6,7 @@
 #include "SdManager.h"
 #include "IspController.h"
 #include "PanelInventory.h"
+#include "PanelIdentity.h"
 #include "G6PanelProtocol.h"
 #include "commands.h"
 
@@ -34,6 +35,7 @@ class CommandProcessor {
   void serviceLedScan();    // bench LED hold-current scan (src/LedScan.h); nothing in other builds
   void stopLedScanFor(const ParsedCommand &cmd);   // a bulk or stream command ends a running LED scan
   void serviceInventory();  // one fingerprint-sweep step per loop() while idle
+  void serviceIdentity();   // one panel-identity read per loop() while idle (src/PanelIdentity.h)
   void initAnalogOut();  // call first in setup(): Analog Out to 0 V now, and 0 V stored as the DAC's power-on default
   void processCommand();
   void serviceDisconnects();  // PR #27 review point 5: abort a transfer whose source went away
@@ -54,6 +56,7 @@ class CommandProcessor {
   // SPI in-system-programming driver for g6-program-panel (0xC8).
   IspController   isp_{spi_};
   PanelInventory  inventory_{isp_};  // 0xD0/0xD1; after isp_ (init order)
+  PanelIdentity   identity_;         // 0xDE; filled by 0xD0 action 2 (src/PanelIdentity.h)
 
   // Set by processCommand() to point at whichever MessageSource (net_ or
   // serial_) originated the command being handled. Handlers send their
@@ -362,7 +365,9 @@ class CommandProcessor {
   void sendDio34Pwm(uint8_t command_byte);  // 0x93 reply, also sent by 0x92 (src/DioPair.h "PWM")
   void handleGetPanelTail(uint8_t command_byte, bool one_panel, uint8_t panel_number);  // 0xD8 (src/PanelReply.h "REPLY TAIL")
   void handleGetPanelDiag(uint8_t panel_number);   // 0xD6: diagnostics record of one panel
-  void handleGetPanelBankWindows(uint8_t panel_number);     // 0xDC: bank-window tables of one panel
+  void handleGetPanelBankWindows(uint8_t panel_number, uint8_t page);  // 0xDC: one page of one panel's table record
+  void handleSetPanelRecord(uint8_t command_byte, const uint8_t *args);  // 0xDF Triggered table, 0xD9 panel label: args = first, last, action, 8 data bytes
+  void startIdentitySweep();                                // arm PanelIdentity over the panels that answered
   void handleSetPanelBankWindows(const uint8_t *args);      // 0xDD: args = first, last, action, mode, 8 window bytes
   bool panelQueryAllowed(uint8_t command_byte);             // display stopped, no fingerprint sweep
   void sendInventoryPage(uint8_t echo_cmd, uint8_t first);

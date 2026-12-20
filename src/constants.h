@@ -272,6 +272,8 @@ constexpr uint8_t feature_bit_dio34_pwm       = 9;  // 0x92/0x93 PWM on Digital 
                                                     // whether THIS board has the ports
 constexpr uint8_t feature_bit_panel_bank_windows = 10;  // 0xDC/0xDD read and set the panels' bank-window table
                                                         // (panel firmware with commands 0x05/0x06)
+constexpr uint8_t feature_bit_panel_identity  = 11;  // 0xDE panel identity sweep (0xD0 action 2), 0xDC pages 1 and 2,
+                                                     // 0xDF Triggered table, 0xD9 panel label (panel commands 0x06 pages, 0x07, 0x08)
 constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
                                                (qwiic_present ? (1u << feature_bit_qwiic_i2c) : 0u) |
                                                (1u << feature_bit_ai_sampler) |
@@ -282,7 +284,8 @@ constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventor
                                                (1u << feature_bit_ai_cal_short_span) |
                                                (1u << feature_bit_panel_tail) |
                                                (1u << feature_bit_dio34_pwm) |
-                                               (1u << feature_bit_panel_bank_windows);
+                                               (1u << feature_bit_panel_bank_windows) |
+                                               (1u << feature_bit_panel_identity);
 
 // -----------------------------------------------------------------------------
 // SD pattern backend — Modes 2/3/4 load .pat files from the built-in SD slot.

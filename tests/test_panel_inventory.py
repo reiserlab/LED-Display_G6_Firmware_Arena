@@ -144,7 +144,7 @@ def test_entries_are_well_formed(transport):
 
 
 def test_bad_action_rejected(transport, display_off):
-    st, _, _ = scan(transport, 2)
+    st, _, _ = scan(transport, 3)   # 2 is the identity sweep (feature bit 11)
     assert st == 1
 
 

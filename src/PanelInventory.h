@@ -37,6 +37,8 @@
 //            1 = rescan presence, restart the fingerprint sweep (all
 //                fingerprints discarded), reply at once (poll 0xD1 until
 //                flags.fp_valid)
+//            2 = rescan presence, then start the identity sweep (0xDE,
+//                src/PanelIdentity.h; feature bit 11), reply at once
 //     Requires ALL_OFF (else status CE_DISPLAY_ACTIVE = 10) and no SD transfer
 //     (else status 1). Reply: echo 0xD0, the page payload below for first = 0.
 //   GET_PANEL_INVENTORY (0xD1)  [01 D1] | [02 D1 first]
@@ -112,6 +114,8 @@ class PanelInventory {
     return false;
   }
   bool logWhenDone() const { return log_when_done_; }
+  // Panel i (0-based) answered the last presence scan.
+  bool responding(uint8_t i) const { return i < panels() && status_[i] >= kPresent; }
 
   // One unit of sweep work (reference read, or one panel). Returns true on
   // the call that completes the sweep.

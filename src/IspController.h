@@ -82,8 +82,15 @@ class IspController {
 
   // The same exchange for any 5-byte v3 query with a 22-byte reply: `cmd` is
   // G6::cmd_panel_diag or G6::cmd_panel_get_bank_windows.
+  // `page` is the query's first payload byte (0x06: G6::bank_page_*).
   bool readPanelRecord(uint8_t panel_index, uint8_t cmd, uint8_t *reply, uint8_t *raw,
-                       const char **err);
+                       const char **err, uint8_t page = 0);
+
+  // Send ONE panel a 13-byte v3 SET message whose check byte covers the
+  // command id: SET_TRIG_WINDOWS (0x07) or SET_PANEL_INFO (0x08). `body` is
+  // the 10 bytes after the command id (action, 00, 8 data bytes). No wait and
+  // no read-back, as sendPanelBankWindows. Restores the caller's SPI clock.
+  bool sendPanelSetRecord(uint8_t panel_index, uint8_t cmd, const uint8_t body[10]);
 
   // Send ONE panel the 13-byte SET_BANK_WINDOWS message (G6PanelProtocol.h);
   // computes the check byte. No wait and no read-back: the caller keeps away
