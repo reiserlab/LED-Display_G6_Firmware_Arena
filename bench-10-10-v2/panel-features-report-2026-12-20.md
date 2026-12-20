@@ -111,8 +111,10 @@ Nominal (full table, duty 255, level 15) = 0.849, 118 mA above the frame overhea
 - **1000 times dimmer: only as the end stop.** Level 1 at 1/16 window with duty 16 = nominal / 1018, the lowest
   light the panel makes (one plane at the minimum pulse). Level 1 at 1/16 window, duty 255 = nominal / 512.
   There is no control left there.
-- **Reasonable linear range: about 15:1 with gray levels alone, or 4:1 with window or duty (1 %); about 60:1
-  if 2 to 3 % is acceptable** (level 1 with the window at 1/4 was not measured; level 15 at 1/8 was 2.3 % low).
+- **Reasonable linear range: about 15:1 with gray levels alone, or 4:1 with window or duty (1 %); about 30:1
+  if 3 % is acceptable** (level 1 with the window or duty at 1/2 is 3 % low; at 1/4 it is 11 % low, at 1/8
+  27 % low: measured later, `logs/dimming-level1_20261220_113620.csv`. An earlier version of this report
+  estimated 60:1 before that point was measured.)
   Below that the response is monotonic and repeatable but not linear, so it would need a lookup table.
   In Triggered mode the trigger rate is a further, exactly linear control (test 2).
 - Display current tracks the light: 118 mA at nominal, 59 mA at 1/2, 31 mA at 1/4, down to the 67 mA frame
@@ -166,9 +168,9 @@ G6_ID_PANEL=3 G6_ID_ALL=1 G6_ID_STORE=1 pixi run pytest tests/test_panel_identit
   read-back code (Codex review, `.codex-review/report-20261220-panel-identity.md`). The new test files were
   written after that review and have not been through Codex.
 
-## After the second Codex review (not yet run on hardware: the board was handed to the boot-up testing)
+## After the second Codex review
 
-Changes made after the last bench run; all variants build, the offline tests pass, **none of this has been flashed**:
+Changes made after the first bench session; flashed and checked on the bench afterwards (results below the list):
 
 - Firmware: power-delivery service between the per-panel sends of 0xDD / 0xDF / 0xD9 (a 20-panel range held it
   off for 40 ms or more); programming a panel (0xC8) is refused during an identity sweep; a set or a reflash now
@@ -181,6 +183,19 @@ Changes made after the last bench run; all variants build, the offline tests pas
   longer stores during its restore; the refusal-during-sweep test checks the sweep state before it skips;
   the bank-window tests wait for the boot identity sweep too.
 - `gain_check.py` and its log now quote the state names; `panel_identity.py` checks the echoed opcode and range.
+
+Bench check of these fixes (controller reflashed with commit 659f058 plus the cleanup fix below):
+
+- `tests/test_panel_identity.py`: 23 passed on panel 3 and 23 on panel 13; the older affected tests pass.
+- After a session set on panel 3, its 0xDE record reads state 0x48 with empty pages and the summary counts 19
+  panels in full; the next sweep brings it back to 20.
+- 0xC8 sent during a sweep is refused ("Panel identity sweep in progress").
+- A Triggered store on panels 1 to 20 and the erase: 20 of 20 OK each, 0.57 s each, the 5 V / 5 A contract
+  held, 0 hard resets, all 20 back to derived with nothing stored. (No power-delivery message was provoked
+  during the store, so this shows no harm, not the fix itself.)
+- A Triggered run interrupted twice in a row: the first attempt showed that a second interrupt cut the restore
+  short; the cleanup now ignores further interrupts, and the panel's session table, the display mode and the
+  Digital IO 2 role all came back.
 
 Left open from that review: one shared send / wait / read-back routine for the three setters; the presence scan
 (0xD0, all actions) still holds power-delivery service off while it runs; a label erase can take a range (a
@@ -233,7 +248,7 @@ There are three independent ways to dim:
    = 0.415 and 200 frames/s = 0.208 of nominal. **One-shot itself was not measured**; the numbers come from
    Triggered mode at the same scan rate.
 2. **Gray level** (linear, 15:1, measured): level 1 = 1/15.
-3. **Pulse width** = bank window x duty/255 (linear only while the shortest lit pulse stays above about 250 to
+3. **Pulse width** = bank window x duty/255 (within 1 % only while the shortest lit pulse stays above about
    500 ns; never shorter than 33 ns).
 
 | Setting | Light relative to nominal | Linear? |
@@ -242,17 +257,18 @@ There are three independent ways to dim:
 | 200 scans/s (one-shot 200 fps or 4 kHz trigger), level 15 | 1 / 4.8 | yes (measured in Triggered mode) |
 | Persistent, level 1 | 1 / 15 | yes (measured, 0.3 %) |
 | 200 scans/s, level 1 | 1 / 72 | yes (product of two measured linear controls) |
-| 200 scans/s, level 1, window or duty at 1/4 | about 1 / 290 | expected within 2 to 3 %; this combination was not measured |
+| 200 scans/s, level 1, window or duty at 1/2 | 1 / 148 | 3 % low (level 1 at 1/2 measured in Persistent mode) |
+| 200 scans/s, level 1, window or duty at 1/4 | 1 / 325 | no: 11 % low |
 | Persistent, level 1, window 1/8 | 1 / 162 | no (26 % low), still responds |
 | Persistent floor: one gray plane at the 33 ns minimum pulse | 1 / 1018 | end stop |
 | 200 scans/s floor | about 1 / 4900 | end stop |
 
 Why 15 x 255 settings do not give a 3825:1 range: gray level and duty both act on the same thing, the pulse width
 of a gray plane. Gray level 1 at the full table is already a pulse of only 0.5 to 1.1 us (bank window / 15).
-Duty then has a factor of about 4 before the pulse is too short for the LED to follow in proportion, and a factor
+Duty then has a factor of about 2 before the pulse is too short for the LED to follow in proportion (3 % low at 1/2, 11 % at 1/4), and a factor
 of 15 to 30 before the panel clamps it at 33 ns. So most of the low level-and-duty combinations are distinct
 requests that give nearly the same light: there are thousands of settings, about 1000:1 between the brightest
-and the dimmest light, and about 60:1 of that is proportional. At level 15 the long planes carry most of the
+and the dimmest light, and about 15:1 to 30:1 of that is proportional. At level 15 the long planes carry most of the
 light, which is why duty looks linear to 1/4 there: the short planes are already losing light but hardly count.
 
 Open: a dim scheme that stays linear further down. Candidates: lower scan rate still (flicker limits it), a longer

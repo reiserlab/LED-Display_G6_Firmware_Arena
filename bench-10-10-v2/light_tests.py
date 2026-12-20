@@ -23,6 +23,7 @@ Needs the arena build with 0xDF (feature bit 11) and the power-input module (IMO
 import argparse
 import csv
 import os
+import signal
 import struct
 import sys
 import time
@@ -320,11 +321,15 @@ def triggered(rig, log, table, duty, rate):
     try:
         triggered_points(rig, log, table, duty, rate, third, before)
     finally:
-        rig.all_off()
+        signal.signal(signal.SIGINT, signal.SIG_IGN)   # a second Ctrl-C must not cut the restore short
         try:
-            restore_triggered(rig, before)
+            rig.t._ser.reset_input_buffer()            # an interrupted exchange may have left a reply behind
+            rig.all_off()
         finally:
-            cmd(rig.t, SET_DIO_ROLE, [2, roles[2]])
+            try:
+                restore_triggered(rig, before)
+            finally:
+                cmd(rig.t, SET_DIO_ROLE, [2, roles[2]])
 
 
 def triggered_points(rig, log, table, duty, rate, third, before):
@@ -404,7 +409,9 @@ def main():
         else:
             triggered(rig, log, table, a.duty, a.rate)
     finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)   # finish the restore even if Ctrl-C is pressed again
         try:
+            t._ser.reset_input_buffer()
             rig.all_off()
             cmd(t, SET_DISPLAY_MODE, [mode_before])
             for p, (mode, w) in start.items():
