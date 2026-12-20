@@ -1,0 +1,7 @@
+R2 repeat one-shot 200 Hz default dim table lvl 15: VIS 0.004644  = N/182  x1.000 of level 15 x lvl/15  gain 128 x 2847 ms
+R2 repeat one-shot 200 Hz default dim table lvl  1: VIS 0.0003028  = N/2793  x0.978 of level 15 x lvl/15  gain 128 x 2847 ms
+R2 repeat one-shot 200 Hz default dim table lvl  2: VIS 0.0006157  = N/1373  x0.994 of level 15 x lvl/15  gain 128 x 2847 ms
+R2 repeat one-shot 200 Hz default dim table lvl  4: VIS 0.001243  = N/680  x1.004 of level 15 x lvl/15  gain 128 x 2847 ms
+R2 repeat one-shot 200 Hz default dim table lvl  1: VIS 0.0003019  = N/2801  x0.975 of level 15 x lvl/15  gain 128 x 2847 ms
+R2 repeat one-shot 200 Hz default dim table lvl 15: VIS 0.004641  = N/182  x0.999 of level 15 x lvl/15  gain 128 x 2847 ms
+R2 repeat one-shot 200 Hz default dim table lvl  1: VIS 0.0003019  = N/2801  x0.975 of level 15 x lvl/15  gain 128 x 2847 ms
