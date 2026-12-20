@@ -1292,7 +1292,7 @@ bus to a host so sensors can be validated without sensor-specific firmware:
   4 bus error/timeout, 5 short read.
 
 Builds with the jack set feature bit 1 (`qwiic_i2c`) in the `0xC2` feature bitmap; hosts gate
-0xB0/0xB1 on it. arena_10-10 and 2x10 builds (no jack) leave it clear and answer both with
+0xB0/0xB1 on it. arena_10-10 builds without `-DARENA_10_10_V2` and 2x10 builds (no jack) leave it clear and answer both with
 `status = 1`. Both block the control loop for the
 transaction (≲ 12 ms for a full scan) — bench use, not the display hot path. `pixi run qwiic-probe`
 (`scripts/qwiic_probe.py`) scans the bus, maps PCA9548 mux channels, identifies the LAB-211 sensors

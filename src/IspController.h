@@ -92,6 +92,14 @@ class IspController {
   bool sendPanelBankWindows(uint8_t panel_index, uint8_t action, uint8_t mode,
                             const uint16_t window_ns[G6::bank_window_count]);
 
+#ifdef BENCH_PANEL_RAW
+  // Bench only: send ONE panel `len` message bytes as given (phase-A clock),
+  // then, if read_len > 0, wait kDiagReplyWaitUs and clock read_len bytes at
+  // the phase-B clock into `raw` (no bit realign, no CRC check). The display
+  // must be stopped. Restores the caller's SPI clock.
+  bool panelRaw(uint8_t panel_index, const uint8_t *msg, size_t len, uint8_t *raw, size_t read_len);
+#endif
+
   // Read /firmware/panel.bin's 32-byte footer: the reference image for
   // verifyPanel and the panel inventory. Returns false (with *err) when the
   // SD card has no usable image — missing, no G6PANFW magic, or a footer

@@ -232,6 +232,22 @@ FLASHMEM bool IspController::readPanelRecord(uint8_t panel_index, uint8_t cmd, u
   return false;
 }
 
+#ifdef BENCH_PANEL_RAW
+FLASHMEM bool IspController::panelRaw(uint8_t panel_index, const uint8_t *msg, size_t len,
+                                      uint8_t *raw, size_t read_len) {
+  const uint16_t saved_mhz = spi_.getSpiClockMhz();
+  bool ok = sendCmd(panel_index, msg, len);
+  if (ok && read_len) {
+    delayMicroseconds(kDiagReplyWaitUs);
+    spi_.setSpiClockMhz(kIspClockBMhz);
+    uint8_t tx[32] = {0};
+    ok = spi_.transferSinglePanel(panel_index, tx, raw, read_len);
+  }
+  spi_.setSpiClockMhz(saved_mhz);
+  return ok;
+}
+#endif
+
 // /firmware/panel.bin ends in a 32-byte G6PANFW footer: [24..27] image_crc32,
 // [28..31] image_size, both u32 LE. The image itself is the file minus the
 // footer, so image_size must equal file size - 32 — a truncated or concatenated

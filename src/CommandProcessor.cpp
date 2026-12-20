@@ -5,6 +5,8 @@
 #include "ErrorGlyph.h"
 #include "Health.h"
 #include "QwiicBus.h"
+#include "PowerInput.h"
+#include "LedScan.h"
 #include "Version.h"
 #include "Telemetry.h"
 #include <EEPROM.h>
@@ -57,6 +59,24 @@ FLASHMEM void CommandProcessor::beginPanelInventory() {
 #ifdef DEBUG_SERIAL
   SentinelPrint diag;
   inventory_.printPresence(diag);
+#endif
+}
+
+// A bulk or stream command takes the panels (or blocks for seconds): end a
+// running LED scan first. Plain binary commands are handled in handleBinaryCommand.
+void CommandProcessor::stopLedScanFor(const ParsedCommand &cmd) {
+#ifdef LED_SCAN_ENABLED
+  if ((cmd.is_bulk || cmd.is_stream) && LedScan::running()) LedScan::stop(isp_);
+#else
+  (void)cmd;
+#endif
+}
+
+void CommandProcessor::serviceLedScan() {
+#ifdef LED_SCAN_ENABLED
+  if (!LedScan::running()) return;
+  if (state_ != ArenaState::ALL_OFF || inventory_.fingerprintActive()) { LedScan::stop(isp_); return; }
+  LedScan::service(isp_);
 #endif
 }
 
@@ -193,6 +213,7 @@ void CommandProcessor::processCommand() {
     current_source_ = &net_;
     DioPair::hostActivity();   // PWM host timeout (DioPair.h): a command arrived. NOT renewed when it ends.
     const ParsedCommand &cmd = net_.command();
+    stopLedScanFor(cmd);
     if (cmd.is_bulk) {
       const bool fw_upload = (cmd.cmd == SET_FIRMWARE_FILE_CMD);  // synchronous image upload: 30 s watchdog window
       if (fw_upload && !Health::watchdogSuspend()) Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, cmd.cmd);
@@ -214,6 +235,7 @@ void CommandProcessor::processCommand() {
     current_source_ = &serial_;
     DioPair::hostActivity();
     const ParsedCommand &cmd = serial_.command();
+    stopLedScanFor(cmd);
     if (cmd.is_bulk) {
       const bool fw_upload = (cmd.cmd == SET_FIRMWARE_FILE_CMD);  // synchronous image upload: 30 s watchdog window
       if (fw_upload && !Health::watchdogSuspend()) Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, cmd.cmd);
@@ -261,6 +283,16 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
     // Proceed anyway, but leave a trace: STATE(telemetry, code 0xEE, arg opcode).
     Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, command_byte);
   }
+
+#ifdef LED_SCAN_ENABLED
+  // A running LED scan owns the panels: only plain status reads leave it running.
+  if (LedScan::running() && command_byte != GET_LED_SCAN_CMD && command_byte != LED_SCAN_CMD
+      && command_byte != GET_POWER_INPUT_CMD && command_byte != GET_ANALOG_IN_CONFIG_CMD
+      && command_byte != GET_ANALOG_IN_CMD && command_byte != GET_HEALTH_CMD
+      && command_byte != GET_FIRMWARE_VERSION_CMD) {
+    LedScan::stop(isp_);
+  }
+#endif
 
   // Set by a handler that sends its reply later (0xB0/0xB1 → serviceI2c()),
   // which then also writes the telemetry CMD record.
@@ -794,6 +826,72 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       handleGetPanelDiag(buf[pos]);
       break;
 
+#ifdef BENCH_PANEL_RAW
+    case PANEL_RAW_CMD: {
+      // Bench only (commands.h): [n D7 panel read_len msg...].
+      const uint8_t panel = claimed_len >= 4 ? buf[pos] : 0;
+      const uint8_t read_len = claimed_len >= 4 ? buf[pos + 1] : 0;
+      const size_t msg_len = claimed_len >= 4 ? (size_t)claimed_len - 3 : 0;
+      if (msg_len < 1 || msg_len > 32 || read_len > 32 || panel < 1 || panel > ArenaRows::panels()) {
+        current_source_->sendResponse(command_byte, 1, "Expected [n D7 panel read_len msg(1..32)]");
+        break;
+      }
+      if (state_ != ArenaState::ALL_OFF) {
+        current_source_->sendResponse(command_byte, CE_DISPLAY_ACTIVE, "Stop display first");
+        break;
+      }
+      if (inventory_.fingerprintActive()) {
+        current_source_->sendResponse(command_byte, 1, "Panel fingerprint sweep in progress");
+        break;
+      }
+      uint8_t raw[32] = {0};
+      if (!isp_.panelRaw((uint8_t)(panel - 1), buf + pos + 2, msg_len, raw, read_len)) {
+        current_source_->sendResponse(command_byte, 1, "panel not addressable");
+        break;
+      }
+      current_source_->sendResponse(command_byte, 0, raw, read_len);
+      break;
+    }
+#endif
+
+#ifdef LED_SCAN_ENABLED
+    case GET_LED_SCAN_CMD: {
+      // Bench only (commands.h): [01 DA] status, [03 DA panel row] one row of results.
+      uint8_t out[LedScan::kRowBytes];
+      static_assert(LedScan::kStatusBytes <= LedScan::kRowBytes, "reply buffer");
+      if (claimed_len == 1) {
+        current_source_->sendResponse(command_byte, 0, out, LedScan::status(out));
+      } else if (claimed_len == 3 && LedScan::row(buf[pos], buf[pos + 1], out)) {
+        current_source_->sendResponse(command_byte, 0, out, LedScan::kRowBytes);
+      } else {
+        current_source_->sendResponse(command_byte, 1, "Expected [01 DA] or [03 DA panel row]");
+      }
+      break;
+    }
+    case LED_SCAN_CMD: {
+      // Bench only (commands.h): [02 DB 00] stop, [04..08 DB mode first last hold lit dark settle] start.
+      const char *err = nullptr;
+      if (claimed_len == 2 && buf[pos] == 0) {
+        LedScan::stop(isp_);
+      } else if (claimed_len >= 4 && claimed_len <= 8) {
+        uint8_t arg[7] = {0};
+        for (uint8_t i = 0; i + 1 < claimed_len; ++i) arg[i] = buf[pos + i];
+        if (state_ != ArenaState::ALL_OFF) {
+          current_source_->sendResponse(command_byte, CE_DISPLAY_ACTIVE, "Stop display first");
+          break;
+        }
+        if (inventory_.fingerprintActive()) err = "Panel fingerprint sweep in progress";
+        else err = LedScan::start(arg[0], arg[1], arg[2], arg[3], arg[4], arg[5], arg[6]);
+      } else {
+        err = "Expected [02 DB 00] or [04..08 DB mode first last hold lit dark settle]";
+      }
+      if (err) { current_source_->sendResponse(command_byte, 1, err); break; }
+      uint8_t out[LedScan::kStatusBytes];
+      current_source_->sendResponse(command_byte, 0, out, LedScan::status(out));
+      break;
+    }
+#endif
+
     case GET_PANEL_REPLY_STATS_CMD: {
       // [01 D4] summary, [02 D4 panel] one panel (1-based). Layout at handleGetPanelReplyStats.
       if (claimed_len != 1 && claimed_len != 2) {
@@ -1084,6 +1182,64 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
     case GET_DIO34_PWM_CMD:
       sendDio34Pwm(command_byte);
       break;
+
+    case GET_POWER_INPUT_CMD: {
+      // [01 9B] → status record; [02 9B 01] → raw FUSB302 registers; [02 9B 02] → IMON window average. See src/PowerInput.h.
+      if (!PowerInput::compiledIn()) {
+        current_source_->sendResponse(command_byte, 1, "No power-input hardware on this variant");
+        break;
+      }
+      uint8_t payload[PowerInput::kStatusBytesMax];
+      if (claimed_len == 2 && buf[pos] == 1) {
+        uint8_t n = PowerInput::registers(payload);
+        if (n == 0) current_source_->sendResponse(command_byte, 1, "No FUSB302, or I2C error");
+        else current_source_->sendResponse(command_byte, 0, payload, n);
+        break;
+      }
+      if (claimed_len == 2 && buf[pos] == 2) {
+        current_source_->sendResponse(command_byte, 0, payload, PowerInput::window(payload));
+        break;
+      }
+      if (claimed_len == 2 && buf[pos] == 3) {
+        uint8_t trace[PowerInput::kTraceBytesMax];
+        current_source_->sendResponse(command_byte, 0, trace, PowerInput::traceDump(trace));
+        break;
+      }
+      if (claimed_len != 1) {
+        current_source_->sendResponse(command_byte, 1, "Expected [01 9B], [02 9B 01], [02 9B 02] or [02 9B 03]");
+        break;
+      }
+      current_source_->sendResponse(command_byte, 0, payload, PowerInput::status(payload));
+      break;
+    }
+
+    case SET_POWER_INPUT_CMD: {
+      // [len 9A action args] — see commands.h. Reply: the status record.
+      if (!PowerInput::compiledIn()) {
+        current_source_->sendResponse(command_byte, 1, "No power-input hardware on this variant");
+        break;
+      }
+      const char *err = "Expected [02 9A 00] | [03 9A 00 A5] | [02 9A 01] | [04 9A 01 ma] | [05 9A 02 pos ma] | [03 9A 03 A5]";
+      uint8_t action = (claimed_len >= 2) ? buf[pos] : 0xFF;
+      if (action == 0 && (claimed_len == 2 || (claimed_len == 3 && buf[pos + 1] == 0xA5))) {
+        err = PowerInput::pdStop(claimed_len == 3);
+      } else if (action == 1 && (claimed_len == 2 || claimed_len == 4)) {
+        uint16_t ma = (claimed_len == 4) ? (uint16_t)(buf[pos + 1] | (buf[pos + 2] << 8))
+                                         : PowerInput::kDefaultMaxMa;
+        err = PowerInput::pdStart(ma);
+      } else if (action == 2 && claimed_len == 5) {
+        err = PowerInput::pdRequest(buf[pos + 1], (uint16_t)(buf[pos + 2] | (buf[pos + 3] << 8)));
+      } else if (action == 3 && claimed_len == 3 && buf[pos + 1] == 0xA5) {
+        err = PowerInput::pdHardReset();
+      }
+      if (err) {
+        current_source_->sendResponse(command_byte, 1, err);
+        break;
+      }
+      uint8_t payload[PowerInput::kStatusBytesMax];
+      current_source_->sendResponse(command_byte, 0, payload, PowerInput::status(payload));
+      break;
+    }
 
     case GET_DIO_ROLE_CMD: {
       // [01 AD] → [role1, level1, role2, level2]. `level` is a live read of
@@ -1441,6 +1597,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       ainConfigReply(command_byte);
       break;
     }
+
 
     case GET_ANALOG_IN_CONFIG_CMD: {
       ainConfigReply(command_byte);

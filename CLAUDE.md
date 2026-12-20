@@ -28,6 +28,15 @@ instead of a silently wrong or frozen display.
 | arena_12-18 | `ARENA_HW_12_18` | 4 rows x 12 cols (48 panels) | `src/hw/ArenaConfig_12_18.h` |
 | G6_2x10 (arena_10-10 board, 2 rows populated -- the CSHL course controllers) | `ARENA_HW_2_10` | 2 rows x 10 cols (20 panels) | `src/hw/ArenaConfig_2_10.h` |
 
+The arena_10-10 **v2** board (v2.1.2: USB-C power input with a FUSB302 PD
+controller, eFuse power-good and current monitor, Qwiic jack) uses the same
+`ARENA_HW_10_10` grid and CS map plus a second flag, `-DARENA_10_10_V2`, which
+compiles in `src/PowerInput.*` (0x9A / 0x9B) and the Qwiic bridge. Its
+environments are `teensy41-10-10-v2-async-performance` and the bench build
+`teensy41-10-10-async-pd-boot` (PD at boot, bench panel commands); there are no
+pixi tasks for them yet, so use `pixi run pio run -e <env> [-t upload]`. Never
+flash a v2 build on a v1.1.7 board.
+
 `src/ArenaConfig.h` is a thin selector that includes the right per-board
 header based on the flag. `src/constants.h` selects `panel_count_per_frame_row/col`
 the same way (the 2-10 branch also carries that board's refresh-rate

@@ -47,7 +47,11 @@ constexpr uint16_t panel_pixel_count
 #if defined(ARENA_HW_10_10)
 constexpr uint8_t panel_count_per_frame_row = 4;   // G6_4x10 arena (arena_10-10)
 constexpr uint8_t panel_count_per_frame_col = 10;
-constexpr bool    qwiic_present = false;           // no Qwiic/STEMMA QT jack on arena_10-10
+#ifdef ARENA_10_10_V2
+constexpr bool    qwiic_present = true;            // arena_10-10 v2: Qwiic/STEMMA QT jack on Wire1 (D16/D17), as on the 10-14
+#else
+constexpr bool    qwiic_present = false;           // no Qwiic/STEMMA QT jack on arena_10-10 v1.1.7
+#endif
 #elif defined(ARENA_HW_10_14)
 constexpr uint8_t panel_count_per_frame_row = 4;   // G6_4x10 arena (arena_10-14)
 constexpr uint8_t panel_count_per_frame_col = 10;
