@@ -2,12 +2,12 @@
 
   T1  info_matches_header : upload --pat, call 0x88, assert every field matches
                             a host-side parse of the file (frame_count, gs, rows,
-                            cols, arena_id, observer_id, file_size, duty_cycle).
+                            cols, arena_id, observer_id, file_size, range byte, flags).
   T2  bad_index_rejected  : 0x88 with an out-of-range index returns status != 0.
   T3  zero_frames_rejected: upload a header-valid pattern declaring 0 frames;
                             0x88 must reject it with CE_HEADER_CRC.
 
-0x88 is a small framed reply (12-byte payload) — it does NOT use the 0x84 bulk
+0x88 is a small framed reply (13-byte payload) — it does NOT use the 0x84 bulk
 path, so there are no stall/timeout concerns. T1 needs a real G6PT v2 pattern
 (pass one with --pat); T2 and T3 run against any connected controller.
 
@@ -20,13 +20,19 @@ import struct
 
 import pytest
 
-from .commands import DELETE_PATTERN_FILE_CMD, GET_PATTERN_INFO_CMD
+from .commands import (
+    DELETE_PATTERN_FILE_CMD,
+    GET_PATTERN_INFO_CMD,
+    PATTERN_INFO_FLAG_OLD_FILE,
+    RANGE_MAX,
+)
 
 # Wire layout of the 0x88 payload (little-endian), mirroring the field table in
 # issue #18: frame_count u16 · gs u8 · rows u8 · cols u8 · arena u8 · observer u8
-# · file_size u32 · duty_cycle u8.
-_PAYLOAD_FMT = "<HBBBBBIB"
-_PAYLOAD_LEN = struct.calcsize(_PAYLOAD_FMT)  # 12
+# · file_size u32 · range u8 (frame 0, panel 0, as stored) · flags u8 (bit 0:
+# the stored byte is above the largest range, so this is an old file).
+_PAYLOAD_FMT = "<HBBBBBIBB"
+_PAYLOAD_LEN = struct.calcsize(_PAYLOAD_FMT)  # 13
 
 # G6PT v2 layout constants (see src/constants.h / g6_04-pattern-file-format.md).
 _HEADER_LEN = 18
@@ -36,12 +42,12 @@ _BLOCK_GS16 = 203
 
 
 def _parse_header(data: bytes) -> dict:
-    """Host-side parse of a G6PT v2 header + frame-0 panel-0 duty_cycle byte."""
+    """Host-side parse of a G6PT v2 header + the frame-0 panel-0 range byte."""
     assert data[:4] == b"G6PT", "--pat file is not a G6PT pattern"
     assert (data[4] >> 4) & 0x0F == 2, "--pat file is not header version 2"
     gs = data[10]
     block = _BLOCK_GS2 if gs == 1 else _BLOCK_GS16
-    duty_cycle_off = _HEADER_LEN + _FRAME_PREFIX_LEN + block - 1
+    range_off = _HEADER_LEN + _FRAME_PREFIX_LEN + block - 1
     return {
         "frame_count": struct.unpack_from("<H", data, 6)[0],
         "gs_val": gs,
@@ -50,7 +56,7 @@ def _parse_header(data: bytes) -> dict:
         "arena_id": ((data[4] & 0x0F) << 2) | (data[5] >> 6),
         "observer_id": data[5] & 0x3F,
         "file_size": len(data),
-        "duty_cycle": data[duty_cycle_off],
+        "range": data[range_off],
     }
 
 
@@ -64,7 +70,7 @@ def test_info_matches_header(transport, pat, pat_data):
     assert len(payload) == _PAYLOAD_LEN, f"expected {_PAYLOAD_LEN}-byte payload, got {len(payload)}"
 
     (frame_count, gs_val, rows, cols, arena_id,
-     observer_id, file_size, duty_cycle) = struct.unpack(_PAYLOAD_FMT, bytes(payload))
+     observer_id, file_size, range_byte, flags) = struct.unpack(_PAYLOAD_FMT, bytes(payload))
 
     assert frame_count == expected["frame_count"]
     assert gs_val == expected["gs_val"]
@@ -73,7 +79,8 @@ def test_info_matches_header(transport, pat, pat_data):
     assert arena_id == expected["arena_id"]
     assert observer_id == expected["observer_id"]
     assert file_size == expected["file_size"]
-    assert duty_cycle == expected["duty_cycle"]
+    assert range_byte == expected["range"]
+    assert flags == (PATTERN_INFO_FLAG_OLD_FILE if range_byte > RANGE_MAX else 0)
 
 
 def test_bad_index_rejected(transport):

@@ -170,8 +170,9 @@ def main():
     rate_before = cmd(t, GET_REFRESH)[:2]
     roles = cmd(t, GET_DIO_ROLE)
     zero = [[0] * n for _ in range(n)]
-    dark16 = lt.build_block(NORMAL, lt.pack_gray_16(zero, 255))
-    dark2 = lt.build_block(0x10, pack_gray_2(zero) + b"\xff")
+    # No lit pixel is dark at any range; the controller refuses a frame with a byte above 6.
+    dark16 = lt.build_block(NORMAL, lt.pack_gray_16(zero, 0))
+    dark2 = lt.build_block(0x10, pack_gray_2(zero) + b"\x00")
     trig_touched = [False]
     refresh_now = [None]
     pk = [1.0]          # brightest sensor channel / VIS, raw counts (updated from the references)

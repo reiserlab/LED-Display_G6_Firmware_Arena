@@ -18,6 +18,10 @@
 // The files in the card's root that a host can read besides the patterns, in the
 // order the 0x8A archive stores them. GET_PATTERN_BLOCK serves entry i as index
 // kBlockRootFileBase + i. Paths start with '/'; the archive name is the rest.
+// Reply text of every command that refuses a range byte above the largest range.
+static const char kRangeRefusedText[] = "range must be 0 to 6 (0 = full, each step half): not sent";
+static_assert(G6::range_max == 6, "kRangeRefusedText names the largest range");
+
 static const char *const kSdRootFiles[] = {
   AC::constants::manifest_bin_path,
   AC::constants::manifest_txt_path,
@@ -363,12 +367,37 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         current_source_->sendResponse(command_byte, 1, "SD transfer in progress");
         break;
       }
+      // [01 FF] all-on at the all-on range; [02 FF range] sets that range
+      // first. A value above the largest range is refused: nothing is sent
+      // and the display stays as it is.
+      if (claimed_len != 1 && claimed_len != 2) {
+        current_source_->sendResponse(command_byte, 1, "Expected [01 FF] or [02 FF range]");
+        break;
+      }
+      if (claimed_len == 2) {
+        if (!G6::range_valid(buf[pos])) {
+          current_source_->sendResponse(command_byte, 1, kRangeRefusedText);
+          break;
+        }
+        all_on_range_ = buf[pos];
+      }
       enterAllOn();
       current_source_->sendResponse(command_byte, 0, "All-On Received");
       break;
 
     case STOP_DISPLAY_CMD:
-      enterAllOff();
+      // Stop: the display goes dark and every output goes off. ALL_OFF (0x00)
+      // and the end of a timed trial blank the display only.
+      // The outputs go first: they do not wait for the dark frames, which
+      // use the panel bus.
+      {
+        const bool outputs_ok = outputsOff();
+        enterAllOff();
+        if (!outputs_ok) {
+          current_source_->sendResponse(command_byte, 1, "Display stopped; Analog Out did not answer (I2C)");
+          break;
+        }
+      }
       current_source_->sendResponse(command_byte, 0, "Display has been stopped");
       break;
 
@@ -533,9 +562,12 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
 
     case GET_PATTERN_INFO_CMD: {
       // [03 88 idx_lo idx_hi] — cheap pattern metadata for preview (no bulk
-      // download, no ALL_OFF). Framed reply: 12-byte little-endian payload
+      // download, no ALL_OFF). Framed reply: 13-byte little-endian payload
       //   frame_count u16 · gs u8 · rows u8 · cols u8 · arena u8 · observer u8
-      //   · file_size u32 · duty_cycle u8
+      //   · file_size u32 · range u8 (the byte stored in frame 0, panel 0)
+      //   · flags u8: bit0 = that byte is above the largest range, so the file
+      //     was written for the retired duty byte (an old file). Such a file
+      //     plays only with a per-trial range (TRIAL_PARAMS param[11]).
       if (claimed_len != 3) {
         current_source_->sendResponse(command_byte, 1, "Expected [03 88 idx_lo idx_hi]");
         break;
@@ -548,7 +580,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         current_source_->sendResponse(command_byte, err, "pattern info read failed");
         break;
       }
-      uint8_t payload[12];
+      uint8_t payload[13];
       payload[0] = (uint8_t)(m.frame_count);
       payload[1] = (uint8_t)(m.frame_count >> 8);
       payload[2] = m.gs_val;
@@ -557,7 +589,8 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       payload[5] = m.arena_id;
       payload[6] = m.observer_id;
       memcpy(payload + 7, &m.file_size, sizeof(m.file_size));  // u32 LE
-      payload[11] = m.duty_cycle;
+      payload[11] = m.range;
+      payload[12] = G6::range_valid(m.range) ? 0 : pattern_info_flag_old_file;
       current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
       break;
     }
@@ -991,16 +1024,19 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       break;
 
     case SET_PANEL_TRIG_WINDOWS_CMD:
-    case SET_PANEL_INFO_CMD:
-      if (claimed_len != 12) {
+    case SET_PANEL_INFO_CMD: {
+      // 0xDF takes an optional 13th byte: the trigger-edge flags (bit0 = rising).
+      const bool with_flags = command_byte == SET_PANEL_TRIG_WINDOWS_CMD && claimed_len == 13;
+      if (claimed_len != 12 && !with_flags) {
         current_source_->sendResponse(command_byte, 1,
                                       command_byte == SET_PANEL_TRIG_WINDOWS_CMD
-                                          ? "Expected [0C DF first last action 4 x u16 ns]"
+                                          ? "Expected [0C DF first last action 4 x u16 ns] or [0D DF ... flags]"
                                           : "Expected [0C D9 first last action type u16 serial u32 date u16]");
         break;
       }
-      handleSetPanelRecord(command_byte, buf + pos);
+      handleSetPanelRecord(command_byte, buf + pos, with_flags ? buf[pos + 11] : 0);
       break;
+    }
 
     case GET_PANEL_IDENTITY_CMD: {
       // [01 DE] sweep summary, [02 DE panel] one panel's record (src/PanelIdentity.h). No panel traffic.
@@ -1208,7 +1244,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         current_source_->sendResponse(command_byte, 1, "SD transfer in progress");
         break;
       }
-      trial_duty_ = 0;  // 0x03 declares no per-trial duty → stored duty (#33)
+      trial_range_param_ = G6::trial_range_stored;  // 0x03 declares no per-trial range: the stored byte (#33)
       if (!enterPatternMode(ArenaState::SHOW_FRAME, pattern_id, 0, 0, 0, 0)) {
         current_source_->sendResponse(command_byte, 1, "SET_PATTERN_ID: load failed");
         break;
@@ -2010,6 +2046,15 @@ void CommandProcessor::handleStreamCommand(const ParsedCommand &cmd) {
     return;
   }
 
+  // A range byte above the largest range is never sent: refuse the frame and
+  // leave the display as it is (a host that still sends a duty sees status 1
+  // on every frame, instead of panels that go dark without a reason).
+  if (G6::first_block_with_bad_range(buf + stream_header_byte_count + stream_frame_prefix_byte_count,
+                                     ArenaRows::panels(), block_size) >= 0) {
+    current_source_->sendResponse(STREAM_FRAME_CMD, 1, kRangeRefusedText);
+    return;
+  }
+
   // Copy the frame payload into our owned buffer so the network layer can
   // recycle its receive slot.
   invalidateFrameBuf();  // streamed frame replaces the SD frame
@@ -2717,11 +2762,11 @@ void CommandProcessor::handleGetTelemetryBlock(const ParsedCommand &cmd) {
 //   param[7:8]  gain        int16 LE  (Mode 4 velocity scaling, 10x fps/V)
 //   param[9:10] duration    uint16 LE  (AC::constants::duration_tick_ms ticks;
 //                                       0 = no controller-run auto-stop)
-//   param[11]   duty        uint8: 0 = pattern's stored duty_cycle (default —
-//                           and what messages that omit this byte already
-//                           mean), 1-255 = display every frame of THIS trial
-//                           at this duty (issue #33; transmit-time only, SD
-//                           untouched)
+//   param[11]   range       uint8: 0 = the range byte stored in the pattern
+//                           (default, and what messages that omit this byte
+//                           already mean), 1-7 = display every frame of THIS
+//                           trial at range 0-6 (issue #33; transmit-time
+//                           only, SD untouched). 8-255 are refused.
 //   param[12]   loop_input  uint8, Mode 4 only: which analog input drives the
 //                           loop. 0 = Analog In 1 (default — and what
 //                           messages that omit this byte mean), 1 = Analog
@@ -2729,7 +2774,7 @@ void CommandProcessor::handleGetTelemetryBlock(const ParsedCommand &cmd) {
 //                           Hosts gate on 0xC2 feature bit 4; older firmware
 //                           ignores the byte.
 //
-// Frame length is 0x0C (11 params) for messages that don't declare a duty
+// Frame length is 0x0C (11 params) for messages that don't declare a range
 // override, 0x0D (12 params) to append one, or 0x0E (13 params) to also name
 // the loop input; all are accepted.
 // ---------------------------------------------------------------------------
@@ -2760,8 +2805,14 @@ void CommandProcessor::handleTrialParams(const ParsedCommand &cmd) {
   uint16_t init_pos   = (uint16_t)p[5] | ((uint16_t)p[6] << 8);
   int16_t  gain       = (int16_t)((uint16_t)p[7] | ((uint16_t)p[8] << 8));
   uint16_t duration   = (uint16_t)p[9] | ((uint16_t)p[10] << 8);
-  // Absent field (message omits the byte) == 0 == stored duty.
-  uint8_t  duty       = (param_len >= 12) ? p[11] : 0;
+  // Absent field (message omits the byte) == 0 == the stored range byte.
+  uint8_t  range_param = (param_len >= 12) ? p[11] : G6::trial_range_stored;
+  if (!G6::trial_range_param_valid(range_param)) {
+    showError(CE_BAD_PARAM);
+    current_source_->sendResponse(TRIAL_PARAMS_CMD, 1,
+                      "TRIAL_PARAMS: range must be 0 (stored) or 1-7 (range 0-6)");
+    return;
+  }
   uint8_t  loop_input = (param_len >= 13) ? p[12] : mode4_input_ain1;
   if (loop_input > mode4_input_ain1_minus_ain2) {
     showError(CE_BAD_PARAM);
@@ -2782,7 +2833,7 @@ void CommandProcessor::handleTrialParams(const ParsedCommand &cmd) {
       return;
   }
 
-  trial_duty_ = duty;  // set BEFORE enterPatternMode — loadFrame() applies it
+  trial_range_param_ = range_param;  // set BEFORE enterPatternMode: loadFrame() applies it
   loop_input_ = loop_input;   // read by serviceClosedLoop only
 
   if (enterPatternMode(target, pattern_id, frame_rate, gain, init_pos, duration)) {
@@ -2795,12 +2846,15 @@ void CommandProcessor::handleTrialParams(const ParsedCommand &cmd) {
   } else {
     // enterPatternMode already raised the error glyph (ERROR_DISPLAY; it
     // parks in ALL_OFF when the glyph expires). The trial FAILED to start,
-    // so its declared duty must not stay armed: openPattern() may have
+    // so its declared range must not stay armed: openPattern() may have
     // succeeded before loadFrame failed, leaving the pattern open — a 0x70
     // during the glyph window would otherwise display at the failed trial's
-    // duty (review finding on PR #37).
-    trial_duty_ = 0;
-    current_source_->sendResponse(TRIAL_PARAMS_CMD, 1, "TRIAL_PARAMS: load failed");
+    // range (review finding on PR #37).
+    trial_range_param_ = G6::trial_range_stored;
+    current_source_->sendResponse(TRIAL_PARAMS_CMD, 1,
+                      last_load_error_ == CE_OLD_PATTERN
+                          ? "TRIAL_PARAMS: the pattern stores a duty, not a range (old file): rewrite it or name a range"
+                          : "TRIAL_PARAMS: load failed");
   }
 }
 
@@ -2860,7 +2914,7 @@ void CommandProcessor::handleSetFramePosition(const ParsedCommand &cmd) {
   // answer without an SD read. ~24 % of Mode-3 commands repeat the index; each
   // saved read is one fewer card operation feeding the card's read-count
   // maintenance (the 30–90 ms stalls). The held buffer already carries this
-  // trial's duty, the live panel display mode and the AO outputs.
+  // trial's range, the live panel display mode and the AO outputs.
   // Only when the refresh timer is actually running at the current rate: a
   // previous arm failure must be retried by the normal path, never hidden
   // behind a cached-frame success (Codex review, blocking).
@@ -2909,18 +2963,19 @@ void CommandProcessor::handleSetFramePosition(const ParsedCommand &cmd) {
 // experiments comes with the panel storage work.
 //
 // The panel holds the frames in its own PSRAM (loaded locally for the demo).
-// We synthesize a frame of identical V2 "display PSRAM index N with duty D"
+// We synthesize a frame of identical V2 "display PSRAM index N at range R"
 // blocks (panel opcodes 0x60-0x63, 5 bytes; one per panel, all the same index
 // → whole arena shows frame N) and let the refresh timer retransmit it.
 //
-// The duty cycle is a REQUIRED last byte of the host command (issue #40): a
+// The range is a REQUIRED last byte of the host command (issue #40): a
 // command of any other length is refused with the bad-payload-length glyph,
-// like every malformed command. The index-only panel opcodes 0x50-0x53 (duty
-// stored with the frame) are never sent. The controller-side auto-advance
-// command PSRAM_PLAY (0x3B) was removed with this change.
+// like every malformed command, and a range above the largest one with the
+// bad-parameter glyph. The index-only panel opcodes 0x50-0x53 (byte stored
+// with the frame) are never sent. The controller-side auto-advance
+// command PSRAM_PLAY (0x3B) was removed with that change.
 // ---------------------------------------------------------------------------
 
-void CommandProcessor::buildPsramFrame(uint16_t index, uint8_t duty) {
+void CommandProcessor::buildPsramFrame(uint16_t index, uint8_t range) {
   invalidateFrameBuf();
   memset(frame_buf_, 0, sizeof(frame_buf_));
   frame_buf_[0] = 'F';
@@ -2930,14 +2985,14 @@ void CommandProcessor::buildPsramFrame(uint16_t index, uint8_t duty) {
 
   // The opcode carries the panel display mode as it is now; a later
   // SET_PANEL_DISPLAY_MODE rewrites it in the buffered frame (patchDispMode()).
-  uint8_t cmd_id = G6::disp_opcode_with_mode(G6::cmd_disp_psram_duty_oneshot,
+  uint8_t cmd_id = G6::disp_opcode_with_mode(G6::cmd_disp_psram_range_oneshot,
                                              panel_disp_mode_);
   for (uint8_t p = 0; p < ArenaRows::panels(); ++p) {
     uint8_t *block = frame_buf_ + stream_frame_prefix_byte_count
-                     + (uint32_t)p * G6::block_byte_count_psram_duty;
-    G6::build_psram_index_block(block, index, cmd_id, duty);
+                     + (uint32_t)p * G6::block_byte_count_psram_range;
+    G6::build_psram_index_block(block, index, cmd_id, range);
   }
-  block_byte_count_ = G6::block_byte_count_psram_duty;
+  block_byte_count_ = G6::block_byte_count_psram_range;
   frame_byte_count_ = (uint16_t)(stream_frame_prefix_byte_count
                                  + ArenaRows::panels() * block_byte_count_);
 }
@@ -2946,14 +3001,19 @@ void CommandProcessor::handleDisplayPsramIndex(const ParsedCommand &cmd) {
   uint8_t param_len = cmd.data[0] - 1;
   if (param_len != 3) {
     showError(CE_BAD_PAYLOAD_LEN);
-    current_source_->sendResponse(DISPLAY_PSRAM_INDEX_CMD, 1, "DISPLAY_PSRAM needs index(2) duty(1)");
+    current_source_->sendResponse(DISPLAY_PSRAM_INDEX_CMD, 1, "DISPLAY_PSRAM needs index(2) range(1)");
     return;
   }
   uint16_t index = (uint16_t)cmd.data[2] | ((uint16_t)cmd.data[3] << 8);
-  uint8_t  duty  = cmd.data[4];
+  uint8_t  range = cmd.data[4];
+  if (!G6::range_valid(range)) {
+    showError(CE_BAD_PARAM);
+    current_source_->sendResponse(DISPLAY_PSRAM_INDEX_CMD, 1, kRangeRefusedText);
+    return;
+  }
 
   // free-running refresh: no disarm per command; the arm below is idempotent
-  buildPsramFrame(index, duty);
+  buildPsramFrame(index, range);
   if (state_ != ArenaState::PSRAM_PLAY) {
     Telemetry::state(Telemetry::ST_STATE_CHANGE, (uint8_t)ArenaState::PSRAM_PLAY, 0);
   }
@@ -2961,7 +3021,7 @@ void CommandProcessor::handleDisplayPsramIndex(const ParsedCommand &cmd) {
   if (!refresh_rate_explicit_) refresh_rate_hz_ = defaultRefreshFor(block_byte_count_);
   spi_.armRefreshTimer(refresh_rate_hz_);
   current_source_->sendResponse(DISPLAY_PSRAM_INDEX_CMD, 0, "");
-  DBG_PRINTF("[cmd] DISPLAY_PSRAM index=%u duty=%u\n", (unsigned)index, (unsigned)duty);
+  DBG_PRINTF("[cmd] DISPLAY_PSRAM index=%u range=%u\n", (unsigned)index, (unsigned)range);
 }
 
 // ---------------------------------------------------------------------------
@@ -3871,19 +3931,35 @@ bool CommandProcessor::loadFrame(uint16_t frame_index) {
     Telemetry::state(Telemetry::ST_SD_SLOW_CTX, sd_.cardErrorCode(),
                      (uint16_t)(sd_.cardErrorData() >> 16));
   }
+  last_load_error_ = err;
   if (err != CE_NONE) {
     DBG_PRINTF("[cmd] loadFrame %u failed err=%u\n",
                (unsigned)frame_index, (unsigned)err);
     showError(err);
     return false;
   }
+  // The frame just read has the open pattern's block size, whatever was in
+  // the buffer before (a dark frame, a PSRAM frame or an error glyph after a
+  // stop leave their own): the patches and the range check below, and the
+  // send, must use the pattern's.
+  block_byte_count_ = sd_.info().block_size;
   frame_byte_count_ = (uint16_t)(stream_frame_prefix_byte_count
                                  + (uint32_t)sd_.info().num_panels * block_byte_count_);
+  patchDispMode();
+  patchTrialRange();
+  // A range byte above the largest range is never sent. Without a per-trial
+  // range the bytes are the file's own: one above the limit means the file
+  // was written for the retired duty byte (2026-12-21 default: rejected).
+  if (frameHasBadRange()) {
+    DBG_PRINTF("[cmd] loadFrame %u: range byte above %u (old pattern file)\n",
+               (unsigned)frame_index, (unsigned)G6::range_max);
+    last_load_error_ = CE_OLD_PATTERN;
+    showError(CE_OLD_PATTERN);
+    return false;
+  }
   frame_buf_is_frame_ = true;
   frame_src_flags_ = (uint8_t)(Telemetry::kFrameFlagSdRead
                                | (sd_.contiguous() ? Telemetry::kFrameFlagContiguous : 0));
-  patchDispMode();
-  patchTrialDuty();
   bool outputs_ok = true;
   if (ao_mode_ == 1) {
     // frame_number AO (#135): DAC tracks the frame position, 0 V = frame 0 ..
@@ -3933,7 +4009,31 @@ void CommandProcessor::enterAllOff() {
   frame_byte_count_ = 0;
   Telemetry::state(Telemetry::ST_STATE_CHANGE, (uint8_t)ArenaState::ALL_OFF, pattern_id_);
   flushOpenReads();
-  trial_duty_ = 0;  // trial over — per-trial duty does not outlive it (#33)
+  trial_range_param_ = G6::trial_range_stored;  // trial over: the per-trial range does not outlive it (#33)
+}
+
+// Stop (STOP_DISPLAY 0x30): every output the controller drives goes off.
+//   Analog Out          0 V, a running table (0xA2) ends; the mode (0xA3) stays
+//   Digital IO 1 and 2  LOW where the port is a programmable output
+//   Digital IO 3 and 4  LOW, PWM off (the pair stays in output mode)
+// Not touched: port roles and directions, devices on the Qwiic jack (the
+// controller does not know what they are), the USB-C power contract.
+// False when Analog Out could not be written; everything else is still done.
+bool CommandProcessor::outputsOff() {
+  ao_lut_len_ = 0;
+  dropFrameCache();   // outputs derived from the frame changed: the next 0x70 derives them again
+  // Always written. A failed write is an error when the DAC answered at boot
+  // or took a write since (it may hold a level); a board on which it never
+  // answered has no Analog Out to turn off.
+  bool ok = writeDacMv(0);
+  if (!ok && !(ao_boot_status_ & ao_boot_dac_answered) && !ao_written_) ok = true;
+  for (uint8_t port = 1; port <= 2; ++port) {
+    if (dio_role_[port - 1] == DioRole::kOutProgrammable) {
+      digitalWrite(port == 1 ? do1_data_pin : do2_data_pin, LOW);
+    }
+  }
+  DioPair::outputsOff();
+  return ok;
 }
 
 void CommandProcessor::enterAllOn() {
@@ -3974,6 +4074,7 @@ bool CommandProcessor::enterPatternMode(ArenaState mode, uint16_t pattern_id,
 
   Health::mark(Health::OP_SD_OPEN);  // #50 breadcrumb: SD open + header validate
   uint8_t err = sd_.openPattern(pattern_id);
+  last_load_error_ = err;   // loadFrame() below sets it again; a failed open must not leave an older code
   Health::clear();
   Telemetry::state(Telemetry::ST_SD_OPEN, err, pattern_id);  // success and failure alike
   if (err != CE_NONE) {
@@ -4067,9 +4168,10 @@ void CommandProcessor::patchDispMode() {
   }
 }
 
-void CommandProcessor::patchTrialDuty() {
-  if (trial_duty_ == 0) return;  // 0 = pattern's stored duty flows through
-  // v1 display blocks only — the duty_cycle is each block's last byte. Only
+void CommandProcessor::patchTrialRange() {
+  if (!G6::trial_range_param_overrides(trial_range_param_)) return;  // the pattern's stored byte flows through
+  const uint8_t range = G6::trial_range_from_param(trial_range_param_);
+  // v1 display blocks only — the range is each block's last byte. Only
   // the loadFrame() path (Modes 2/3/4) reaches here, so blanking frames, the
   // error glyph, streamed frames, and V2 PSRAM blocks are never touched.
   if (block_byte_count_ != G6::block_byte_count_gs2 &&
@@ -4080,9 +4182,22 @@ void CommandProcessor::patchTrialDuty() {
                                / block_byte_count_);
   for (uint16_t p = 0; p < count; ++p) {
     uint8_t *block = base + (uint32_t)p * block_byte_count_;
-    block[block_byte_count_ - 1] = trial_duty_;
+    block[block_byte_count_ - 1] = range;
     G6::stamp_header_parity(block, block_byte_count_);
   }
+}
+
+// True when a v1 display block in frame_buf_ has a range byte above the
+// largest range. The one check behind "a larger value is never sent" for SD
+// frames and streamed frames.
+bool CommandProcessor::frameHasBadRange() const {
+  if (block_byte_count_ != G6::block_byte_count_gs2 &&
+      block_byte_count_ != G6::block_byte_count_gs16) return false;
+  if (frame_byte_count_ <= stream_frame_prefix_byte_count) return false;
+  const uint16_t count = (uint16_t)((frame_byte_count_ - stream_frame_prefix_byte_count)
+                                    / block_byte_count_);
+  return G6::first_block_with_bad_range(frame_buf_ + stream_frame_prefix_byte_count,
+                                        count, block_byte_count_) >= 0;
 }
 
 // Analog Out boot state: 0 V. Called from setup() BEFORE the startup blink.
@@ -4192,6 +4307,7 @@ bool CommandProcessor::writeDacMv(uint16_t mv) {
     return false;
   }
   ao_mv_ = mv;
+  ao_written_ = true;
   return true;
 }
 
@@ -4208,7 +4324,7 @@ uint32_t CommandProcessor::defaultRefreshFor(uint16_t block_byte_count) const {
 
 void CommandProcessor::fillFrameBufferAllOn(uint16_t block_byte_count) {
   // Synthesize an all-max-pixel frame using the current panel display mode.
-  // Block layout: [header][cmd][200 pixel bytes = 0xFF][duty_cycle=0xFF].
+  // Block layout: [header][cmd][200 pixel bytes = 0xFF][range = all_on_range_].
   // Parity is recomputed per block.
   invalidateFrameBuf();
   memset(frame_buf_, 0, sizeof(frame_buf_));
@@ -4227,10 +4343,11 @@ void CommandProcessor::fillFrameBufferAllOn(uint16_t block_byte_count) {
                      + (uint32_t)p * block_byte_count;
     block[0] = G6::header_version_v1;  // parity stamped below
     block[1] = cmd;
-    // Pixel data + duty_cycle = 0xFF.
-    for (uint16_t i = 2; i < block_byte_count; ++i) {
+    // Pixel data = 0xFF, then the range byte.
+    for (uint16_t i = 2; i + 1 < block_byte_count; ++i) {
       block[i] = 0xFF;
     }
+    block[block_byte_count - 1] = all_on_range_;
     G6::stamp_header_parity(block, block_byte_count);
   }
 
@@ -4239,7 +4356,7 @@ void CommandProcessor::fillFrameBufferAllOn(uint16_t block_byte_count) {
 }
 
 void CommandProcessor::fillFrameBufferDark() {
-  // GS2 Persistent frame, all pixels + duty_cycle = 0 → panels scan dark and
+  // GS2 Persistent frame, all pixels + range byte = 0 → panels scan dark and
   // HOLD dark after transmission stops. A fixed Persistent opcode (not
   // panel_disp_mode_) guarantees blanking even from Triggered/Gated modes,
   // mirroring how the error-glyph path uses a mode-independent opcode.
@@ -4254,7 +4371,7 @@ void CommandProcessor::fillFrameBufferDark() {
                      + (uint32_t)p * blk;
     block[0] = G6::header_version_v1;          // parity stamped below
     block[1] = G6::cmd_disp_2lvl_persist;      // 0x11 — Persistent, holds dark
-    // pixel bytes + duty_cycle remain 0 from the memset above.
+    // pixel bytes + range byte remain 0 from the memset above (no lit pixel is dark at any range).
     G6::stamp_header_parity(block, blk);
   }
   block_byte_count_ = blk;
@@ -4854,11 +4971,16 @@ FLASHMEM void CommandProcessor::handleSetPanelBankWindows(const uint8_t *args) {
   current_source_->sendResponse(kCmd, 0, payload, (size_t)3 + count);
 }
 
-// SET_PANEL_TRIG_WINDOWS (0xDF): [0C DF first last action w0 w1 w2 w3], the
-// Triggered (2P line sync) table of panels first..last: four on-times, u16 LE
-// in ns at duty 255, used for Triggered patterns in bank-window mode; 0 keeps
-// that bank dark. action 0 = this session only, 1 = apply and store, 2 =
-// erase (the panel goes back to its standard table / 3; send zeros).
+// SET_PANEL_TRIG_WINDOWS (0xDF): [0C DF first last action w0 w1 w2 w3] or
+// [0D DF first last action w0 w1 w2 w3 flags], the Triggered (2P line sync)
+// table of panels first..last: four on-times, u16 LE in ns at range 0, used
+// for Triggered patterns in bank-window mode; 0 keeps that bank dark. action
+// 0 = this session only, 1 = apply and store, 2 = erase (the panel goes back
+// to its standard table / 3; send zeros). flags is byte [1] of the panel's
+// 0x07: bit0 = Triggered fires on the rising edge of the trigger (absent or 0
+// = the falling edge), every other bit must be 0. Every 0x07 sets the edge
+// together with the table, so an erase puts the falling edge back. The read
+// back checks the edge the panel reports with the table.
 // SET_PANEL_INFO (0xD9): [0C D9 first last action type u16 serial u32 date
 // u16], the panel label: action 1 = store (one panel: first == last), 2 =
 // erase (a range is allowed; send zeros). date = days since 2000-01-01.
@@ -4873,11 +4995,17 @@ FLASHMEM void CommandProcessor::handleSetPanelBankWindows(const uint8_t *args) {
 //             non-zero panel status or the wrong page format (panel firmware
 //             without the command), 5 (0xDF) the table is held but not applied.
 //   status 1: a refused request; nothing was sent.
-FLASHMEM void CommandProcessor::handleSetPanelRecord(uint8_t kCmd, const uint8_t *args) {
+FLASHMEM void CommandProcessor::handleSetPanelRecord(uint8_t kCmd, const uint8_t *args, uint8_t trig_flags) {
   constexpr uint32_t kFlashWaitMs = 400, kApplyWaitMs = 20, kRetryWaitMs = 1500;   // as 0xDD
   const bool trig = (kCmd == SET_PANEL_TRIG_WINDOWS_CMD);
   const uint8_t first = args[0], last = args[1], action = args[2];
-  uint8_t body[10] = { action, 0 };
+  if (trig_flags & ~G6::trig_edge_flags_mask) {
+    current_source_->sendResponse(kCmd, 1, "Trigger flags: bit0 = rising edge, every other bit must be 0");
+    return;
+  }
+  // An erase carries zeros: the panel goes back to the falling edge.
+  const uint8_t trig_edge = (trig && action != G6::bank_action_erase) ? trig_flags : 0;
+  uint8_t body[10] = { action, trig_edge };
   if (action != G6::bank_action_erase) memcpy(body + 2, args + 3, 8);
   const uint8_t *data = body + 2;
   if (first < 1 || last < first || last > ArenaRows::panels()) {
@@ -4951,12 +5079,14 @@ FLASHMEM void CommandProcessor::handleSetPanelRecord(uint8_t kCmd, const uint8_t
       if (action == G6::bank_action_erase) return stored ? 2 : 0;
       return (stored && memcmp(reply + 11, data, 8) == 0) ? 0 : 2;
     }
-    // Page 1: flags, 00, active windows = reply[4..11], 00|FF, stored windows = reply[13..20].
+    // Page 1: flags, active trigger flags, active windows = reply[4..11],
+    // stored trigger flags (FF = none stored), stored windows = reply[13..20].
     const uint8_t done = (flags & G6::bank_flag_applied) ? 0 : 5;
     const bool derived = (flags & G6::trig_flag_derived) != 0;
-    if (action == G6::bank_action_erase) return (!stored && derived) ? done : 2;
-    if (derived || memcmp(reply + 4, data, 8) != 0) return 2;
-    if (action == G6::bank_action_store && !(stored && memcmp(reply + 13, data, 8) == 0)) return 2;
+    if (action == G6::bank_action_erase) return (!stored && derived && reply[3] == 0) ? done : 2;
+    if (derived || reply[3] != trig_edge || memcmp(reply + 4, data, 8) != 0) return 2;
+    if (action == G6::bank_action_store &&
+        !(stored && reply[12] == trig_edge && memcmp(reply + 13, data, 8) == 0)) return 2;
     return done;
   };
 

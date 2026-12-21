@@ -56,7 +56,7 @@ def _column_grid(local_col, level=15):
 # only WHICH panel gets it changes, not the block bytes) plus a single dark
 # block for every panel not in the currently-lit column.
 _ON_BLOCKS = [
-    build_block(PANEL_CMD_GS16_ONESHOT, pack_gray_16(_column_grid(c), 255))
+    build_block(PANEL_CMD_GS16_ONESHOT, pack_gray_16(_column_grid(c), 0))
     for c in range(PANEL_SIZE)
 ]
 _OFF_BLOCK = build_block(PANEL_CMD_GS16_ONESHOT, pack_gray_16(_column_grid(None), 0))

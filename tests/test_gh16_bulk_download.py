@@ -103,7 +103,7 @@ def _size_timeout(size_bytes: int, min_bytes_per_sec: int = _MIN_BYTES_PER_SEC,
 def _pattern_file_size(transport, idx: int) -> int:
     """Query GET_PATTERN_INFO (0x88) for pattern idx's file_size (u32 LE at
     payload offset 7 — frame_count u16, gs/rows/cols/arena/observer u8 each,
-    then file_size u32, duty_cycle u8; see test_gh18_pattern_info.py)."""
+    then file_size u32, range u8, flags u8; see test_gh18_pattern_info.py)."""
     st, echo, payload, diag = transport.command(
         GET_PATTERN_INFO_CMD, struct.pack("<H", idx), timeout=5.0,
     )

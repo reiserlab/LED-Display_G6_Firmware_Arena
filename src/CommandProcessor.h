@@ -87,15 +87,18 @@ class CommandProcessor {
   uint16_t cur_frame_index_ = 0;   // 0-based
   int16_t  frame_rate_hz_   = 0;   // frame-advance rate (Mode 2); negative = reverse
   int16_t  gain_            = 0;   // Mode 4 gain, tenths of fps per volt (10 = 1 fps/V)
-  // Per-trial duty (issue #33, stateless redesign): declared in trial_params
-  // param[11] at trial start. 0 = the pattern's stored duty_cycle flows
-  // through (default, and what messages that omit the byte already mean);
-  // 1-255 = every frame this trial ships with this duty byte instead
-  // (patchTrialDuty in loadFrame — transmit-time only, SD data untouched).
-  // Cleared on ALL_OFF; SET_PATTERN_ID (0x03) declares no duty so it clears
-  // too. Deliberately NOT a sticky global: brightness always appears in the
-  // command that started the trial it affects (see PR #34 discussion).
-  uint8_t  trial_duty_      = 0;
+  // Per-trial range (issue #33, stateless redesign): declared in trial_params
+  // param[11] at trial start, held here as that byte. 0 = the range byte
+  // stored in the pattern flows through (default, and what messages that omit
+  // the byte already mean); 1-7 = every frame this trial ships at range 0-6
+  // instead (patchTrialRange in loadFrame — transmit-time only, SD data
+  // untouched). Cleared on ALL_OFF; SET_PATTERN_ID (0x03) declares no range
+  // so it clears too. Deliberately NOT a sticky global: brightness always
+  // appears in the command that started the trial it affects (see PR #34).
+  uint8_t  trial_range_param_ = G6::trial_range_stored;
+  // Range of the ALL_ON frame: the last one a host named with [02 FF range].
+  uint8_t  all_on_range_    = AC::constants::all_on_range_default;
+  uint8_t  last_load_error_ = 0;   // CE code of the last loadFrame (0 = it loaded): tells TRIAL_PARAMS why a trial did not start
   uint32_t last_advance_us_ = 0;   // Mode 2 frame-advance clock
   uint32_t last_sample_us_  = 0;   // Mode 4 AIN sample clock
   uint8_t  loop_input_      = 0;   // Mode 4 input of this trial (constants.h mode4_input_*)
@@ -268,6 +271,7 @@ class CommandProcessor {
 
   // Analog output — last commanded level (mV). 0 = DAC code 0 (power-up default).
   uint16_t ao_mv_ = 0;
+  bool     ao_written_ = false;   // a DAC write succeeded since boot: Stop must be able to zero it
   uint8_t  ao_boot_status_ = 0;  // ao_boot_* bits from initAnalogOut(); 0xA1 reply byte 2
 
   // AO mode (#135, SET_AO_MODE 0xA3). 0 = programmable (0xA0 levels + 0xA2
@@ -382,7 +386,7 @@ class CommandProcessor {
   void handleGetPanelTail(uint8_t command_byte, bool one_panel, uint8_t panel_number);  // 0xD8 (src/PanelReply.h "REPLY TAIL")
   void handleGetPanelDiag(uint8_t panel_number);   // 0xD6: diagnostics record of one panel
   void handleGetPanelBankWindows(uint8_t panel_number, uint8_t page);  // 0xDC: one page of one panel's table record
-  void handleSetPanelRecord(uint8_t command_byte, const uint8_t *args);  // 0xDF Triggered table, 0xD9 panel label: args = first, last, action, 8 data bytes
+  void handleSetPanelRecord(uint8_t command_byte, const uint8_t *args, uint8_t trig_flags);  // 0xDF Triggered table (trig_flags = trigger edge), 0xD9 panel label: args = first, last, action, 8 data bytes
   void startIdentitySweep();                                // arm PanelIdentity over the panels that answered
   void handleSetPanelBankWindows(const uint8_t *args);      // 0xDD: args = first, last, action, mode, 8 window bytes
   bool panelQueryAllowed(uint8_t command_byte);             // display stopped, no fingerprint sweep
@@ -414,6 +418,7 @@ class CommandProcessor {
   uint8_t  late_boot_tries_         = 0;
   uint32_t late_boot_due_ms_        = AC::constants::panel_late_boot_blank_ms;
  private:
+  bool outputsOff();   // Stop: Analog Out 0 V, Digital IO 1-4 low, PWM off; false = Analog Out write failed
   void enterAllOn();
   void enterStreamingFrame(uint16_t block_byte_count);
   bool enterPatternMode(ArenaState mode, uint16_t pattern_id,
@@ -434,7 +439,7 @@ class CommandProcessor {
   // Helpers.
   void fillFrameBufferAllOn(uint16_t block_byte_count);
   void fillFrameBufferDark();             // all-pixels-off Persistent frame (for all-off/stop)
-  void buildPsramFrame(uint16_t index, uint8_t duty);  // fill frame_buf_ with V2 index + duty blocks
+  void buildPsramFrame(uint16_t index, uint8_t range);  // fill frame_buf_ with V2 index + range blocks
   uint32_t defaultRefreshFor(uint16_t block_byte_count) const;
   bool writeDacMv(uint16_t mv);           // MCP4725 write, 0-5000 mV; false = I²C error
   bool readDac(uint8_t r[5]);             // MCP4725 5-byte read (status, DAC register, EEPROM); false = short read
@@ -443,7 +448,8 @@ class CommandProcessor {
   const char *dioRoleName(DioRole role) const;    // for error payloads / debug prints
   uint8_t dispOpcodeFor(bool gs16) const; // pick DISP_* opcode for panel_disp_mode_ × gs level
   void    patchDispMode();                // rewrite block[1]+parity in every panel block in frame_buf_
-  void    patchTrialDuty();               // rewrite last byte+parity of every v1 block (no-op when trial_duty_ == 0)
+  void    patchTrialRange();              // rewrite last byte+parity of every v1 block (no-op when the trial names no range)
+  bool    frameHasBadRange() const;       // a v1 block in frame_buf_ has a range byte above G6::range_max
 
   // Is 1-based pattern idx the target of an active download or upload? (PR
   // #27 review point 8.) Used to refuse a mutation that would race the

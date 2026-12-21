@@ -33,7 +33,7 @@ ROW_COUNT = 4
 COL_COUNT = 10
 PANEL_COUNT_PER_FRAME = ROW_COUNT * COL_COUNT  # 40; src/constants.h
 
-_ON_BLOCK = build_block(PANEL_CMD_GS16_ONESHOT, pack_gray_16(make_grid("all_on", level=15), 255))
+_ON_BLOCK = build_block(PANEL_CMD_GS16_ONESHOT, pack_gray_16(make_grid("all_on", level=15), 0))
 _OFF_BLOCK = build_block(PANEL_CMD_GS16_ONESHOT, pack_gray_16(make_grid("all_on", level=0), 0))
 _FRAME_PREFIX = bytes([ord("F"), ord("R"), 0, 0])
 

@@ -308,6 +308,13 @@ const char *setOutput(uint8_t port, bool high) {
   return nullptr;
 }
 
+void outputsOff() {
+  if (mode_ != kModeOutputs) return;   // inputs drive nothing
+  pwm_duty_[0] = pwm_duty_[1] = 0;
+  pwm_watched_[0] = pwm_watched_[1] = false;
+  pwmApply(false);
+}
+
 PwmState pwm() {
   PwmState s;
   s.period_us = pwm_period_us_;
@@ -374,6 +381,7 @@ void setPwmTimeout(uint8_t) {}
 void hostActivity() {}
 void checkHostTimeout() {}
 const char *setPwm(bool, uint8_t, uint16_t, bool, uint32_t) { return "this board has no Digital IO 3/4"; }
+void outputsOff() {}
 void service() {}
 
 #endif

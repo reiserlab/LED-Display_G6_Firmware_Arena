@@ -51,11 +51,16 @@ def config_checksum(mode: int, std_ns, trig_derived: bool, trig_ns) -> int:
                              + bytes([0 if trig_derived else 1]) + struct.pack("<4H", *trig_ns))
 
 
+TRIG_EDGE_RISING = 0x01   # trigger flags bit 0: Triggered fires on the rising edge (0 = falling)
+
+
 @dataclass(frozen=True)
 class TrigTable:
     flags: int
     active_ns: Tuple[int, int, int, int]
     stored_ns: Optional[Tuple[int, int, int, int]]   # None = no stored table
+    active_edge: int = 0                             # trigger flags in use (bit 0 = rising edge)
+    stored_edge: Optional[int] = None                # trigger flags stored with the table, None = no stored table
 
     @property
     def derived(self) -> bool:
@@ -80,9 +85,12 @@ def parse_trig_page(page) -> TrigTable:
     if len(p) != 20 or p[0] != FORMAT_TRIG:
         raise ValueError(f"not a Triggered-table page: {p.hex()}")
     has = bool(p[1] & TRIG_FLAG_STORED_VALID)
-    if (p[11] == 0) != has:
-        raise ValueError(f"stored marker {p[11]:02X} against flags {p[1]:02X}")
-    return TrigTable(p[1], struct.unpack_from("<4H", p, 3), struct.unpack_from("<4H", p, 12) if has else None)
+    # Byte 11: the stored trigger flags (00 or 01), FF when nothing is stored.
+    # Byte 2: the trigger flags in use. Panel firmware without the edge sends 00 for both.
+    if (p[11] != 0xFF) != has or (has and p[11] & ~TRIG_EDGE_RISING) or (p[2] & ~TRIG_EDGE_RISING):
+        raise ValueError(f"trigger flags {p[2]:02X}, stored {p[11]:02X} against flags {p[1]:02X}")
+    return TrigTable(p[1], struct.unpack_from("<4H", p, 3), struct.unpack_from("<4H", p, 12) if has else None,
+                     p[2], p[11] if has else None)
 
 
 def parse_identity_page(page) -> Identity:
@@ -143,11 +151,17 @@ def parse_record(payload) -> Record:
     return Record(p[0], p[1], (p[2:22], p[22:42], p[42:62]))
 
 
-def build_set_trig(first: int, last: int, action: int, windows_ns=(0, 0, 0, 0)) -> bytes:
-    """The 11 argument bytes of [0C DF first last action 4 x u16 ns]."""
+def build_set_trig(first: int, last: int, action: int, windows_ns=(0, 0, 0, 0), edge=None) -> bytes:
+    """The argument bytes of [0C DF first last action 4 x u16 ns], or with `edge`
+    (0 = falling, 1 = rising) of [0D DF first last action 4 x u16 ns flags]."""
     if len(windows_ns) != 4:
         raise ValueError("four windows")
-    return bytes([first, last, action]) + struct.pack("<4H", *windows_ns)
+    args = bytes([first, last, action]) + struct.pack("<4H", *windows_ns)
+    if edge is None:
+        return args
+    if edge & ~TRIG_EDGE_RISING:
+        raise ValueError("edge: 0 = falling, 1 = rising")
+    return args + bytes([edge])
 
 
 def build_set_info(first: int, last: int, action: int, label=(0, 0, 0)) -> bytes:

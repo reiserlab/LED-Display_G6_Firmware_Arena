@@ -135,15 +135,15 @@ def build_frame(cmd: int, params: bytes = b"") -> bytes:
 
 def encode_trial_params(mode: int, pattern_id: int, frame_rate: int = 0,
                         init_pos: int = 0, gain: int = 0, duration_ticks: int = 0,
-                        duty: int = 0) -> bytes:
+                        range_param: int = 0) -> bytes:
     """TRIAL_PARAMS (0x08) frame. Wire order verified against the firmware
     (handleTrialParams), the browser (encodeTrialParams) and tests/test_health.py:
         mode u8, pattern_id u16, frame_rate i16, init_pos u16, gain i16,
-        duration u16 (10 ms ticks), duty u8 (0 = pattern's stored duty).
-    -> [0D 08 mode pat_lo pat_hi fr_lo fr_hi init_lo init_hi gain_lo gain_hi dur_lo dur_hi duty]
+        duration u16 (10 ms ticks), range u8 (0 = the pattern's stored byte, 1-7 = range 0-6).
+    -> [0D 08 mode pat_lo pat_hi fr_lo fr_hi init_lo init_hi gain_lo gain_hi dur_lo dur_hi range]
     """
     params = struct.pack("<BHhHhHB", mode, pattern_id, frame_rate, init_pos, gain,
-                         duration_ticks, duty)
+                         duration_ticks, range_param)
     return build_frame(TRIAL_PARAMS_CMD, params)
 
 
@@ -168,14 +168,14 @@ def decode_controller_info(payload: bytes) -> dict:
 
 def decode_pattern_info(payload: bytes) -> dict:
     """GET_PATTERN_INFO (0x88) 12-byte payload: frame_count u16, gs u8, rows u8,
-    cols u8, arena u8, observer u8, file_size u32, duty u8."""
+    cols u8, arena u8, observer u8, file_size u32, range u8 (then flags u8)."""
     if len(payload) < 2:
         return {}
     d = {"frame_count": struct.unpack_from("<H", payload)[0]}
     if len(payload) >= 12:
-        gs, rows, cols, arena, observer, size, duty = struct.unpack_from("<BBBBBIB", payload, 2)
+        gs, rows, cols, arena, observer, size, stored_range = struct.unpack_from("<BBBBBIB", payload, 2)
         d.update(gs=gs, rows=rows, cols=cols, arena_id=arena, observer_id=observer,
-                 file_size=size, duty=duty)
+                 file_size=size, range=stored_range)
     return d
 
 
@@ -459,7 +459,7 @@ class FakeLink:
             (idx,) = struct.unpack("<H", params)
             if idx < 1 or idx > 5:
                 return 1, b"pattern info read failed"
-            return 0, struct.pack("<HBBBBBIB", self.frame_count, 2, 2, 10, 0, 0, 216_000, 128)
+            return 0, struct.pack("<HBBBBBIBB", self.frame_count, 2, 2, 10, 0, 0, 216_000, 0, 0)   # stored range 0, flags 0
         if cmd == TRIAL_PARAMS_CMD:
             mode = params[0]
             self.state = {2: 3, 3: 4, 4: 5}.get(mode, 0)

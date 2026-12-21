@@ -65,7 +65,7 @@ BURST = 8          # stream frames between two rounds of short commands
 
 def _stream_frame(panels, grid):
     block = st_helpers.build_block(st_helpers.PANEL_CMD_GS16_ONESHOT,
-                                   st_helpers.pack_gray_16(grid, 128))
+                                   st_helpers.pack_gray_16(grid, 1))
     frame = bytes([ord("F"), ord("R"), 0, 0]) + block * panels
     return bytes([STREAM_FRAME_CMD, len(frame) & 0xFF, len(frame) >> 8]) + frame
 

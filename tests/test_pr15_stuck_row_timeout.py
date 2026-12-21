@@ -105,9 +105,9 @@ EINT_DRIVE_DIO         = 1
 TRIGGERED_EINT_SANITY_TIMEOUT_S = 1.0
 
 
-def _stream(transport, cmd_id, grid, duty):
+def _stream(transport, cmd_id, grid, range_byte):
     """Send a STREAM_FRAME command and return the parsed ack tuple."""
-    transport._send(build_stream_command(cmd_id, grid, duty))
+    transport._send(build_stream_command(cmd_id, grid, range_byte))
     raw = transport._recv_raw(timeout=4.0)
     return parse_response(raw)
 
@@ -124,7 +124,7 @@ def _set_panel_display_mode(transport, mode):
     assert payload and payload[0] == mode
 
 
-def _stream_all_on(transport, cmd_id, mode, duty=255):
+def _stream_all_on(transport, cmd_id, mode, range_byte=0):
     """Set the arena's panel display mode, stream an all-on frame, and leave
     it streaming.
 
@@ -139,7 +139,7 @@ def _stream_all_on(transport, cmd_id, mode, duty=255):
     `_restore` fixture's STOP_DISPLAY_CMD runs at teardown.
     """
     _set_panel_display_mode(transport, mode)
-    st, echo, _, _ = _stream(transport, cmd_id, _ALL_ON_GRID, duty)
+    st, echo, _, _ = _stream(transport, cmd_id, _ALL_ON_GRID, range_byte)
     assert st == 0, f"STREAM_FRAME (cmd={cmd_id:#x}) all-on failed: status={st}"
     assert echo == STREAM_FRAME_CMD
 

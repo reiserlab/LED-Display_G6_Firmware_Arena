@@ -15,7 +15,7 @@ class SpiManager {
   // layout is identical to the streamed payload: [4-byte prefix][panel_count_per_frame
   // panel blocks in row-major panel order], with each block already including the
   // panel-protocol header byte (parity-correct), cmd byte, pixel data, and
-  // duty_cycle. block_byte_count selects GS2 (53) vs GS16 (203).
+  // the range byte. block_byte_count selects GS2 (53) vs GS16 (203).
   void transferFrame(const uint8_t *frame_buf, uint16_t block_byte_count);
 
   // Non-blocking frame send (perf/frame-path experiment). Copies the frame

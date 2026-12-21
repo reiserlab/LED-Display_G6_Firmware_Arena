@@ -126,19 +126,21 @@ again. A command set for experiments comes with the panel storage work.
 
 | Command | Request | Effect |
 |---|---|---|
-| `DISPLAY_PSRAM_INDEX` 0x3A | `[04 3A index_lo index_hi duty]` | the controller asks every panel, at the refresh rate, for stored frame `index` at `duty`, in the current panel display mode (triggered and gated modes show it only on their trigger or gate) |
+| `DISPLAY_PSRAM_INDEX` 0x3A | `[04 3A index_lo index_hi range]` | the controller asks every panel, at the refresh rate, for stored frame `index` at brightness `range`, in the current panel display mode (triggered and gated modes show it only on their trigger or gate) |
 
-- **`duty` is required** (0 to 255, sent to the panels as given;
+- **`range` is required** (0 to 6: 0 = full, each step halves the light;
   [issue #40](https://github.com/reiserlab/LED-Display_G6_Firmware_Arena/issues/40)).
   A command of any other length is refused: status 1 and the `CE` glyph for a
-  bad payload length. Before this change the command had no duty byte and the
-  panels used the duty stored with each frame.
+  bad payload length. A range above 6 is refused with the bad-parameter
+  glyph; nothing is sent. Firmware before feature bit 14 took a duty (0 to
+  255) in this byte.
 - The controller sends one 5-byte block per panel: V2 header `02`/`82`,
   panel opcode `0x60` to `0x63` (low two bits = the panel display mode, as for
-  pixel frames), index u16 LE, duty. The index-only opcodes `0x50` to `0x53`
+  pixel frames), index u16 LE, range. The index-only opcodes `0x50` to `0x53`
   are no longer sent.
-- **Hosts gate on 0xC2 feature bit 5** (`psram_duty`). Firmware without the
-  bit accepts the same three bytes, ignores the duty and answers status 0.
+- **Hosts gate on 0xC2 feature bit 14** (`range_byte`). With bit 5 alone the
+  last byte is a duty; firmware without bit 5 accepts the same three bytes,
+  ignores the last one and answers status 0.
 - The controller does not know how many frames the panels hold, which panel
   firmware they run or what they stored, and does not check the index.
   Status 0 means the request is being sent, not that a frame is shown.
@@ -918,7 +920,8 @@ saturating at 255).
   skipped. At 10 kHz one duty step is 0.1 us, so the useful resolution there
   is about 1 %.
 - PWM stops and both duties return to 0 when the pair goes back to inputs
-  and at a reset. Stopping the display does not touch it.
+  and at a reset. Stop (`STOP_DISPLAY` 0x30) sets both duties to 0 and the
+  ports low (feature bit 14); `ALL_OFF` 0x00 does not touch them.
 - **Host timeout, 10 s after a reset.** A duty set with `SET_DIO34_PWM`
   (anything above 0, 1000 included) drops to 0 when the controller has
   received no command from any host, on USB or Ethernet, for `timeout_s`.

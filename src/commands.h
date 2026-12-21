@@ -8,16 +8,16 @@ namespace AC {
 // (DISPLAY_RESET, SWITCH_GRAYSCALE) are kept here so the wire protocol can
 // still recognize and explicitly reject them.
 enum ArenaCommands : uint8_t {
-  ALL_OFF_CMD                 = 0x00,
+  ALL_OFF_CMD                 = 0x00,  // the display goes dark; outputs are left as they are (0x30 is Stop)
   SYSTEM_RESET_CMD            = 0x01,  // software system reset (SCB_AIRCR SYSRESETREQ)
   SET_PATTERN_ID_CMD          = 0x03,  // [03 03 id_lo id_hi] load 1-based pattern into Mode 3 at frame 0
   SWITCH_GRAYSCALE_CMD        = 0x06,  // dropped for G6
-  TRIAL_PARAMS_CMD            = 0x08,  // "combined command": selects mode + pattern (Modes 2/3/4); param[11] = per-trial duty, 0 = pattern's stored (#33); param[12] = Mode 4 loop input, 0 = Analog In 1, 1 = Analog In 1 - Analog In 2
+  TRIAL_PARAMS_CMD            = 0x08,  // "combined command": selects mode + pattern (Modes 2/3/4); param[11] = per-trial range, 0 = the byte stored in the pattern, 1..7 = range 0..6 (G6PanelProtocol.h); param[12] = Mode 4 loop input, 0 = Analog In 1, 1 = Analog In 1 - Analog In 2
   SET_REFRESH_RATE_CMD        = 0x16,
   GET_REFRESH_RATE_CMD        = 0x17,  // returns current refresh rate as uint16 LE Hz
   SET_PANEL_DISPLAY_MODE_CMD  = 0x1B,  // [02 1B mode] 0=oneshot 1=persist 2=triggered 3=gated; sticky, default=persist
   GET_PANEL_DISPLAY_MODE_CMD  = 0x1C,  // [01 1C] returns current panel display mode as single byte
-  STOP_DISPLAY_CMD            = 0x30,
+  STOP_DISPLAY_CMD            = 0x30,  // Stop: the display goes dark AND every output goes off (Analog Out 0 V, Digital IO 1-4 low, PWM off)
   STREAM_FRAME_CMD            = 0x32,
   GET_FRAMES_SENT_CMD         = 0x33,  // returns uint32 LE frames pushed to panels since boot/reset
   RESET_FRAMES_SENT_CMD       = 0x34,  // zeroes the frames-sent counter
@@ -25,14 +25,15 @@ enum ArenaCommands : uint8_t {
   // PSRAM frame(s) via the V2 panel-protocol command (header 0x02). Grouped
   // here with the other display run-control / streaming commands. A test
   // command: flat frame index, no pattern concept; the host steps frames. The
-  // duty byte is required (issue #40); the controller sends panel opcodes
-  // 0x60-0x63 only; hosts gate on 0xC2 feature bit 5. 0x3B (PSRAM_PLAY,
+  // range byte is required (issue #40); the controller sends panel opcodes
+  // 0x60-0x63 only; hosts gate on 0xC2 feature bit 14 (bit 5 alone: the
+  // last byte is still a duty, firmware before the range byte). 0x3B (PSRAM_PLAY,
   // controller-side auto-advance) was removed with that change and is
   // RETIRED: do not reuse the value, old hosts may still send it.
-  DISPLAY_PSRAM_INDEX_CMD     = 0x3A,  // payload: uint16 LE index, uint8 duty — show one PSRAM frame
+  DISPLAY_PSRAM_INDEX_CMD     = 0x3A,  // payload: uint16 LE index, uint8 range (0..6) — show one PSRAM frame
   GET_FILE_COUNT_CMD          = 0x80,  // returns pattern file count on SD as uint16 LE
   GET_PATTERN_FILENAME_CMD    = 0x82,  // [03 82 idx_lo idx_hi] 1-based; returns 1-byte-len + filename
-  GET_PATTERN_INFO_CMD        = 0x88,  // [03 88 idx_lo idx_hi] 1-based; framed reply: header metadata + frame-0 duty_cycle (cheap preview, no bulk download)
+  GET_PATTERN_INFO_CMD        = 0x88,  // [03 88 idx_lo idx_hi] 1-based; framed reply (13 B): header metadata, the range byte stored in frame 0, flags (bit0 = that byte is above the largest range: an old file that stores a duty) (cheap preview, no bulk download)
   GET_PATTERN_BLOCK_CMD       = 0x8C,  // [08 8C idx_lo idx_hi off_b0..b3 len] 1-based; framed reply: file size u32 LE, offset u32 LE (echo), pattern-list generation u16 LE, index u16 LE (echo), then up to len (max 184) bytes from offset. idx 0xFF00 = /MANIFEST.bin and 0xFF01 = /MANIFEST.txt (status 5 when the file is not on the card), so a host can build the 0x8A archive from blocks. One small reply per request, for hosts whose serial layer loses bytes in a fast stream (Chrome on macOS); feature bit 13
   GET_PATTERN_FILE_CMD        = 0x84,  // [03 84 idx_lo idx_hi] 1-based; response: uint64 LE size, then raw bytes
   SET_PATTERN_FILENAME_CMD    = 0x83,  // [0x83, idx_lo, idx_hi, len, chars…] rename; returns new uint16 LE index
@@ -99,7 +100,7 @@ enum ArenaCommands : uint8_t {
   SET_PANEL_BANK_WINDOWS_CMD  = 0xDD,  // [0D DD first last action mode 4 x u16 LE ns] set the bank-window table of panels first..last (1-based): action 0 = RAM only, 1 = apply and store, 2 = erase the stored record; the controller adds the check byte, waits out the panel's flash write and reads every panel back; reply [first, last, ok count, one result byte per panel]; display stopped
   SET_PANEL_INFO_CMD          = 0xD9,  // [0C D9 first last action type u16 serial u32 date u16] panel label (panel command 0x08): action 1 = store on ONE panel (first == last), 2 = erase on first..last; date = days since 2000-01-01; reply as 0xDD; display stopped (feature bit 11)
   GET_PANEL_IDENTITY_CMD      = 0xDE,  // [01 DE] identity sweep summary; [02 DE panel] one panel's record: [state, sweep id, page 0, page 1, page 2 (20 B each)] = scan mode + standard table, Triggered table, chip id + label + configuration checksum, as read by the last sweep (0xD0 action 2); no panel traffic (src/PanelIdentity.h, feature bit 11)
-  SET_PANEL_TRIG_WINDOWS_CMD  = 0xDF,  // [0C DF first last action 4 x u16 LE ns] Triggered (2P line sync) table of panels first..last (panel command 0x07): action 0 = this session, 1 = apply and store, 2 = erase; reply as 0xDD; the HOST checks the sum against the rig's line period; display stopped (feature bit 11)
+  SET_PANEL_TRIG_WINDOWS_CMD  = 0xDF,  // [0C DF first last action 4 x u16 LE ns] or [0D DF ... flags] Triggered (2P line sync) table of panels first..last (panel command 0x07): action 0 = this session, 1 = apply and store, 2 = erase; flags bit0 = the trigger fires on the rising edge (absent or 0 = falling), other bits 0 (feature bit 14); reply as 0xDD; the HOST checks the sum against the rig's line period; display stopped (feature bit 11)
   GET_PANEL_DIAG_CMD          = 0xD6,  // [02 D6 panel] ask ONE panel (1-based) for its diagnostics record (temperature, counters); display must be stopped; reply [panel status, 20 payload bytes]. Only for panels whose firmware has the query: older panel firmware shows PE04 (feature bit 6)
   PANEL_RAW_CMD               = 0xD7,  // BENCH ONLY, provisional, builds with -DBENCH_PANEL_RAW: [n D7 panel read_len msg...] send ONE panel (1-based) the 1..32 message bytes as given (the host sets the header parity), then if read_len > 0 (<= 32) wait 2 ms and clock read_len bytes; reply = those bytes as read. Display must be stopped
   GET_LED_SCAN_CMD            = 0xDA,  // BENCH ONLY, provisional, builds with -DBENCH_PANEL_RAW and -DARENA_10_10_V2 (src/LedScan.h): [01 DA] status record; [03 DA panel row] one pixel row of results, 20 x int16 in 0.01 mA per LED, panel 1..40
@@ -117,7 +118,7 @@ enum ArenaCommands : uint8_t {
   SET_POSITION_Y_CMD          = 0x71,  // reserved — not yet implemented (future set-position-y; G4 setPositionY)
   GET_FRAME_POSITION_CMD      = 0x72,  // [01 72] returns cur_frame_index + frame_count (get-position-x), both uint16 LE
   GET_POSITION_Y_CMD          = 0x73,  // reserved — not yet implemented (future get-position-y)
-  ALL_ON_CMD                  = 0xFF,
+  ALL_ON_CMD                  = 0xFF,  // [01 FF] every pixel on at the all-on range; [02 FF range] sets that range (0..6) first (feature bit 14)
 };
 
 } // namespace AC

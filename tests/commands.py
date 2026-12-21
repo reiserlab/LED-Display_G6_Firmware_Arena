@@ -5,14 +5,14 @@ ALL_OFF_CMD                 = 0x00
 SYSTEM_RESET_CMD            = 0x01   # software system reset (SCB_AIRCR SYSRESETREQ)
 SET_PATTERN_ID_CMD          = 0x03   # [03 03 id_lo id_hi] load 1-based pattern into Mode 3 at frame 0
 SWITCH_GRAYSCALE_CMD        = 0x06   # dropped for G6 — firmware returns status=1
-TRIAL_PARAMS_CMD            = 0x08   # Modes 2/3/4; param[10] = per-trial duty, 0 = pattern's stored (#33)
+TRIAL_PARAMS_CMD            = 0x08   # Modes 2/3/4; param[11] = per-trial range: 0 = the pattern's stored byte, 1-7 = range 0-6
 SET_REFRESH_RATE_CMD        = 0x16
 GET_REFRESH_RATE_CMD        = 0x17   # returns uint16 LE Hz
 SET_PANEL_DISPLAY_MODE_CMD  = 0x1B   # [02 1B mode] 0=oneshot 1=persist 2=triggered 3=gated; default=persist
 GET_PANEL_DISPLAY_MODE_CMD  = 0x1C   # [01 1C] returns current panel display mode as single byte
 STOP_DISPLAY_CMD            = 0x30
 STREAM_FRAME_CMD            = 0x32
-DISPLAY_PSRAM_INDEX_CMD     = 0x3A   # payload: uint16 LE index, uint8 duty (required): show one PSRAM frame (test command)
+DISPLAY_PSRAM_INDEX_CMD     = 0x3A   # payload: uint16 LE index, uint8 range 0-6 (required): show one PSRAM frame (test command)
 PSRAM_PLAY_REMOVED_CMD      = 0x3B   # removed (was controller-side auto-advance); answers as an unknown command; the value is retired
 GET_FRAMES_SENT_CMD         = 0x33   # returns uint32 LE
 RESET_FRAMES_SENT_CMD       = 0x34
@@ -20,7 +20,7 @@ SET_FRAME_POSITION_CMD      = 0x70
 GET_FRAME_POSITION_CMD      = 0x72   # [01 72] returns cur_frame_index + frame_count, both uint16 LE
 GET_FILE_COUNT_CMD          = 0x80   # returns uint16 LE
 GET_PATTERN_FILENAME_CMD    = 0x82
-GET_PATTERN_INFO_CMD        = 0x88   # [03 88 idx_lo idx_hi] 1-based; framed reply: header metadata + frame-0 duty_cycle
+GET_PATTERN_INFO_CMD        = 0x88   # [03 88 idx_lo idx_hi] 1-based; framed reply (13 B): header metadata + frame-0 range byte + flags (bit 0 = old file)
 SET_PATTERN_FILENAME_CMD    = 0x83
 GET_PATTERN_FILE_CMD        = 0x84
 SET_PATTERN_FILE_CMD        = 0x85
@@ -97,7 +97,11 @@ FEATURE_PANEL_BANK_WINDOWS = 10   # 0xDC/0xDD read and set the panels' bank-wind
 FEATURE_PANEL_TAIL      = 8   # panel reply tail: 0xD8 latest values, telemetry kinds 20-22, 0xD5 takes an optional period byte
 FEATURE_PATTERN_BLOCK_READ = 13  # 0x8C: read a pattern file in framed blocks of up to 184 B
 FEATURE_BOOT_SCAN_FLAG  = 12  # 0xD0/0xD1 flags bit 0x20: the boot panel scan (or its retry) is still due
-FEATURE_PSRAM_DUTY      = 5   # 0x3A takes [index u16, duty u8]; without it the firmware ignores a duty byte
+FEATURE_PSRAM_RANGE     = 5   # 0x3A takes [index u16, last byte u8] (a duty before bit 14, a range 0-6 with it)
+FEATURE_RANGE_BYTE      = 14  # the last byte of every display block is a brightness range 0-6; 0x88 is 13 B; Stop turns all outputs off; 0xDF takes a trigger edge
+
+RANGE_MAX = 6                      # largest brightness range; G6::range_max in src/G6PanelProtocol.h
+PATTERN_INFO_FLAG_OLD_FILE = 0x01  # 0x88 byte [12] bit 0: the stored byte is above RANGE_MAX
 
 
 def controller_features(payload) -> int:

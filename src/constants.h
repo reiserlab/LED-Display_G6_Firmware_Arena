@@ -71,7 +71,7 @@ constexpr bool    qwiic_present = false;           // no Qwiic/STEMMA QT jack on
 constexpr uint8_t panel_count_per_frame
     = panel_count_per_frame_row * panel_count_per_frame_col;
 
-// G6 v1 panel-block sizes (header + cmd + pixel data + duty_cycle).
+// G6 v1 panel-block sizes (header + cmd + pixel data + range byte).
 constexpr uint16_t panel_block_byte_count_gs2  = 53;
 constexpr uint16_t panel_block_byte_count_gs16 = 203;
 
@@ -261,8 +261,8 @@ constexpr uint8_t feature_bit_qwiic_i2c       = 1;  // 0xB0/0xB1, only on builds
 constexpr uint8_t feature_bit_ai_sampler      = 2;  // 0x90/0x91 background analog-in sampling + logging (AinSampler.h)
 constexpr uint8_t feature_bit_panel_reply_check = 3;  // 0xD4/0xD5 panel reply check (PanelReply.h)
 constexpr uint8_t feature_bit_mode4_input     = 4;  // trial-params param[12]: Mode 4 loop input (Analog In 1, or 1 minus 2)
-constexpr uint8_t feature_bit_psram_duty      = 5;  // 0x3A takes [index u16, duty u8] (issue #40). Without this bit
-                                                    // the firmware accepts the same 3 bytes and IGNORES the duty.
+constexpr uint8_t feature_bit_psram_range     = 5;  // 0x3A takes [index u16, range u8] (issue #40). Without this bit
+                                                    // the firmware accepts the same 3 bytes and IGNORES the last one.
 constexpr uint8_t feature_bit_panel_diag      = 6;  // 0xD6 panel diagnostics query (one panel)
 constexpr uint8_t feature_bit_ai_cal_short_span = 7;  // 0xA6 commit takes a method byte: Analog Out loopback
                                                       // calibration over a short span (ai_cal_method_*)
@@ -276,12 +276,16 @@ constexpr uint8_t feature_bit_panel_identity  = 11;  // 0xDE panel identity swee
                                                      // 0xDF Triggered table, 0xD9 panel label (panel commands 0x06 pages, 0x07, 0x08)
 constexpr uint8_t feature_bit_boot_scan_flag  = 12;  // 0xD0/0xD1 flags bit 0x20 reports the pending boot panel scan
 constexpr uint8_t feature_bit_pattern_block_read = 13;  // 0x8C reads a pattern file, or a manifest file (idx 0xFF00, 0xFF01), in small framed blocks
+constexpr uint8_t feature_bit_range_byte      = 14;  // the last byte of every display command is a brightness range 0..G6::range_max
+                                                     // (G6PanelProtocol.h), never a duty: 0xFF takes an optional range, 0x08 param[11]
+                                                     // is 0 = stored / 1..7 = range 0..6, 0x88 has a flags byte, 0x32 and 0x3A refuse a
+                                                     // larger byte, 0xDF takes a trigger-edge flags byte, 0x30 turns every output off
 constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
                                                (qwiic_present ? (1u << feature_bit_qwiic_i2c) : 0u) |
                                                (1u << feature_bit_ai_sampler) |
                                                (1u << feature_bit_mode4_input) |
                                                (1u << feature_bit_panel_reply_check) |
-                                               (1u << feature_bit_psram_duty) |
+                                               (1u << feature_bit_psram_range) |
                                                (1u << feature_bit_panel_diag) |
                                                (1u << feature_bit_ai_cal_short_span) |
                                                (1u << feature_bit_panel_tail) |
@@ -289,7 +293,8 @@ constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventor
                                                (1u << feature_bit_panel_bank_windows) |
                                                (1u << feature_bit_panel_identity) |
                                                (1u << feature_bit_boot_scan_flag) |
-                                               (1u << feature_bit_pattern_block_read);
+                                               (1u << feature_bit_pattern_block_read) |
+                                               (1u << feature_bit_range_byte);
 
 // -----------------------------------------------------------------------------
 // SD pattern backend — Modes 2/3/4 load .pat files from the built-in SD slot.
@@ -307,6 +312,7 @@ constexpr char     manifest_txt_path[]              = "/MANIFEST.txt";
 constexpr char     firmware_dir[]                   = "/firmware";
 constexpr char     firmware_path[]                  = "/firmware/panel.bin";
 constexpr uint8_t  firmware_footer_byte_count       = 32;
+constexpr uint8_t  pattern_info_flag_old_file       = 0x01;  // GET_PATTERN_INFO flags: the stored range byte is above G6::range_max
 constexpr uint16_t pattern_max_count                = 256;   // listing capacity
 constexpr uint8_t  pattern_name_byte_count          = 64;    // incl. NUL
 constexpr uint8_t  pattern_header_byte_count        = 18;
@@ -529,6 +535,12 @@ constexpr uint32_t qwiic_i2c_scan_budget_ms   = 500;
 // -----------------------------------------------------------------------------
 
 constexpr uint32_t error_display_hold_ms = 750;  // spec floor is 500 ms
+// Brightness range of the controller's error glyph (the panels' own glyphs
+// use 1). Open point of 2026-12-21, kept in this one place. In the 2P imaging
+// mode no glyph is shown at all: the arena goes dark on an error.
+constexpr uint8_t  error_glyph_range = 1;
+// Range of ALL_ON (0xFF) until a host names one ([02 FF range]); 0 = full.
+constexpr uint8_t  all_on_range_default = 0;
 
 enum ControllerError : uint8_t {
   CE_NONE            = 0,
@@ -543,6 +555,8 @@ enum ControllerError : uint8_t {
   CE_MANIFEST_WRITE_ERROR = 9,   // MANIFEST.bin or MANIFEST.txt write failed
   CE_DISPLAY_ACTIVE       = 10,  // command refused: display is running; stop first
   CE_SD_FORMAT_ERROR      = 11,  // SD.format() failed (purge-memory, 0x8F)
+  CE_OLD_PATTERN          = 12,  // a frame holds a range byte above G6::range_max: a pattern file written
+                                 // for the retired duty byte (rewrite it, or start the trial with a range)
 };
 
 // -----------------------------------------------------------------------------

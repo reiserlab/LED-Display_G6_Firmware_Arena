@@ -38,7 +38,7 @@ bool SpiManager::startFrame(const uint8_t *frame_buf, uint16_t block_byte_count)
   if (block_byte_count != G6::block_byte_count_gs2 &&
       block_byte_count != G6::block_byte_count_gs16 &&
       block_byte_count != G6::block_byte_count_psram &&
-      block_byte_count != G6::block_byte_count_psram_duty) {
+      block_byte_count != G6::block_byte_count_psram_range) {
     return false;
   }
   async_panels_ = ArenaRows::panels();
@@ -417,7 +417,7 @@ void SpiManager::transferFrame(const uint8_t *frame_buf,
   if (block_byte_count != G6::block_byte_count_gs2 &&
       block_byte_count != G6::block_byte_count_gs16 &&
       block_byte_count != G6::block_byte_count_psram &&
-      block_byte_count != G6::block_byte_count_psram_duty) {
+      block_byte_count != G6::block_byte_count_psram_range) {
     return;
   }
   waitFrameDone();  // a non-blocking frame may still be on the wire

@@ -67,7 +67,7 @@ def main():
     rate_before = cmd(t, GET_REFRESH)[:2]
     roles = cmd(t, GET_DIO_ROLE)
     log = Log(a.out or time.strftime("bench-10-10-v2/logs/range-scan_%Y%m%d_%H%M%S.csv"))
-    dark_block = lt.build_block(NORMAL, lt.pack_gray_16(uniform(0), 255))
+    dark_block = lt.build_block(NORMAL, lt.pack_gray_16(uniform(0), 0))   # no lit pixel is dark at any range; a byte above 6 is refused by the controller
     trig_before = [None]
 
     def frame(family, grid, last):

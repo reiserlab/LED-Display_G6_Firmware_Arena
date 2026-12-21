@@ -26,7 +26,7 @@ Sources:
   stream2  host streams 2-level frames with random pixels at the frame rate
   stream16 the same with 16-level frames
   open     open-loop playback of an SD pattern (--pattern N) at the frame rate
-  psram    DISPLAY_PSRAM_INDEX of stored frame 0, re-sent at the refresh rate (5-byte index + duty blocks)
+  psram    DISPLAY_PSRAM_INDEX of stored frame 0, re-sent at the refresh rate (5-byte index + range blocks)
 
 With --cost every cell runs twice, check on and check off, to show what the
 check costs in CPU load.
@@ -57,7 +57,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from tests.commands import (  # noqa: E402
-    ALL_ON_CMD, FEATURE_PANEL_REPLY_CHECK, GET_CONTROLLER_INFO_CMD, GET_FIRMWARE_VERSION_CMD, GET_HEALTH_CMD, GET_PANEL_REPLY_STATS_CMD, GET_REFRESH_RATE_CMD,
+    ALL_ON_CMD, FEATURE_PANEL_REPLY_CHECK, FEATURE_RANGE_BYTE, GET_CONTROLLER_INFO_CMD, GET_FIRMWARE_VERSION_CMD, GET_HEALTH_CMD, GET_PANEL_REPLY_STATS_CMD, GET_REFRESH_RATE_CMD,
     GET_SPI_CLOCK_CMD, DISPLAY_PSRAM_INDEX_CMD, SET_PANEL_REPLY_CHECK_CMD, SET_REFRESH_RATE_CMD, SET_SPI_CLOCK_CMD,
     STOP_DISPLAY_CMD, STREAM_FRAME_CMD, TRIAL_PARAMS_CMD, controller_features,
 )
@@ -81,11 +81,11 @@ def stamp(block: bytearray) -> bytes:
     return bytes(block)
 
 
-def random_frame(rng, panels, levels16, duty):
+def random_frame(rng, panels, levels16, range_byte):
     n, cmd = (203, 0x30) if levels16 else (53, 0x10)
     out = bytearray(b"FR\x00\x00")
     for _ in range(panels):
-        b = bytearray([0x01, cmd]) + bytearray(rng.getrandbits(8) for _ in range(n - 3)) + bytearray([duty])
+        b = bytearray([0x01, cmd]) + bytearray(rng.getrandbits(8) for _ in range(n - 3)) + bytearray([range_byte])
         out += stamp(b)
     return bytes(out)
 
@@ -153,9 +153,9 @@ def run_cell(b, source, mhz, fps, secs, check_on, args, rng):
         b.cmd(TRIAL_PARAMS_CMD, bytes([2]) + struct.pack("<HhHhH", args.pattern, fps, 0, 0, 0), timeout=10.0,
               what="open-loop trial")
     elif source == "psram":
-        b.cmd(DISPLAY_PSRAM_INDEX_CMD, struct.pack("<HB", 0, args.duty), what="PSRAM index")
+        b.cmd(DISPLAY_PSRAM_INDEX_CMD, struct.pack("<HB", 0, args.range), what="PSRAM index")
     if source.startswith("stream"):
-        frames = [random_frame(rng, h0_panels(b), source == "stream16", args.duty) for _ in range(16)]
+        frames = [random_frame(rng, h0_panels(b), source == "stream16", args.range) for _ in range(16)]
         k = 0
         next_health = 1.05
         while (now := time.monotonic() - t0) < secs:
@@ -216,7 +216,7 @@ def main():
     ap.add_argument("--fps", type=ints, default=[100, 200, 300, 400, 500])
     ap.add_argument("--seconds", type=float, default=5.0)
     ap.add_argument("--pattern", type=int, default=0, help="1-based SD pattern for the 'open' source")
-    ap.add_argument("--duty", type=int, default=20, help="duty byte of the streamed random frames")
+    ap.add_argument("--range", type=int, default=4, choices=range(7), help="brightness range byte (0 full, each step half) of the streamed random frames")
     ap.add_argument("--cost", action="store_true", help="run every cell with the check off as well")
     ap.add_argument("--csv", default="")
     ap.add_argument("--seed", type=int, default=1)
@@ -240,6 +240,8 @@ def main():
         v = b.cmd(GET_FIRMWARE_VERSION_CMD)
         if not controller_features(b.cmd(GET_CONTROLLER_INFO_CMD)) & (1 << FEATURE_PANEL_REPLY_CHECK):
             raise SystemExit("this firmware has no panel reply check (0xC2 feature bit 3)")
+        if not controller_features(b.cmd(GET_CONTROLLER_INFO_CMD)) & (1 << FEATURE_RANGE_BYTE):
+            raise SystemExit("this firmware takes a duty, not a range, as the last block byte (0xC2 feature bit 14 is clear)")
         supported = True
         mhz0 = struct.unpack("<H", b.cmd(GET_SPI_CLOCK_CMD)[:2])[0]
         hz0 = struct.unpack("<H", b.cmd(GET_REFRESH_RATE_CMD)[:2])[0]

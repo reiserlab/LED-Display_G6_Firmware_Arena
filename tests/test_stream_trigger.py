@@ -27,7 +27,7 @@ PANEL_COUNT_PER_FRAME     = 40    # 4 rows x 10 cols
 STREAM_FRAME_PREFIX_BYTES = 4     # 'F','R', idx_lo, idx_hi (skipped by transferFrame)
 HEADER_SIZE               = 2     # version byte + cmd byte
 PANEL_SIZE                = 20    # 20x20 pixels
-GS16_PAYLOAD_BYTES        = PANEL_SIZE * PANEL_SIZE // 2 + 1   # 200 nibble bytes + 1 duty = 201
+GS16_PAYLOAD_BYTES        = PANEL_SIZE * PANEL_SIZE // 2 + 1   # 200 nibble bytes + 1 range byte = 201
 GS16_BLOCK_BYTES          = HEADER_SIZE + GS16_PAYLOAD_BYTES   # 203
 GS16_FRAME_BYTES          = STREAM_FRAME_PREFIX_BYTES + PANEL_COUNT_PER_FRAME * GS16_BLOCK_BYTES  # 8124
 
@@ -55,8 +55,8 @@ def _parity_bit(cmd, payload):
     return ones & 1
 
 
-def pack_gray_16(grid, duty):
-    """20x20 grid of 0..15 -> 200 nibble bytes (2 px/byte, even px = high nibble) + duty."""
+def pack_gray_16(grid, range_byte):
+    """20x20 grid of 0..15 -> 200 nibble bytes (2 px/byte, even px = high nibble) + the brightness range (0 to 6)."""
     out = bytearray(GS16_PAYLOAD_BYTES)
     pixel = 0
     for i in range(PANEL_SIZE):
@@ -68,7 +68,7 @@ def pack_gray_16(grid, duty):
             else:
                 out[byte] = (out[byte] & 0xF0) | v
             pixel += 1
-    out[-1] = duty & 0xFF
+    out[-1] = range_byte & 0xFF
     return bytes(out)
 
 
@@ -78,12 +78,12 @@ def build_block(cmd_id, payload):
     return bytes([header, cmd_id]) + payload
 
 
-def build_stream_command(cmd_id, grid, duty):
+def build_stream_command(cmd_id, grid, range_byte):
     """Full opcode-first STREAM_FRAME wire command: [0x32, len_lo, len_hi, prefix, 20 blocks].
 
     Not length-prefixed like standard commands — mirrors SET_PATTERN_FILE (0x85).
     """
-    payload = pack_gray_16(grid, duty)
+    payload = pack_gray_16(grid, range_byte)
     block = build_block(cmd_id, payload)
     assert len(block) == GS16_BLOCK_BYTES, (len(block), GS16_BLOCK_BYTES)
     prefix = bytes([ord('F'), ord('R'), 0, 0])
@@ -119,9 +119,9 @@ def make_grid(name, level=15):
     return g
 
 
-def _stream(transport, cmd_id, grid, duty):
+def _stream(transport, cmd_id, grid, range_byte):
     """Send a STREAM_FRAME command and return the parsed ack tuple."""
-    transport._send(build_stream_command(cmd_id, grid, duty))
+    transport._send(build_stream_command(cmd_id, grid, range_byte))
     raw = transport._recv_raw(timeout=4.0)   # longer: 8124-byte frame + SPI fan-out to 40 panels
     return parse_response(raw)
 
@@ -135,7 +135,7 @@ _ALL_ON_GRID = make_grid("all_on")
 # ---------------------------------------------------------------------------
 def test_stream_gated_acks(transport):
     """STREAM_FRAME with per-panel GATED (0x33) cmd returns status=0."""
-    st, echo, _, _ = _stream(transport, PANEL_CMD_GS16_GATED, _ALL_ON_GRID, 255)
+    st, echo, _, _ = _stream(transport, PANEL_CMD_GS16_GATED, _ALL_ON_GRID, 0)
     transport.command(STOP_DISPLAY_CMD)   # stop continuous retransmit; leave arena idle
     transport.command(ALL_OFF_CMD)
     assert st == 0
@@ -144,7 +144,7 @@ def test_stream_gated_acks(transport):
 
 def test_stream_triggered_acks(transport):
     """STREAM_FRAME with per-panel TRIGGERED (0x32) cmd returns status=0."""
-    st, echo, _, _ = _stream(transport, PANEL_CMD_GS16_TRIGGERED, _ALL_ON_GRID, 80)
+    st, echo, _, _ = _stream(transport, PANEL_CMD_GS16_TRIGGERED, _ALL_ON_GRID, 2)
     transport.command(STOP_DISPLAY_CMD)   # required: stop retransmit so EINT row counter isn't reset mid-frame
     assert st == 0
     assert echo == STREAM_FRAME_CMD

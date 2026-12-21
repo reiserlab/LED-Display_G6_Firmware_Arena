@@ -278,7 +278,7 @@ void clearCounters() {
 void expectFrame(const uint8_t *blocks, uint8_t panels, uint16_t block_byte_count) {
   if (panels > kPanels) panels = kPanels;
   const uint8_t kind = (block_byte_count == G6::block_byte_count_psram ||
-                        block_byte_count == G6::block_byte_count_psram_duty) ? KIND_PSRAM : KIND_PIXELS;
+                        block_byte_count == G6::block_byte_count_psram_range) ? KIND_PSRAM : KIND_PIXELS;
   for (uint8_t i = 0; i < panels; ++i, blocks += block_byte_count) {
     // The panel computes its check byte with the header's parity bit cleared.
     const uint8_t version = (uint8_t)(blocks[0] & 0x7F);

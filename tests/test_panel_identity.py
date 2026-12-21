@@ -65,9 +65,14 @@ def test_parse_pages():
     trig = bytes.fromhex("02 07 00 3408 280a 1c0c 100e 00 3408 280a 1c0c 100e")
     t = ident.parse_trig_page(trig)
     assert t.active_ns == t.stored_ns == (2100, 2600, 3100, 3600) and t.stored_valid and not t.derived
+    assert (t.active_edge, t.stored_edge) == (0, 0)
+    rising = bytes.fromhex("02 07 01 3408 280a 1c0c 100e 01 3408 280a 1c0c 100e")
+    t = ident.parse_trig_page(rising)
+    assert (t.active_edge, t.stored_edge) == (ident.TRIG_EDGE_RISING, ident.TRIG_EDGE_RISING) and t.stored_valid
     derived = bytes.fromhex("02 09 00 070a e40c f714 b70e ff 0000 0000 0000 0000")
     t = ident.parse_trig_page(derived)
     assert t.derived and t.stored_ns is None and t.active_ns == (2567, 3300, 5367, 3767)
+    assert (t.active_edge, t.stored_edge) == (0, None)
     info = bytes.fromhex("03 03 b3ea0a711f247dd4 0500 d2040000 7a26 9057")
     i = ident.parse_identity_page(info)
     assert i.chip_id.hex() == "b3ea0a711f247dd4" and i.label == (5, 1234, 9850) and i.config == 0x5790
@@ -80,6 +85,10 @@ def test_parse_pages():
 
 def test_builders_and_summary():
     assert ident.build_set_trig(3, 5, 1, GOOD) == bytes.fromhex("03 05 01 d007 c409 b80b ac0d")
+    assert ident.build_set_trig(3, 5, 1, GOOD, edge=0) == bytes.fromhex("03 05 01 d007 c409 b80b ac0d 00")
+    assert ident.build_set_trig(3, 5, 1, GOOD, edge=1) == bytes.fromhex("03 05 01 d007 c409 b80b ac0d 01")
+    with pytest.raises(ValueError):
+        ident.build_set_trig(3, 5, 1, GOOD, edge=2)
     assert ident.build_set_info(3, 3, 1, (5, 1234, 9850)) == bytes.fromhex("03 03 01 0500 d2040000 7a26")
     s = ident.parse_summary(bytes([1, 1, 20, 20, 3, 0, 0x10, 0x27, 0, 0]))
     assert s.done and not s.active and (s.count, s.full, s.sweep_id, s.age_ms) == (20, 20, 3, 10000)
@@ -126,7 +135,7 @@ def _wait_idle(transport, timeout=120.0):
 def _dim_frame(transport):
     """Light every panel at gray level 1 (a few tens of mA): the display is then not stopped."""
     n = _panels(transport)
-    block = build_block(0x31, pack_gray_16([[1] * 20 for _ in range(20)], 255))
+    block = build_block(0x31, pack_gray_16([[1] * 20 for _ in range(20)], 0))
     frame = b"FR\x00\x00" + block * n
     transport._send(bytes([STREAM_FRAME_CMD, len(frame) & 0xFF, len(frame) >> 8]) + frame)
     st, echo, payload, _ = parse_response(transport._recv_raw(timeout=4.0))
@@ -167,8 +176,8 @@ def _set(transport, opcode, args):
     return r
 
 
-def _set_trig(transport, panel, action, windows=(0, 0, 0, 0)):
-    return _set(transport, SET_PANEL_TRIG_WINDOWS_CMD, ident.build_set_trig(panel, panel, action, windows))
+def _set_trig(transport, panel, action, windows=(0, 0, 0, 0), edge=None):
+    return _set(transport, SET_PANEL_TRIG_WINDOWS_CMD, ident.build_set_trig(panel, panel, action, windows, edge))
 
 
 def _set_info(transport, panel, action, label=(0, 0, 0)):
@@ -180,7 +189,7 @@ def _restore_session_trig(transport, panel, before):
     if before.derived:   # nothing stored (asserted by the caller): the erase only drops the session table
         r = _set_trig(transport, panel, bank.ACTION_ERASE)
     else:
-        r = _set_trig(transport, panel, bank.ACTION_APPLY, before.active_ns)
+        r = _set_trig(transport, panel, bank.ACTION_APPLY, before.active_ns, before.active_edge)
     assert r.all_ok, r.failed()
     assert _trig(transport, panel) == before
 
@@ -188,7 +197,7 @@ def _restore_session_trig(transport, panel, before):
 def _restore_trig(transport, panel, before):
     """After a store or erase (G6_ID_STORE=1): the stored record first (or none), then what was active."""
     if before.stored_valid:
-        r = _set_trig(transport, panel, bank.ACTION_STORE, before.stored_ns)
+        r = _set_trig(transport, panel, bank.ACTION_STORE, before.stored_ns, before.stored_edge)
     else:
         r = _set_trig(transport, panel, bank.ACTION_ERASE)
     assert r.all_ok, r.failed()
@@ -240,7 +249,7 @@ def test_refused_while_the_display_runs(stopped):
 @pytest.mark.parametrize("opcode,payload,expect", [
     (SET_PANEL_TRIG_WINDOWS_CMD, b"", b"Expected [0C DF"),
     (SET_PANEL_TRIG_WINDOWS_CMD, bytes(10), b"Expected [0C DF"),
-    (SET_PANEL_TRIG_WINDOWS_CMD, bytes(12), b"Expected [0C DF"),
+    (SET_PANEL_TRIG_WINDOWS_CMD, bytes(13), b"Expected [0C DF"),
     (SET_PANEL_INFO_CMD, b"", b"Expected [0C D9"),
     (SET_PANEL_INFO_CMD, bytes(12), b"Expected [0C D9"),
     (GET_PANEL_IDENTITY_CMD, bytes([1, 0]), b"Expected [01 DE]"),
