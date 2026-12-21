@@ -3,6 +3,8 @@
 
   /opt/homebrew/bin/python3.14 bench-10-10-v2/ad3_trigger.py 8000          0 to 5 V, 50 %, until Ctrl-C or kill
   /opt/homebrew/bin/python3.14 bench-10-10-v2/ad3_trigger.py 8000 3.3      high level 3.3 V
+  /opt/homebrew/bin/python3.14 bench-10-10-v2/ad3_trigger.py high [5]     steady high level (a gate held HIGH)
+  /opt/homebrew/bin/python3.14 bench-10-10-v2/ad3_trigger.py low          steady 0 V (a gate held LOW)
   /opt/homebrew/bin/python3.14 bench-10-10-v2/ad3_trigger.py off
 
 The output runs only while this program holds the device open (the "keep running on close" setting did not keep
@@ -22,7 +24,9 @@ def main():
     high = float(sys.argv[2]) if len(sys.argv) > 2 else 5.0
     if not 0 < high <= 5.0:
         raise SystemExit("high level must be above 0 and at most 5 V (the input is a 5 V logic input)")
-    if arg != "off" and not 0 < float(arg) <= 1e6:
+    if arg in ("high", "low"):
+        pass
+    elif arg != "off" and not 0 < float(arg) <= 1e6:
         raise SystemExit("frequency must be above 0 and at most 1 MHz")
     hdwf = ctypes.c_int()
     dwf.FDwfDeviceOpen(ctypes.c_int(-1), ctypes.byref(hdwf))
@@ -43,6 +47,20 @@ def main():
         must(dwf.FDwfAnalogOutConfigure(hdwf, ch, ctypes.c_int(0)), "AnalogOutConfigure")
         must(dwf.FDwfAnalogOutNodeEnableSet(hdwf, ch, node, ctypes.c_int(0)), "AnalogOutNodeEnableSet")
         print("W1 off")
+    elif arg in ("high", "low"):
+        level = high if arg == "high" else 0.0
+        must(dwf.FDwfAnalogOutNodeEnableSet(hdwf, ch, node, ctypes.c_int(1)), "AnalogOutNodeEnableSet")
+        must(dwf.FDwfAnalogOutNodeFunctionSet(hdwf, ch, node, ctypes.c_ubyte(0)), "AnalogOutNodeFunctionSet")          # DC
+        must(dwf.FDwfAnalogOutNodeOffsetSet(hdwf, ch, node, ctypes.c_double(level)), "AnalogOutNodeOffsetSet")
+        must(dwf.FDwfAnalogOutConfigure(hdwf, ch, ctypes.c_int(1)), "AnalogOutConfigure")
+        print(f"W1: DC {level:g} V, until this program is stopped", flush=True)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        try:
+            while True:
+                time.sleep(1)
+        except (KeyboardInterrupt, SystemExit):
+            dwf.FDwfAnalogOutConfigure(hdwf, ch, ctypes.c_int(0))
+            print("W1 off")
     else:
         hz = float(arg)
         must(dwf.FDwfAnalogOutNodeEnableSet(hdwf, ch, node, ctypes.c_int(1)), "AnalogOutNodeEnableSet")

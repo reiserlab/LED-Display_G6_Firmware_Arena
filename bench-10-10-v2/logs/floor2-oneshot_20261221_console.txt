@@ -1,0 +1,102 @@
+-> bench-10-10-v2/logs/floor2-oneshot_20261221.jsonl
+O1  One-shot 200 /s range 0 level 15             step 4  25.8 % FS    200 /s (0 late)  VIS    0.18565 net    16912  ch 0.1571 0.114 0.1595 0.1164  net 14312 10382 14527 10602  dark VIS 0/0
+O1  One-shot 200 /s range 0 level 1              step 4   1.7 % FS    200 /s (1 late)  VIS   0.012514 net     1140  ch 0.01067 0.007651 0.01074 0.007805  net 972 697 978 711  dark VIS 0/0
+O1  One-shot 200 /s range 1 level 15             step 5  53.3 % FS    200 /s (0 late)  VIS   0.095873 net    34934  ch 0.0816 0.05969 0.08422 0.06229  net 29734 21750 30688 22697  dark VIS 2/2
+O1  One-shot 200 /s range 1 level 1              step 5   3.5 % FS    200 /s (0 late)  VIS  0.0062183 net     2266  ch 0.005286 0.003826 0.00535 0.0039  net 1926 1394 1950 1421  dark VIS 2/2
+O1  One-shot 200 /s range 2 level 15             step 5  26.5 % FS    200 /s (0 late)  VIS    0.04752 net    17315  ch 0.04075 0.02973 0.04106 0.03035  net 14848 10834 14960 11058  dark VIS 3/147
+O1  One-shot 200 /s range 2 level 1              step 5   2.3 % FS    200 /s (0 late)  VIS  0.0028226 net     1028  ch 0.002733 0.001968 0.00268 0.001501  net 996 717 976 547  dark VIS 391/3
+O1  One-shot 200 /s range 3 level 15             step 5  13.4 % FS    200 /s (0 late)  VIS   0.024129 net     8792  ch 0.02034 0.01491 0.02076 0.01511  net 7410 5434 7566 5508  dark VIS 3/3
+O1  One-shot 200 /s range 3 level 1              step 5   0.9 % FS    200 /s (0 late)  VIS  0.0016128 net      588  ch 0.001378 0.000999 0.001378 0.000999  net 502 364 502 364  dark VIS 3/3
+O1  One-shot 200 /s range 4 level 15             step 5   6.5 % FS    200 /s (1 late)  VIS   0.011685 net     4258  ch 0.008885 0.007227 0.0103 0.007349  net 3238 2634 3752 2678  dark VIS 3/3
+O1  One-shot 200 /s range 4 level 1              step 5   0.4 % FS    200 /s (1 late)  VIS 0.00079313 net      289  ch 0.0006641 0.000494 0.0006751 0.0004803  net 242 180 246 175  dark VIS 3/3
+O1  One-shot 400 /s range 0 level 15             step 4  51.6 % FS    400 /s (17 late)  VIS    0.37106 net    33802  ch 0.3148 0.2284 0.318 0.2333  net 28679 20804 28969 21254  dark VIS 1/1
+O1  One-shot 400 /s range 4 level 15             step 5  13.0 % FS    400 /s (6 late)  VIS   0.023342 net     8506  ch 0.01779 0.01449 0.02051 0.01474  net 6482 5280 7474 5370  dark VIS 4/4
+O1  panels: checksums [15657, 22416], scan_faults 0, queue_drops 0, errors_shown {'3': 1}
+cleanup done: all-off, refresh and display mode restored
+-> bench-10-10-v2/logs/floor2-oneshot_20261221.jsonl
+O6  panel 3 scan_faults 0; changes against O1: panel 3 errors_shown 1 -> 0
+O2  One-shot 200 /s range 0 level 15             step 4  25.8 % FS    200 /s (0 late)  VIS    0.18543 net    16891  ch 0.157 0.114 0.159 0.1164  net 14300 10388 14486 10607  dark VIS 1/1
+O2  One-shot 200 /s range 0 level 1              step 4   1.7 % FS    200 /s (0 late)  VIS    0.01248 net     1137  ch 0.01056 0.007651 0.01071 0.007805  net 962 697 976 711  dark VIS 1/1
+O2  One-shot 200 /s range 1 level 15             step 5  53.3 % FS    200 /s (2 late)  VIS   0.095764 net    34895  ch 0.08144 0.05974 0.08407 0.06221  net 29674 21767 30632 22668  dark VIS 5/5
+O2  One-shot 200 /s range 1 level 1              step 5   3.5 % FS    200 /s (0 late)  VIS  0.0062101 net     2263  ch 0.005246 0.003826 0.005346 0.003903  net 1912 1394 1948 1422  dark VIS 5/5
+O2  One-shot 200 /s range 2 level 15             step 5  26.6 % FS    200 /s (1 late)  VIS   0.047762 net    17403  ch 0.04075 0.02982 0.04104 0.03038  net 14848 10864 14954 11068  dark VIS 5/6
+O2  One-shot 200 /s range 2 level 1              step 5   1.8 % FS    200 /s (0 late)  VIS  0.0031757 net     1157  ch 0.002711 0.001973 0.002709 0.001994  net 988 719 987 726  dark VIS 6/5
+O2  One-shot 200 /s range 3 level 15             step 5  13.5 % FS    200 /s (0 late)  VIS   0.024217 net     8824  ch 0.02038 0.01502 0.02081 0.01514  net 7427 5472 7583 5518  dark VIS 6/6
+O2  One-shot 200 /s range 3 level 1              step 5   0.9 % FS    200 /s (0 late)  VIS  0.0016164 net      589  ch 0.001367 0.001002 0.00138 0.001002  net 498 365 503 365  dark VIS 6/6
+O2  One-shot 200 /s range 4 level 15             step 5   6.5 % FS    200 /s (0 late)  VIS   0.011739 net     4277  ch 0.008822 0.007295 0.01035 0.007396  net 3214 2658 3770 2695  dark VIS 6/6
+O2  One-shot 200 /s range 4 level 1              step 5   0.4 % FS    200 /s (0 late)  VIS 0.00077758 net      283  ch 0.0005942 0.0004885 0.0006779 0.0004858  net 216 178 247 177  dark VIS 7/7
+O2  One-shot 400 /s range 0 level 15             step 4  51.8 % FS    400 /s (5 late)  VIS    0.37207 net    33894  ch 0.315 0.2286 0.3195 0.2332  net 28698 20822 29106 21246  dark VIS 1/2
+O2  One-shot 400 /s range 4 level 15             step 5  13.1 % FS    400 /s (9 late)  VIS   0.023463 net     8550  ch 0.01767 0.01461 0.02065 0.01482  net 6439 5325 7523 5398  dark VIS 7/7
+O2  200_r0_L15   of O1: vis 0.9988 F1_405 0.9991 FZ_450 1.0007 FXL_600 0.9971 F6_640 1.0005
+O2  200_r0_L1    of O1: vis 0.9972 F1_405 0.9897 FZ_450 1.0000 FXL_600 0.9980 F6_640 1.0000
+O2  200_r1_L15   of O1: vis 0.9989 F1_405 0.9980 FZ_450 1.0008 FXL_600 0.9982 F6_640 0.9987
+O2  200_r1_L1    of O1: vis 0.9987 F1_405 0.9925 FZ_450 1.0000 FXL_600 0.9992 F6_640 1.0007
+O2  200_r2_L15   of O1: vis 1.0051 F1_405 1.0000 FZ_450 1.0028 FXL_600 0.9996 F6_640 1.0009
+O2  200_r2_L1    of O1: vis 1.1251 F1_405 0.9920 FZ_450 1.0028 FXL_600 1.0108 F6_640 1.3282  OUTSIDE 2 %: ['vis', 'F6_640']
+O2  200_r3_L15   of O1: vis 1.0037 F1_405 1.0022 FZ_450 1.0069 FXL_600 1.0023 F6_640 1.0020
+O2  200_r3_L1    of O1: vis 1.0023 F1_405 0.9920 FZ_450 1.0027 FXL_600 1.0020 F6_640 1.0027
+O2  200_r4_L15   of O1: vis 1.0046 F1_405 0.9929 FZ_450 1.0093 FXL_600 1.0048 F6_640 1.0063
+O2  200_r4_L1    of O1: vis 0.9804 F1_405 0.8946 FZ_450 0.9889 FXL_600 1.0041 F6_640 1.0114  OUTSIDE 2 %: ['F1_405']
+O2  400_r0_L15   of O1: vis 1.0027 F1_405 1.0007 FZ_450 1.0008 FXL_600 1.0047 F6_640 0.9996
+O2  400_r4_L15   of O1: vis 1.0052 F1_405 0.9933 FZ_450 1.0086 FXL_600 1.0066 F6_640 1.0052
+STOP RULE: ["O2 200_r2_L1 ['vis', 'F6_640']", "O2 200_r4_L1 ['F1_405']"]
+cleanup done: all-off, refresh and display mode restored
+-> bench-10-10-v2/logs/floor2-oneshot_20261221.jsonl
+O3  One-shot 200 /s range 5 level 15             step 5   3.2 % FS    200 /s (0 late)  VIS  0.0057496 net     2095  ch 0.004719 0.003785 0.00478 0.003247  net 1719 1379 1742 1183  dark VIS 6/8
+     level 15/15 of level 15: 1.0000 (net VIS counts 2095)
+O3  One-shot 200 /s range 5 level 8              step 5   1.7 % FS    200 /s (2 late)  VIS  0.0030838 net     1124  ch 0.00255 0.002034 0.002557 0.001732  net 929 741 932 631  dark VIS 8/8
+     level 8/15 of level 15: 1.0056 (net VIS counts 1124)
+O3  One-shot 200 /s range 5 level 4              step 5   0.9 % FS    200 /s (1 late)  VIS  0.0015416 net      562  ch 0.001283 0.001018 0.001271 0.0008617  net 467 371 463 314  dark VIS 8/8
+     level 4/15 of level 15: 1.0054 (net VIS counts 562)
+O3  One-shot 200 /s range 5 level 2              step 5   0.4 % FS    200 /s (0 late)  VIS  0.0007634 net      278  ch 0.0006385 0.0005105 0.0006285 0.0004226  net 233 186 229 154  dark VIS 9/9
+     level 2/15 of level 15: 0.9958 (net VIS counts 278)
+O3  One-shot 200 /s range 5 level 1              step 5   0.2 % FS    200 /s (2 late)  VIS 0.00037598 net      137  ch 0.0003129 0.0002539 0.0003074 0.0002058  net 114 92 112 75  dark VIS 9/9
+     level 1/15 of level 15: 0.9809 (net VIS counts 137)
+O3  One-shot 400 /s range 5 level 15             step 5   6.4 % FS    400 /s (10 late)  VIS   0.011537 net     4204  ch 0.009481 0.007594 0.009589 0.006509  net 3455 2767 3494 2372  dark VIS 9/10
+     level 15/15 of level 15: 1.0000 (net VIS counts 4204)
+O3  One-shot 400 /s range 5 level 1              step 5   0.4 % FS    400 /s (21 late)  VIS 0.00075593 net      275  ch 0.0006312 0.0005077 0.0006161 0.0004171  net 230 185 224 152  dark VIS 10/10
+     level 1/15 of level 15: 0.9828 (net VIS counts 275)
+     range 5: 400 / 200 at level 15 2.0065, level 1 2.0105
+     range 5 x 32 against range 0 (O1): vis 0.991 F1_405 0.961 FZ_450 1.063 FXL_600 0.959 F6_640 0.893
+O3  One-shot 200 /s range 6 level 15             step 5   1.7 % FS    200 /s (1 late)  VIS  0.0030818 net     1123  ch 0.00282 0.00175 0.002629 0.002238  net 1028 638 958 816  dark VIS 10/11
+     level 15/15 of level 15: 1.0000 (net VIS counts 1123)
+O3  One-shot 200 /s range 6 level 8              step 5   0.9 % FS    200 /s (2 late)  VIS  0.0016511 net      602  ch 0.001532 0.0009422 0.001401 0.00119  net 558 343 510 434  dark VIS 11/12
+     level 8/15 of level 15: 1.0045 (net VIS counts 602)
+O3  One-shot 200 /s range 6 level 4              step 5   0.5 % FS    200 /s (0 late)  VIS 0.00082332 net      300  ch 0.0007721 0.000472 0.0006943 0.00059  net 281 172 253 215  dark VIS 12/12
+     level 4/15 of level 15: 1.0018 (net VIS counts 300)
+O3  One-shot 200 /s range 6 level 2              step 5   0.2 % FS    200 /s (0 late)  VIS 0.00040663 net      148  ch 0.0003842 0.000236 0.0003389 0.0002886  net 140 86 124 105  dark VIS 12/13
+     level 2/15 of level 15: 0.9896 (net VIS counts 148)
+O3  One-shot 200 /s range 6 level 1              step 5   0.1 % FS    200 /s (0 late)  VIS 0.00019744 net       72  ch 0.0001894 0.0001171 0.0001633 0.00014  net 69 43 60 51  dark VIS 13/14
+     level 1/15 of level 15: 0.9610 (net VIS counts 72)
+O3  One-shot 400 /s range 6 level 15             step 5   3.5 % FS    400 /s (8 late)  VIS  0.0061831 net     2253  ch 0.005663 0.003516 0.005275 0.004489  net 2064 1281 1922 1636  dark VIS 14/14
+     level 15/15 of level 15: 1.0000 (net VIS counts 2253)
+O3  One-shot 400 /s range 6 level 1              step 5   0.2 % FS    400 /s (10 late)  VIS 0.00039839 net      145  ch 0.000376 0.0002328 0.0003298 0.0002827  net 137 85 120 103  dark VIS 15/15
+     level 1/15 of level 15: 0.9665 (net VIS counts 145)
+     range 6: 400 / 200 at level 15 2.0063, level 1 2.0178
+     range 6 x 64 against range 0 (O1): vis 1.062 F1_405 1.149 FZ_450 0.983 FXL_600 1.055 F6_640 1.231
+O4  One-shot 200 /s level 15 last byte 7, expect dark step 5   0.0 % FS    200 /s (1 late)  VIS          0 net        0  ch 0 0 0 -2.744e-06  net 0 0 0 -1  dark VIS 15/15
+O4  One-shot 200 /s level 15 last byte 255, expect dark step 5   0.7 % FS    200 /s (0 late)  VIS 0.00018479 net       67  ch 0 5.489e-05 0.0003883 5.489e-06  net 0 20 142 2  dark VIS 283/430
+O5  still pattern 0 range 0                      step 4  13.3 % FS    200 /s (0 late)  VIS    0.09444 net     8603  ch 0.08044 0.05768 0.08171 0.0591  net 7328 5254 7444 5384  dark VIS 107/106
+O5  still pattern 1 range 0                      step 4  13.5 % FS    200 /s (0 late)  VIS   0.095624 net     8711  ch 0.0812 0.05876 0.08154 0.0595  net 7397 5352 7428 5420  dark VIS 106/105
+O5  two patterns in turn range 0                 step 4  13.4 % FS    200 /s (0 late)  VIS   0.095027 net     8656  ch 0.08082 0.05822 0.08158 0.05932  net 7362 5304 7432 5404  dark VIS 105/104
+     range 0: two in turn / mean of the stills = 1.0000
+O5  still pattern 0 range 5                      step 5   2.3 % FS    200 /s (1 late)  VIS  0.0029223 net     1065  ch 0.002464 0.00191 0.002438 0.001647  net 898 696 888 600  dark VIS 417/414
+O5  still pattern 1 range 5                      step 5   2.3 % FS    200 /s (0 late)  VIS  0.0029786 net     1085  ch 0.002503 0.001976 0.00244 0.001662  net 912 720 889 606  dark VIS 414/412
+cleanup done: all-off, refresh and display mode restored
+Traceback (most recent call last):
+  File "/Users/reiserm/Documents/GitHub/LED-Display_G6_Firmware_Arena/.claude/worktrees/panel-trig-identity/bench-10-10-v2/floor2_oneshot.py", line 232, in <module>
+    main()
+    ~~~~^^
+  File "/Users/reiserm/Documents/GitHub/LED-Display_G6_Firmware_Arena/.claude/worktrees/panel-trig-identity/bench-10-10-v2/floor2_oneshot.py", line 206, in main
+    two = reading("O5", f"two patterns in turn range {rg}", [frame(pattern(0), rg), frame(pattern(1), rg)], 200, stp, range=rg)["net"]["vis"]
+          ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/reiserm/Documents/GitHub/LED-Display_G6_Firmware_Arena/.claude/worktrees/panel-trig-identity/bench-10-10-v2/floor2_oneshot.py", line 114, in reading
+    lits = [lit_read(frames, fps) for _ in range(reads)]
+            ~~~~~~~~^^^^^^^^^^^^^
+  File "/Users/reiserm/Documents/GitHub/LED-Display_G6_Firmware_Arena/.claude/worktrees/panel-trig-identity/bench-10-10-v2/floor2_oneshot.py", line 90, in lit_read
+    time.sleep(wait)
+    ~~~~~~~~~~^^^^^^
+KeyboardInterrupt
+-> bench-10-10-v2/logs/floor2-oneshot_20261221.jsonl
+O6  panel 3 scan_faults 0; changes against O1: panel 3 errors_shown 1 -> 0
+cleanup done: all-off, refresh and display mode restored
