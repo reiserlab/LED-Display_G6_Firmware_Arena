@@ -15,6 +15,7 @@ from .commands import (
     ALL_OFF_CMD,
     ALL_ON_CMD,
     G6_VERIFY_PANEL_CMD,
+    FEATURE_BOOT_SCAN_FLAG,
     FEATURE_PANEL_INVENTORY,
     GET_CONTROLLER_INFO_CMD,
     GET_FIRMWARE_INFO_CMD,
@@ -32,6 +33,7 @@ FLAG_FP_VALID = 0x02
 FLAG_FP_IN_PROGRESS = 0x04
 FLAG_REF_PRESENT = 0x08
 FLAG_FP_PREFIX = 0x10
+FLAG_BOOT_SCAN_PENDING = 0x20
 
 ABSENT, PRESENT, FW_MATCH, FW_DIFFERS, FW_NO_REF, FW_FAILED = 1, 2, 3, 4, 5, 6
 FINGERPRINTED = {FW_MATCH, FW_DIFFERS, FW_NO_REF}
@@ -53,8 +55,8 @@ def _parse_page(st, payload):
     return st, hdr, entries
 
 
-def read_page(transport, first=0):
-    st, echo, payload, _ = transport.command(GET_PANEL_INVENTORY_CMD, bytes([first]))
+def read_page(transport, first=0, timeout=1.0):
+    st, echo, payload, _ = transport.command(GET_PANEL_INVENTORY_CMD, bytes([first]), timeout=timeout)
     assert echo == GET_PANEL_INVENTORY_CMD
     return _parse_page(st, payload)
 
@@ -198,7 +200,7 @@ def _reconnect_after_reset(transport, first_cmd, deadline_s=20.0):
     processes. The controller answers nothing until setup() ends (~4 s on the 2x10), so probes
     sent before that are answered late; those replies are drained afterwards so the transport
     stays in sync (a stale reply would otherwise shift every later echo by one)."""
-    transport.close()
+    transport.close()  # tolerates a CDC node that the reset already removed
     time.sleep(0.5)
     deadline = time.monotonic() + deadline_s
     while True:
@@ -218,10 +220,12 @@ def _reconnect_after_reset(transport, first_cmd, deadline_s=20.0):
         time.sleep(0.2)
     time.sleep(0.5)  # late replies to the probes that timed out arrive now
     transport._ser.reset_input_buffer()
-    st, echo, _, _ = transport.command(GET_CONTROLLER_INFO_CMD)
+    # 4 s: the boot presence scan or a fingerprint step can hold a reply for seconds here.
+    st, echo, _, _ = transport.command(GET_CONTROLLER_INFO_CMD, timeout=4.0)
     assert st == 0 and echo == GET_CONTROLLER_INFO_CMD, "transport out of sync after reset"
 
 
+@pytest.mark.serial_only  # the reset helper reopens the USB CDC port
 def test_display_started_before_boot_scan_cancels_it(transport, display_off):
     """A display the host starts before the 3.5 s late boot step must cancel the boot scan —
     otherwise the scan lands in the display's first inter-trial ALL_OFF and delays the next
@@ -242,8 +246,109 @@ def test_display_started_before_boot_scan_cancels_it(transport, display_off):
     st, hdr, _ = read_page(transport)
     assert st == 0
     assert not hdr["flags"] & FLAG_PRESENCE_VALID, "boot scan ran after the display started"
+    assert not hdr["flags"] & FLAG_BOOT_SCAN_PENDING, "a cancelled boot scan must not stay pending"
     st, hdr, _ = scan(transport, 0)
     assert st == 0 and hdr["flags"] & FLAG_PRESENCE_VALID, "host rescan must still work"
+    assert not hdr["flags"] & FLAG_BOOT_SCAN_PENDING, "0xD0 reply: a cancelled boot scan must not stay pending"
+
+
+@pytest.mark.serial_only  # the reset helper reopens the USB CDC port
+def test_short_display_inside_the_retry_wait_cancels_the_retry(transport, display_off):
+    """The cancel is latched: a display that starts AND ends while the boot scan's retry is
+    still waiting must cancel it. Otherwise the retry runs in the gap before the next
+    trial. Needs an arena whose first boot scan leaves the retry due. ~15 s."""
+    st, _, payload, _ = transport.command(SYSTEM_RESET_CMD)
+    assert st == 0 and bytes(payload) == b"rebooting"
+    _reconnect_after_reset(transport, ALL_OFF_CMD)
+    # Wait for the first boot scan: still pending and no presence yet means it has not run.
+    # 4 s per command: the boot scan or a fingerprint step can hold a reply for seconds.
+    deadline = time.monotonic() + 8.0
+    while True:
+        st, hdr, _ = read_page(transport, timeout=4.0)
+        assert st == 0
+        waiting = hdr["flags"] & FLAG_BOOT_SCAN_PENDING and not hdr["flags"] & FLAG_PRESENCE_VALID
+        if not waiting or time.monotonic() > deadline:
+            break
+        time.sleep(0.2)
+    if not (hdr["flags"] & FLAG_BOOT_SCAN_PENDING and hdr["flags"] & FLAG_PRESENCE_VALID):
+        pytest.skip("no retry is waiting on this arena (the first boot scan found every panel)")
+    first_scan_id = hdr["scan_id"]  # the scan that left the retry due; the retry would change it
+    try:
+        assert transport.command(ALL_ON_CMD, timeout=4.0)[0] == 0
+        time.sleep(0.3)
+    finally:
+        st_off = transport.command(ALL_OFF_CMD, timeout=4.0)[0]
+    assert st_off == 0
+    st, hdr, _ = read_page(transport, timeout=4.0)
+    assert st == 0
+    assert hdr["scan_id"] == first_scan_id, "the retry ran before or during the short display"
+    assert not hdr["flags"] & FLAG_BOOT_SCAN_PENDING, "a short display did not cancel the waiting retry"
+    time.sleep(5.0)  # past the 4 s retry interval
+    st, hdr, _ = read_page(transport, timeout=4.0)
+    assert st == 0
+    assert hdr["scan_id"] == first_scan_id, "the retry ran after a display had cancelled it"
+    assert not hdr["flags"] & FLAG_BOOT_SCAN_PENDING
+
+
+def test_boot_scan_flag_feature_bit(transport):
+    st, _, payload, _ = transport.command(GET_CONTROLLER_INFO_CMD)
+    assert st == 0
+    assert controller_features(payload) & (1 << FEATURE_BOOT_SCAN_FLAG)
+
+
+@pytest.mark.serial_only  # the reset helper reopens the USB CDC port
+def test_boot_scan_pending_marks_the_slow_start(transport, display_off):
+    """After a reset the boot blank + presence scan (and its one retry when panels are
+    absent) stall replies. Flags bit 0x20 must stay set until the last of them has run.
+    Checked on its own, not together with fp_in_progress: once the bit has cleared it may
+    not come back and scan_id may not change (a scan after that is an unflagged retry).
+    Then, with the sweep done too, no reply may be slow for 8 s. ~20 s."""
+    st, _, payload, _ = transport.command(SYSTEM_RESET_CMD)
+    assert st == 0 and bytes(payload) == b"rebooting"
+    _reconnect_after_reset(transport, ALL_OFF_CMD)
+    start_deadline = time.monotonic() + 30.0  # to become ready; the 8 s watch has its own clock
+    saw_pending = False
+    scan_id_at_clear = None  # set when the pending bit is first seen clear
+    retry_due_scan_id = None  # scan_id of a finished boot scan that left the retry due
+    ready_at = None
+    while True:
+        t = time.monotonic()
+        st, echo, payload, _ = transport.command(GET_PANEL_INVENTORY_CMD, bytes([0]), timeout=4.0)
+        took = time.monotonic() - t
+        assert echo == GET_PANEL_INVENTORY_CMD
+        st, hdr, _ = _parse_page(st, payload)
+        assert st == 0
+        pending = bool(hdr["flags"] & FLAG_BOOT_SCAN_PENDING)
+        sweeping = bool(hdr["flags"] & FLAG_FP_IN_PROGRESS)
+        if pending:
+            assert scan_id_at_clear is None, "boot scan pending came back after it had cleared"
+            saw_pending = True
+            if hdr["flags"] & FLAG_PRESENCE_VALID:
+                # Pending with a finished scan: that scan found absent panels, the retry is due.
+                retry_due_scan_id = hdr["scan_id"]
+        else:
+            if scan_id_at_clear is None:
+                scan_id_at_clear = hdr["scan_id"]
+                # No display ran, so nothing cancelled the scan: clear means it has run.
+                assert hdr["flags"] & FLAG_PRESENCE_VALID, "pending cleared without a presence scan"
+                assert retry_due_scan_id is None or scan_id_at_clear != retry_due_scan_id, \
+                    "the retry was due, but the pending bit cleared without another scan"
+            assert hdr["scan_id"] == scan_id_at_clear, "a boot scan ran after the pending bit cleared"
+        if ready_at is None:
+            if not pending and not sweeping:
+                ready_at = time.monotonic()
+            else:
+                assert time.monotonic() < start_deadline, "boot scan pending / fingerprint sweep never cleared"
+        else:
+            assert not sweeping, "a fingerprint sweep started after the controller reported ready"
+            assert took < 0.25, f"a reply took {took * 1000:.0f} ms after the controller reported ready"
+            if time.monotonic() - ready_at > 8.0:  # past the 4 s retry interval, twice over
+                break
+        time.sleep(0.1)
+    if not saw_pending:
+        # setup() can outlast the 3.5 s mark, and with every panel present there is no retry.
+        # The 8 s with an unchanged scan_id above shows no unflagged retry ran either.
+        pytest.skip("the boot scan had finished before the first reply (no retry on this arena)")
 
 
 def fingerprint_sweep(transport, timeout_s=90.0):

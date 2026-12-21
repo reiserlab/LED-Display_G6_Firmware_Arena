@@ -305,6 +305,22 @@ class CommandProcessor {
   uint32_t       dl_remaining_ = 0;
   uint32_t       dl_deadline_  = 0;
   bool           dl_active_    = false;
+  // GET_PATTERN_BLOCK (0x8C): the file of the last block read stays open, so a
+  // host that reads a file block by block does not pay an open per block. Any
+  // other command closes it (processCommand), and so does kBlockIdleMs without
+  // a block request (serviceDownload), so the handle never outlives the read.
+  static constexpr uint8_t  kBlockHeaderBytes = 12;  // file size u32, offset u32, pattern-list generation u16, index u16
+  static constexpr uint8_t  kBlockMaxBytes    = 184; // + header = 196 B, the largest payload of one reply frame (RESP_BUF_SIZE 200)
+  static constexpr uint32_t kBlockIdleMs   = 2000UL;
+  // Indexes from here up are the manifest files in the card's root, not patterns:
+  // +0 MANIFEST.bin, +1 MANIFEST.txt (the order the 0x8A archive stores them in).
+  // The pattern list holds at most 256 files, so the two ranges never meet.
+  static constexpr uint16_t kBlockRootFileBase  = 0xFF00;
+  static constexpr uint16_t kBlockRootFileCount = 2;
+  File           blk_file_;
+  uint16_t       blk_idx_      = 0;
+  uint32_t       blk_deadline_ = 0;
+  bool           blk_open_     = false;
   static constexpr uint32_t kUploadIdleTimeoutMs  = 30000UL;
   static constexpr uint32_t kUploadDrainTimeoutMs = 5000UL;
   File           ul_file_;
@@ -379,6 +395,7 @@ class CommandProcessor {
 
   void abortArchive();  // serviceArchive() teardown on a stalled/timed-out 0x8A stream
   void endDownload();   // serviceDownload() teardown: completion, timeout, error, or stall
+  void endBlockRead();  // close the file a 0x8C block read left open
   void abortUpload();   // serviceUpload() teardown for a disconnected owning source
 
   // State transitions.
