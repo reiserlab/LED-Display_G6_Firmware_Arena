@@ -29,12 +29,19 @@ using namespace AC::constants;
 // host 0xD0 in the meantime replaces the boot scan.
 void CommandProcessor::serviceLateBootBlank() {
   if (!late_boot_blank_pending_) return;
-  if ((int32_t)(millis() - late_boot_due_ms_) < 0) return;
-  if (state_ != ArenaState::ALL_OFF) {
+  // The cancel is latched: a display the host starts at ANY time before the step (or its
+  // retry) cancels it, also one that has ended again by the time the step is due. With
+  // the check only at the due time, a short trial inside the wait left the scan armed
+  // and it then ran in the gap before the next trial. The error glyph is not a host
+  // display: it cancels only when it is showing at the due time (as before).
+  const bool due = (int32_t)(millis() - late_boot_due_ms_) >= 0;
+  const bool host_display = state_ != ArenaState::ALL_OFF && state_ != ArenaState::ERROR_DISPLAY;
+  if (host_display || (due && state_ != ArenaState::ALL_OFF)) {
     late_boot_blank_pending_ = false;
     DBG_PRINTF("[boot] panel scan skipped: display started before it (rescan with 0xD0)\n");
     return;
   }
+  if (!due) return;
   if (dl_active_ || ul_active_ || ar_active_) return;
   ++late_boot_tries_;
   enterAllOff();
@@ -4344,7 +4351,9 @@ void CommandProcessor::handleVerifyPanel(const ParsedCommand &cmd) {
 // ---------------------------------------------------------------------------
 FLASHMEM void CommandProcessor::sendInventoryPage(uint8_t echo_cmd, uint8_t first) {
   uint8_t payload[PanelInventory::kPageBytesMax];
-  size_t len = inventory_.buildPage(first, payload);
+  // The boot scan is this class's state, not the inventory's: report it in the
+  // flags byte so a host can wait out the scan (and its retry).
+  size_t len = inventory_.buildPage(first, payload, /*boot_scan_pending=*/late_boot_blank_pending_);
   current_source_->sendResponse(echo_cmd, 0, payload, len);
 }
 

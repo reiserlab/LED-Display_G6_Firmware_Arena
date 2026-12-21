@@ -79,7 +79,18 @@ class PanelInventory {
     kFlagFpInProgress   = 0x04,  // sweep running, or paused while the display runs
     kFlagRefPresent     = 0x08,  // sweep compared against /firmware/panel.bin
     kFlagFpPrefix       = 0x10,  // no reference: CRCs cover a fixed prefix only
-    // 0x20 reserved
+    kFlagBootScanPending = 0x20, // automatic boot work is still scheduled: the boot blank + presence
+                                 // scan (CommandProcessor::serviceLateBootBlank) has not run yet, or
+                                 // its one retry is still due. Replies stall for up to ~2.4 s when it
+                                 // runs. Passed in by CommandProcessor for the 0xD0/0xD1 reply, not
+                                 // stored in flags_. Hosts check 0xC2 feature bit 12 after every
+                                 // connect. What the bit does NOT say: that the inventory is valid
+                                 // (a display the host starts before the scan cancels it: check
+                                 // kFlagPresenceValid), or
+                                 // that replies are fast. Host use: on an idle connect, hold other
+                                 // commands until this bit and kFlagFpInProgress are clear, with a
+                                 // time limit: a sweep pauses for as long as a display runs, so
+                                 // kFlagFpInProgress alone can stay set without end.
   };
 
   static constexpr uint8_t kVersion      = 1;
@@ -118,8 +129,9 @@ class PanelInventory {
   bool fingerprintStep();
 
   // Fill `out` (>= kPageBytesMax bytes) with the 0xD0/0xD1 page payload for the
-  // page starting at `first`; returns the payload length.
-  size_t buildPage(uint8_t first, uint8_t *out) const;
+  // page starting at `first`; returns the payload length. `boot_scan_pending` is
+  // the caller's state (CommandProcessor) and sets kFlagBootScanPending in the reply.
+  size_t buildPage(uint8_t first, uint8_t *out, bool boot_scan_pending) const;
 
   void printPresence(Print &out) const;
   void printFingerprints(Print &out) const;

@@ -226,22 +226,29 @@ class SerialTransport(Transport):
 
     def close(self):
         if self._ser:
+            ser, self._ser = self._ser, None
             # Drain bytes the Teensy may still be sending (e.g. end of a file
             # download). Reading them allows the USB TX buffer to drain so
             # sendRaw() on the firmware side can exit its spin-wait before the
             # port closes — otherwise the Teensy locks up for up to 5 seconds
             # and the USB CDC device becomes unreachable.
-            deadline = time.monotonic() + 2.0
-            while time.monotonic() < deadline:
-                waiting = self._ser.in_waiting
-                if waiting:
-                    self._ser.read(waiting)
-                else:
-                    time.sleep(0.05)
-                    if not self._ser.in_waiting:
-                        break
-            self._ser.close()
-            self._ser = None
+            try:
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    waiting = ser.in_waiting
+                    if waiting:
+                        ser.read(waiting)
+                    else:
+                        time.sleep(0.05)
+                        if not ser.in_waiting:
+                            break
+            except OSError:
+                pass  # the CDC node is gone (controller reset): nothing left to drain
+            finally:
+                try:
+                    ser.close()
+                except OSError:
+                    pass
 
     def _send(self, data: bytes):
         self._ser.write(data)

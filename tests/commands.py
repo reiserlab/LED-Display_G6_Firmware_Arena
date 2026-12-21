@@ -90,6 +90,7 @@ FEATURE_AI_CAL_SHORT_SPAN = 7   # 0xA6 commit takes a method byte (Analog Out lo
 FEATURE_DIO34_PWM       = 9   # 0x92/0x93 PWM on Digital IO 3/4
 FEATURE_PANEL_BANK_WINDOWS = 10   # 0xDC/0xDD read and set the panels' bank-window table
 FEATURE_PANEL_TAIL      = 8   # panel reply tail: 0xD8 latest values, telemetry kinds 20-22, 0xD5 takes an optional period byte
+FEATURE_BOOT_SCAN_FLAG  = 12  # 0xD0/0xD1 flags bit 0x20: the boot panel scan (or its retry) is still due
 FEATURE_PSRAM_DUTY      = 5   # 0x3A takes [index u16, duty u8]; without it the firmware ignores a duty byte
 
 
