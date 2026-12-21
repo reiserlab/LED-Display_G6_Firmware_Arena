@@ -149,6 +149,7 @@ const char* SdManager::patternOrigin(uint16_t pattern_id) const {
 }
 
 void SdManager::rescan() {
+  ++generation_;
   pattern_count_ = 0;
   memset(names_, 0, sizeof(names_));
   if (mounted_) {
@@ -207,6 +208,7 @@ uint8_t SdManager::purgeMemory() {
     file_open_ = false;
   }
 
+  ++generation_;   // before the format: a failed one may still have changed the card
   if (!SD.format(0, 0, g_null_print)) return CE_SD_FORMAT_ERROR;
 
   pattern_count_ = 0;
@@ -482,6 +484,7 @@ uint8_t SdManager::readPatternInfo(uint16_t pattern_id, PatternMeta &out) {
 // ---------------------------------------------------------------------------
 
 void SdManager::insertSorted(const char *name, const char *origin) {
+  ++generation_;
   if (pattern_count_ >= pattern_max_count) return;
   uint16_t pos = pattern_count_;
   while (pos > 0 && strcmp(names_[pos - 1], name) > 0) {
@@ -495,6 +498,7 @@ void SdManager::insertSorted(const char *name, const char *origin) {
 }
 
 void SdManager::removeAt(uint16_t pos) {
+  ++generation_;
   if (pos >= pattern_count_) return;
   for (uint16_t i = pos; i + 1 < pattern_count_; ++i) {
     strcpy(names_[i],        names_[i + 1]);

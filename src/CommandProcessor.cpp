@@ -301,9 +301,17 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
   }
 #endif
 
+  // The file a 0x8C block read left open belongs to that read only: any other
+  // command (it may rename, delete or rewrite files, or start a display) closes it.
+  // Bulk writes and streamed frames do not come through here and close it themselves.
+  if (command_byte != GET_PATTERN_BLOCK_CMD) endBlockRead();
+
   // Set by a handler that sends its reply later (0xB0/0xB1 → serviceI2c()),
   // which then also writes the telemetry CMD record.
   bool cmd_deferred = false;
+  // Set by 0x8C for a good block from the file an earlier block left open: a file
+  // is hundreds of these, and one CMD record each would overrun the telemetry ring.
+  bool cmd_unrecorded = false;
 
   switch (command_byte) {
     case ALL_OFF_CMD:
@@ -571,6 +579,109 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
       DBG_PRINTF("[cmd] set-pattern-filename idx=%u -> '%s' new_idx=%u\n",
                  (unsigned)idx, new_name, (unsigned)new_idx);
+      break;
+    }
+
+    case GET_PATTERN_BLOCK_CMD: {
+      // [08 8C idx_lo idx_hi off_b0..b3 len]  Framed reply, 12 B + data:
+      //   file size u32 LE, the request's offset u32 LE, pattern-list generation
+      //   u16 LE, the request's index u16 LE, then
+      //   min(len, kBlockMaxBytes, size - offset) bytes from offset.
+      // offset == size gives the header alone. The host reads a file as a series
+      // of these, one request at a time, so no reply is larger than one frame: a
+      // host serial layer with a small input queue (Chrome's on macOS holds about
+      // 1 KB and drops what does not fit) cannot be overrun, which a 0x84 stream
+      // does. The echoed index and offset let the host refuse a reply that belongs
+      // to an earlier request. The generation (SdManager::generation()) changes
+      // when a file is added, deleted, renamed or rewritten: a host that sees it
+      // change between two blocks has parts of two different files and must start
+      // over. It counts from 1 at every boot, so a host also drops a partly read
+      // file when the connection is lost.
+      // Refused while a display runs and during any 0x84/0x85/0x8A transfer.
+      // Every refusal closes the file an earlier block left open.
+      if (state_ != ArenaState::ALL_OFF) {
+        endBlockRead();
+        current_source_->sendResponse(command_byte, CE_DISPLAY_ACTIVE, "Stop display first");
+        break;
+      }
+      if (dl_active_ || ul_active_ || ar_active_) {
+        endBlockRead();
+        current_source_->sendResponse(command_byte, 1, "SD transfer in progress");
+        break;
+      }
+      if (claimed_len != 8) {
+        endBlockRead();
+        current_source_->sendResponse(command_byte, 1, "Expected [08 8C idx_lo idx_hi off(4) len]");
+        break;
+      }
+      uint16_t idx;
+      uint32_t offset;
+      memcpy(&idx, buf + pos, sizeof(idx));
+      memcpy(&offset, buf + pos + 2, sizeof(offset));
+      uint8_t want = buf[pos + 6];
+      if (want > kBlockMaxBytes) want = kBlockMaxBytes;
+      if (idx == 0 || idx > sd_.patternCount()) {
+        endBlockRead();
+        current_source_->sendResponse(command_byte, 1, "Index out of range");
+        break;
+      }
+      const bool continuing = blk_open_ && blk_idx_ == idx;
+      if (!continuing) {
+        endBlockRead();
+        const char* name = sd_.patternName(idx);
+        if (!name) {
+          current_source_->sendResponse(command_byte, 1, "Pattern not found");
+          break;
+        }
+        char path[sizeof(AC::constants::pattern_dir) + AC::constants::pattern_name_byte_count + 1];
+        snprintf(path, sizeof(path), "%s/%s", AC::constants::pattern_dir, name);
+        blk_file_ = SD.open(path, FILE_READ);
+        if (!blk_file_) {
+          current_source_->sendResponse(command_byte, 1, "File open failed");
+          break;
+        }
+        blk_idx_  = idx;
+        blk_open_ = true;
+      }
+      const uint64_t size64 = blk_file_.size();
+      if (size64 > 0xFFFFFFFFull) {   // the reply carries a u32 size
+        endBlockRead();
+        current_source_->sendResponse(command_byte, 1, "File too large");
+        break;
+      }
+      const uint32_t file_size = (uint32_t)size64;
+      if (offset > file_size) {
+        endBlockRead();
+        current_source_->sendResponse(command_byte, 1, "Offset past the end of the file");
+        break;
+      }
+      uint8_t payload[kBlockHeaderBytes + kBlockMaxBytes];
+      static_assert(3 + sizeof(payload) < AC::constants::byte_count_per_response_max,
+                    "a 0x8C reply must fit one response frame");
+      const uint16_t generation = sd_.generation();
+      memcpy(payload,     &file_size,  sizeof(file_size));
+      memcpy(payload + 4, &offset,     sizeof(offset));
+      memcpy(payload + 8, &generation, sizeof(generation));
+      memcpy(payload + 10, &idx,       sizeof(idx));
+      const uint32_t left = file_size - offset;
+      const size_t n = (left < want) ? (size_t)left : (size_t)want;
+      if (n > 0) {
+        if ((uint32_t)blk_file_.position() != offset && !blk_file_.seek(offset)) {
+          endBlockRead();
+          current_source_->sendResponse(command_byte, 1, "Seek failed");
+          break;
+        }
+        const size_t rd = blk_file_.read(payload + kBlockHeaderBytes, n);
+        if (rd != n) {
+          endBlockRead();
+          current_source_->sendResponse(command_byte, 1, "File read failed");
+          break;
+        }
+      }
+      blk_deadline_ = millis() + kBlockIdleMs;
+      // The timeline keeps the request that opens the file, and every error.
+      cmd_unrecorded = continuing;
+      current_source_->sendResponse(command_byte, 0, payload, kBlockHeaderBytes + n);
       break;
     }
 
@@ -1778,7 +1889,8 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
   // drain opcode itself is skipped — a 10 Hz poller looping on `more` would
   // otherwise fill the ring with records of reading the ring. 0xCA/0xCB/0xC2
   // and 0xA8 ARE recorded (they mark host connects / probes in the timeline).
-  if (command_byte != GET_TELEMETRY_BLOCK_CMD && !cmd_deferred) {
+  // Of a 0x8C block read only the requests that open the file, and errors, are recorded.
+  if (command_byte != GET_TELEMETRY_BLOCK_CMD && !cmd_deferred && !cmd_unrecorded) {
     uint8_t plen = (claimed_len >= 1) ? (uint8_t)(claimed_len - 1) : 0;
     Telemetry::cmd(t_rx_us, command_byte, current_source_->lastResponseStatus(), buf + 2, plen);
   }
@@ -1788,6 +1900,7 @@ void CommandProcessor::handleStreamCommand(const ParsedCommand &cmd) {
 #ifdef DEBUG_SERIAL
   uint32_t t0 = micros();
 #endif
+  endBlockRead();   // a streamed frame starts a display: no 0x8C file stays open under it
   const uint8_t *buf = cmd.data;
   uint32_t frame_byte_count = cmd.data_len - stream_header_byte_count;
 
@@ -2957,6 +3070,8 @@ void CommandProcessor::serviceTrialTimer() {
 // draining — abort immediately rather than waiting out the idle deadline.
 // ---------------------------------------------------------------------------
 void CommandProcessor::serviceDownload() {
+  // A 0x8C block read that stopped coming: close its file.
+  if (blk_open_ && (int32_t)(millis() - blk_deadline_) >= 0) endBlockRead();
   if (!dl_active_) return;
 
   if ((int32_t)(millis() - dl_deadline_) >= 0) {
@@ -3012,6 +3127,15 @@ void CommandProcessor::serviceDownload() {
 void CommandProcessor::endDownload() {
   dl_file_.close();
   dl_active_ = false;
+}
+
+// The file a GET_PATTERN_BLOCK (0x8C) read left open: closed by any other
+// command, by an error, and after kBlockIdleMs without a block request.
+void CommandProcessor::endBlockRead() {
+  if (!blk_open_) return;
+  blk_file_.close();
+  blk_open_ = false;
+  blk_idx_  = 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -4062,6 +4186,7 @@ void CommandProcessor::fillFrameBufferDark() {
 // ---------------------------------------------------------------------------
 
 bool CommandProcessor::handleBulkWriteCommand(const ParsedCommand &cmd) {
+  endBlockRead();   // an upload may rewrite the file a 0x8C block read left open
   if (cmd.cmd == SET_FIRMWARE_FILE_CMD) {
     return handleSetFirmwareFile(cmd);
   }
@@ -4136,7 +4261,10 @@ bool CommandProcessor::handleBulkWriteCommand(const ParsedCommand &cmd) {
   // idempotent when the directory already exists (mirrors handleSetFirmwareFile).
   SD.mkdir(AC::constants::pattern_dir);
 
-  // Remove any existing file so we get a clean write.
+  // Remove any existing file so we get a clean write. An index that named
+  // these bytes names others from here on (0x8C readers compare the generation).
+  // Also for idx 0: a pattern can have been renamed to the staging name.
+  sd_.bumpGeneration();
   SD.remove(path);
   File f = SD.open(path, FILE_WRITE);
   if (!f) {

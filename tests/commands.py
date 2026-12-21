@@ -26,6 +26,7 @@ GET_PATTERN_FILE_CMD        = 0x84
 SET_PATTERN_FILE_CMD        = 0x85
 DELETE_PATTERN_FILE_CMD     = 0x86
 GET_SD_ARCHIVE_CMD          = 0x8A
+GET_PATTERN_BLOCK_CMD       = 0x8C   # [08 8C idx_lo idx_hi off(4) len] 1-based; framed reply: file size u32 LE, offset u32 LE (echo), pattern-list generation u16 LE, index u16 LE (echo), then up to 184 bytes from the offset
 PURGE_MEMORY_CMD            = 0x8F   # formats the SD card (wipes everything, not just /patterns)
 SET_FIRMWARE_FILE_CMD       = 0xE0   # [0xE0, len_b0..b7, data...] upload image -> /firmware/panel.bin; reply u32 LE CRC-32
 SET_AO_VOLTAGE_CMD          = 0xA0   # [03 A0 mv_lo mv_hi] set the "Analog Out" BNC (MCP4725) 0-5000 mV
@@ -90,6 +91,7 @@ FEATURE_AI_CAL_SHORT_SPAN = 7   # 0xA6 commit takes a method byte (Analog Out lo
 FEATURE_DIO34_PWM       = 9   # 0x92/0x93 PWM on Digital IO 3/4
 FEATURE_PANEL_BANK_WINDOWS = 10   # 0xDC/0xDD read and set the panels' bank-window table
 FEATURE_PANEL_TAIL      = 8   # panel reply tail: 0xD8 latest values, telemetry kinds 20-22, 0xD5 takes an optional period byte
+FEATURE_PATTERN_BLOCK_READ = 13  # 0x8C: read a pattern file in framed blocks of up to 184 B
 FEATURE_BOOT_SCAN_FLAG  = 12  # 0xD0/0xD1 flags bit 0x20: the boot panel scan (or its retry) is still due
 FEATURE_PSRAM_DUTY      = 5   # 0x3A takes [index u16, duty u8]; without it the firmware ignores a duty byte
 
