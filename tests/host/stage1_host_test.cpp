@@ -9,9 +9,11 @@
 
 #include <vector>
 
+#include "Crc.h"
 #include "G6PanelProtocol.h"
 #include "MsAverage.h"
 #include "OperatingMode.h"
+#include "PatternFit.h"
 #include "SpreadSchedule.h"
 
 static int failures = 0;
@@ -389,11 +391,53 @@ static void test_operating_mode() {
   CHECK(effective(kStandard, kDispOneshot, 100) == kCustom);
 }
 
+static void test_pattern_fit() {
+  using namespace PatternFit;
+  // Same size, more rows, fewer rows, other columns.
+  CHECK(fit(2, 10, 2, 10) == kExact && fit(4, 10, 4, 10) == kExact);
+  CHECK(fit(4, 10, 2, 10) == kLarger && fit(3, 10, 2, 10) == kLarger && fit(4, 12, 1, 12) == kLarger);
+  CHECK(fit(1, 10, 2, 10) == kRefused && fit(0, 10, 2, 10) == kRefused);
+  CHECK(fit(2, 12, 2, 10) == kRefused && fit(4, 9, 2, 10) == kRefused && fit(4, 10, 0, 10) == kRefused);
+
+  const uint16_t block = 203, prefix = 4;
+  // A 4 x 10 build (buffer for 40 panels) that drives 2 rows, 4 x 10 file: one read, nothing after it.
+  FrameRead r = frameRead(40, 20, block, prefix, 4 + 40 * 203);
+  CHECK(r.ok && r.sent_body == 4 + 20 * 203u && r.file_body == 4 + 40 * 203u && r.first == r.file_body && r.rest == 0);
+  // The same size as before this change: unchanged.
+  r = frameRead(40, 40, block, prefix, 4 + 40 * 203);
+  CHECK(r.ok && r.sent_body == r.file_body && r.first == r.file_body && r.rest == 0);
+  // A 2 x 10 build (buffer for 20 panels), 4 x 10 file: the buffer is filled, the rest read past it.
+  r = frameRead(40, 20, block, prefix, 4 + 20 * 203);
+  CHECK(r.ok && r.first == 4 + 20 * 203u && r.rest == 20 * 203u && r.first + r.rest == r.file_body);
+  // 2-level blocks, 48-panel file on a build that drives 12.
+  r = frameRead(48, 12, 53, prefix, 4 + 24 * 203);
+  CHECK(r.ok && r.sent_body == 4 + 12 * 53u && r.first == r.file_body && r.rest == 0);
+  // A buffer too small for what is sent, more panels sent than the file has, nothing sent.
+  CHECK(!frameRead(40, 20, block, prefix, 4 + 20 * 203 - 1).ok);
+  CHECK(!frameRead(20, 40, block, prefix, 4 + 40 * 203).ok);
+  CHECK(!frameRead(20, 0, block, prefix, 4 + 40 * 203).ok);
+
+  // The CRC in pieces is the CRC in one go (readFrame runs it over buffer + skipped pieces).
+  std::vector<uint8_t> d(4 + 40 * 203);
+  for (size_t i = 0; i < d.size(); ++i) d[i] = (uint8_t)(i * 37 + (i >> 5));
+  const uint16_t whole = G6::crc16_ccitt_false(d.data(), d.size());
+  for (size_t first : {(size_t)0, (size_t)1, (size_t)(4 + 20 * 203), d.size()}) {
+    uint16_t crc = G6::crc16_ccitt_false_update(0xFFFF, d.data(), first);
+    for (size_t o = first; o < d.size(); o += 512) {
+      crc = G6::crc16_ccitt_false_update(crc, d.data() + o, d.size() - o < 512 ? d.size() - o : 512);
+    }
+    CHECK(crc == whole);
+  }
+  const uint8_t check[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
+  CHECK(G6::crc16_ccitt_false(check, sizeof(check)) == 0x29B1);
+}
+
 int main() {
   test_range();
   test_spread();
   test_ms_average();
   test_operating_mode();
+  test_pattern_fit();
   if (failures == 0) std::printf("ok\n");
   return failures ? 1 : 0;
 }

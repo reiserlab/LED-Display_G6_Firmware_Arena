@@ -232,6 +232,7 @@ def _decode_payload(rtype: int, body: bytes) -> dict[str, Any]:
             d["exfat"] = bool(code & 2)
             d["legacy_seek"] = bool(code & 4)       # SET_SD_DIAG bit0 was in force at this open (A/B arm)
             d["no_same_index_skip"] = bool(code & 8)  # SET_SD_DIAG bit1 in force
+            d["rows_skipped"] = bool(code & 16)       # the file has more panel rows than the controller sends (feature bit 17)
             d["sectors_per_cluster"] = arg
         if kind == ST_SD_SLOW_CTX:
             d["card_error_code"] = code

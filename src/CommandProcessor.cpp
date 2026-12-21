@@ -1363,7 +1363,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       }
       trial_range_param_ = G6::trial_range_stored;  // 0x03 declares no per-trial range: the stored byte (#33)
       if (!enterPatternMode(ArenaState::SHOW_FRAME, pattern_id, 0, 0, 0, 0)) {
-        current_source_->sendResponse(command_byte, 1, "SET_PATTERN_ID: load failed");
+        current_source_->sendResponse(command_byte, 1, loadFailedText("SET_PATTERN_ID"));
         break;
       }
       uint8_t payload[2] = { (uint8_t)pattern_id, (uint8_t)(pattern_id >> 8) };
@@ -2978,7 +2978,7 @@ void CommandProcessor::handleTrialParams(const ParsedCommand &cmd) {
     current_source_->sendResponse(TRIAL_PARAMS_CMD, 1,
                       last_load_error_ == CE_OLD_PATTERN
                           ? "TRIAL_PARAMS: the pattern stores a duty, not a range (old file): rewrite it or name a range"
-                          : "TRIAL_PARAMS: load failed");
+                          : loadFailedText("TRIAL_PARAMS"));
   }
 }
 
@@ -4130,6 +4130,31 @@ void CommandProcessor::invalidateFrameBuf() {
   frame_req_us_ = micros();
 }
 
+// Why a pattern did not start, for the reply of the command that asked for it.
+// The text begins "<command>: load failed" for every cause (hosts match on
+// that); a pattern of the wrong size also names both sizes.
+const char *CommandProcessor::loadFailedText(const char *command) {
+  static char text[176];
+  const uint8_t r = sd_.lastHeaderRows(), c = sd_.lastHeaderCols();
+  const bool size = PatternFit::fit(r, c, ArenaRows::rows(), panel_count_per_frame_col) == PatternFit::kRefused ||
+                    (uint16_t)r * c > arena_panel_count_max;
+  if (last_load_error_ == CE_ARENA_MISMATCH && !size) {
+    // The other cause of this code: more panels in the header's mask than in its grid.
+    snprintf(text, sizeof(text), "%s: load failed: the panel mask in the pattern header names more panels than %u x %u",
+             command, (unsigned)r, (unsigned)c);
+  } else if (last_load_error_ == CE_ARENA_MISMATCH) {
+    snprintf(text, sizeof(text),
+             "%s: load failed: the pattern is %u x %u panels, the controller drives %u x %u "
+             "(it plays the same columns with as many rows or more, up to %u panels)",
+             command, (unsigned)r, (unsigned)c,
+             (unsigned)ArenaRows::rows(), (unsigned)panel_count_per_frame_col,
+             (unsigned)arena_panel_count_max);
+  } else {
+    snprintf(text, sizeof(text), "%s: load failed", command);
+  }
+  return text;
+}
+
 bool CommandProcessor::loadFrame(uint16_t frame_index) {
   // Request/decision time of the frame about to be loaded: the 0x70 dispatch
   // when handleSetFramePosition asked for it, else now (Mode 2/4 decided here).
@@ -4187,8 +4212,10 @@ bool CommandProcessor::loadFrame(uint16_t frame_index) {
   // stop leave their own): the patches and the range check below, and the
   // send, must use the pattern's.
   block_byte_count_ = sd_.info().block_size;
+  // The panels the controller drives: a file with more rows has more blocks
+  // per frame, which readFrame() checked and did not keep (PatternFit.h).
   frame_byte_count_ = (uint16_t)(stream_frame_prefix_byte_count
-                                 + (uint32_t)sd_.info().num_panels * block_byte_count_);
+                                 + (uint32_t)sd_.info().sent_panels * block_byte_count_);
   patchDispMode();
   patchTrialRange();
   // A range byte above the largest range is never sent. Without a per-trial
@@ -4353,7 +4380,8 @@ bool CommandProcessor::enterPatternMode(ArenaState mode, uint16_t pattern_id,
     uint32_t spc = sd_.sectorsPerCluster();
     Telemetry::state(Telemetry::ST_SD_LAYOUT,
                      (uint8_t)((sd_.contiguous() ? 1 : 0) | (sd_.fatType() == 64 ? 2 : 0)
-                               | (sd_.appliedLegacySeek() ? 4 : 0) | (sd_skip_same_index_ ? 0 : 8)),
+                               | (sd_.appliedLegacySeek() ? 4 : 0) | (sd_skip_same_index_ ? 0 : 8)
+                               | (sd_.info().num_panels > sd_.info().sent_panels ? 16 : 0)),
                      spc > 0xFFFF ? 0xFFFF : (uint16_t)spc);
   }
 

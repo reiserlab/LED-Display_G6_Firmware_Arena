@@ -112,6 +112,10 @@ uint8_t SdManager::validateHeader(const uint8_t *hdr) {
   uint8_t  col = hdr[9];
   uint8_t  gs  = hdr[10];
 
+  // Kept for the refusal text of every CE_ARENA_MISMATCH below.
+  refused_rows_ = row;
+  refused_cols_ = col;
+
   uint16_t num_panels = (uint16_t)row * col;
   if (num_panels == 0 || num_panels > arena_panel_count_max) {
     return CE_ARENA_MISMATCH;
@@ -121,9 +125,11 @@ uint8_t SdManager::validateHeader(const uint8_t *hdr) {
   for (uint8_t i = 0; i < 6; ++i) mask_bits += __builtin_popcount(hdr[11 + i]);
   if (mask_bits > num_panels) return CE_ARENA_MISMATCH;
 
-  // Reject any pattern whose geometry is not exactly the active rows x the
-  // build's columns (ArenaRows.h): it would misroute against the panel-set table.
-  if (row != ArenaRows::rows() || col != panel_count_per_frame_col) {
+  // The file must have the build's columns and at least the active rows
+  // (ArenaRows.h). With more rows, rows 1..active are sent and the others are
+  // skipped (PatternFit.h); fewer rows or other columns would misroute against
+  // the panel-set table.
+  if (PatternFit::fit(row, col, ArenaRows::rows(), panel_count_per_frame_col) == PatternFit::kRefused) {
     return CE_ARENA_MISMATCH;
   }
 
@@ -134,6 +140,7 @@ uint8_t SdManager::validateHeader(const uint8_t *hdr) {
   info_.block_size  = (gs == 1) ? panel_block_byte_count_gs2
                                 : panel_block_byte_count_gs16;
   info_.num_panels  = num_panels;
+  info_.sent_panels = ArenaRows::panels();   // <= num_panels; openPattern is repeated after a row change (0xD3 closes the file)
   info_.frame_size  = (uint32_t)pattern_frame_prefix_byte_count
                       + (uint32_t)num_panels * info_.block_size
                       + pattern_frame_crc_byte_count;
@@ -283,8 +290,12 @@ uint8_t SdManager::openPattern(uint16_t pattern_id) {
 
   // Already open and validated — reuse the handle ONLY if it was opened under the
   // seek mode now requested (SET_SD_DIAG bit0 must take effect on a same-pattern
-  // restart too; Codex round 3).
-  if (file_open_ && open_id_ == pattern_id && applied_legacy_seek_ == legacy_seek_) return CE_NONE;
+  // restart too; Codex round 3) and the pattern list has not changed since: an
+  // upload, rename or delete moves the IDs, so the same ID may be another file.
+  if (file_open_ && open_id_ == pattern_id && applied_legacy_seek_ == legacy_seek_ &&
+      open_generation_ == generation_) {
+    return CE_NONE;
+  }
 
   if (file_open_) {
     file_.close();
@@ -332,6 +343,7 @@ uint8_t SdManager::openPattern(uint16_t pattern_id) {
 
   file_open_ = true;
   open_id_   = pattern_id;
+  open_generation_ = generation_;
   DBG_PRINTF("[sd] opened id=%u %s frames=%u gs=%u block=%u contiguous=%u\n",
              (unsigned)pattern_id, path, (unsigned)info_.frame_count,
              (unsigned)info_.gs_val, (unsigned)info_.block_size, (unsigned)contiguous_);
@@ -381,9 +393,11 @@ uint8_t SdManager::readFrame(uint16_t frame_index, uint8_t *dest,
   if (frame_index >= info_.frame_count) return CE_BAD_PARAM;
 
   // Frame body = prefix + panel blocks (everything except the CRC-16 trailer).
-  size_t body_len = pattern_frame_prefix_byte_count
-                    + (size_t)info_.num_panels * info_.block_size;
-  if (dest_cap < body_len) return CE_BAD_PARAM;
+  // The caller gets the blocks of the panels it drives; a file with more rows
+  // has more blocks behind them, read here for the CRC and not kept.
+  const PatternFit::FrameRead fr = PatternFit::frameRead(
+      info_.num_panels, info_.sent_panels, info_.block_size, pattern_frame_prefix_byte_count, dest_cap);
+  if (!fr.ok) return CE_BAD_PARAM;
 
   uint32_t offset = pattern_header_byte_count
                     + (uint32_t)frame_index * info_.frame_size;
@@ -395,9 +409,22 @@ uint8_t SdManager::readFrame(uint16_t frame_index, uint8_t *dest,
   last_seek_us_ = micros() - t;
   if (!ok) { last_body_us_ = last_tail_us_ = 0; return CE_SD_FILE_ERROR; }
 
+  // last_body_us_ is card time only, as before: the CRC is computed outside it.
   t = micros();
-  ok = (size_t)file_.read(dest, body_len) == body_len;
+  ok = (size_t)file_.read(dest, fr.first) == fr.first;
   last_body_us_ = micros() - t;
+  uint16_t crc = ok ? G6::crc16_ccitt_false_update(0xFFFF, dest, fr.first) : 0;
+  // Only when the file's frame is larger than the caller's buffer (a file with
+  // more rows than this build has): the blocks that are not sent, in pieces.
+  uint8_t skip[512];
+  for (uint32_t left = fr.rest; ok && left > 0;) {
+    const size_t n = left < sizeof(skip) ? (size_t)left : sizeof(skip);
+    t = micros();
+    ok = (size_t)file_.read(skip, n) == n;
+    last_body_us_ += micros() - t;
+    if (ok) crc = G6::crc16_ccitt_false_update(crc, skip, n);
+    left -= n;
+  }
   if (!ok) { last_tail_us_ = 0; return CE_SD_FILE_ERROR; }
 
   uint8_t crc_bytes[pattern_frame_crc_byte_count];
@@ -409,9 +436,10 @@ uint8_t SdManager::readFrame(uint16_t frame_index, uint8_t *dest,
   // Frame magic "FR".
   if (dest[0] != 'F' || dest[1] != 'R') return CE_FRAME_CRC;
 
-  // Per-frame CRC-16/CCITT over {FR magic, frame index, panel blocks}.
+  // Per-frame CRC-16/CCITT over {FR magic, frame index, ALL panel blocks of
+  // the file's frame}, the ones that are not sent included.
   uint16_t want = (uint16_t)crc_bytes[0] | ((uint16_t)crc_bytes[1] << 8);
-  if (G6::crc16_ccitt_false(dest, body_len) != want) return CE_FRAME_CRC;
+  if (crc != want) return CE_FRAME_CRC;
 
   return CE_NONE;
 }

@@ -322,6 +322,9 @@ constexpr uint8_t feature_bit_range_byte      = 14;  // the last byte of every d
 constexpr uint8_t feature_bit_modes_metronome = 15;  // operating modes 0x1D/0x1E (OperatingMode.h), metronome counters
                                                      // 0x94/0x95, 1 kHz samples 0x97 (Metronome.h): non-blocking builds
 constexpr uint8_t feature_bit_power_input     = 16;  // this build has the power input: 0x9A/0x9B (PowerInput.h)
+constexpr uint8_t feature_bit_larger_pattern  = 17;  // an SD pattern with the build's columns and MORE rows than the active rows is
+                                                     // played: rows 1..active are sent, the others skipped (PatternFit.h); 0x88 still
+                                                     // reports the file's rows; a refusal for the size names both sizes
 #ifdef PERF_ASYNC_FRAME
 constexpr bool modes_metronome_present = true;
 #else
@@ -348,7 +351,8 @@ constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventor
                                                (1u << feature_bit_pattern_block_read) |
                                                (1u << feature_bit_range_byte) |
                                                (modes_metronome_present ? (1u << feature_bit_modes_metronome) : 0u) |
-                                               (power_input_present ? (1u << feature_bit_power_input) : 0u);
+                                               (power_input_present ? (1u << feature_bit_power_input) : 0u) |
+                                               (1u << feature_bit_larger_pattern);
 
 // -----------------------------------------------------------------------------
 // SD pattern backend — Modes 2/3/4 load .pat files from the built-in SD slot.
@@ -608,7 +612,7 @@ enum ControllerError : uint8_t {
   CE_SD_FILE_ERROR   = 5,   // pattern file missing / unreadable
   CE_HEADER_CRC      = 6,   // pattern header CRC-8 mismatch / bad magic
   CE_FRAME_CRC       = 7,   // per-frame CRC-16 mismatch / bad FR magic
-  CE_ARENA_MISMATCH       = 8,   // pattern geometry != this controller's arena
+  CE_ARENA_MISMATCH       = 8,   // the pattern does not fit this controller: other columns, fewer rows than it drives, or a bad panel mask (PatternFit.h)
   CE_MANIFEST_WRITE_ERROR = 9,   // MANIFEST.bin or MANIFEST.txt write failed
   CE_DISPLAY_ACTIVE       = 10,  // command refused: display is running; stop first
   CE_SD_FORMAT_ERROR      = 11,  // SD.format() failed (purge-memory, 0x8F)

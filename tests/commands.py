@@ -107,6 +107,7 @@ FEATURE_RANGE_BYTE      = 14  # the last byte of every display block is a bright
 
 FEATURE_MODES_METRONOME = 15  # 0x1D/0x1E operating modes, 0x94/0x95 metronome counters, 0x97 1 ms samples (non-blocking builds)
 FEATURE_POWER_INPUT     = 16  # this build has 0x9A/0x9B (arena_10-10 v2)
+FEATURE_LARGER_PATTERN  = 17  # an SD pattern with the build's columns and more rows than the active rows is played (rows 1..active sent)
 
 RANGE_MAX = 6                      # largest brightness range; G6::range_max in src/G6PanelProtocol.h
 PATTERN_INFO_FLAG_OLD_FILE = 0x01  # 0x88 byte [12] bit 0: the stored byte is above RANGE_MAX

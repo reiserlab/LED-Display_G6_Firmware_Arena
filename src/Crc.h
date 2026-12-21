@@ -64,12 +64,16 @@ constexpr Crc16Table crc16_table{};
 
 // Byte-at-a-time table lookup (512 B table): about 8x faster than the bitwise
 // loop, which cost roughly a third of a 16-level frame's SD load time.
-inline uint16_t crc16_ccitt_false(const uint8_t *data, size_t len) {
-  uint16_t crc = 0xFFFF;
+// In pieces: crc = crc16_ccitt_false_update(0xFFFF, a, na); crc = ..._update(crc, b, nb).
+inline uint16_t crc16_ccitt_false_update(uint16_t crc, const uint8_t *data, size_t len) {
   for (size_t i = 0; i < len; ++i) {
     crc = (uint16_t)((crc << 8) ^ crc_detail::crc16_table.t[(uint8_t)(crc >> 8) ^ data[i]]);
   }
   return crc;
+}
+
+inline uint16_t crc16_ccitt_false(const uint8_t *data, size_t len) {
+  return crc16_ccitt_false_update(0xFFFF, data, len);
 }
 
 // CRC-32/ISO-HDLC (PKZIP): poly 0xEDB88320 (reflected), init 0xFFFFFFFF,

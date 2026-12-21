@@ -14,7 +14,9 @@
 //   * SpiManager::transferFrame() sends only those rows, and
 //     transferSinglePanel() refuses a panel beyond them: the controller never
 //     addresses a row above the setting;
-//   * an SD pattern must declare exactly rows() x cols or it is refused
+//   * an SD pattern must declare the build's columns and rows() rows or more:
+//     of a file with more rows, rows 1..rows() are sent and the others are
+//     skipped (PatternFit.h); fewer rows or other columns are refused
 //     (CE_ARENA_MISMATCH);
 //   * GET_FIRMWARE_VERSION (0xCB) reports rows() as its row count.
 // The chip selects of the unused rows stay driven HIGH (SpiManager::begin):

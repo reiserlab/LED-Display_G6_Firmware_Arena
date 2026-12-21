@@ -114,6 +114,7 @@ class CommandProcessor {
   uint8_t  trial_range_param_ = G6::trial_range_stored;
   // Range of the ALL_ON frame: the last one a host named with [02 FF range].
   uint8_t  all_on_range_    = AC::constants::all_on_range_default;
+  const char *loadFailedText(const char *command);   // reply text after enterPatternMode() failed
   uint8_t  last_load_error_ = 0;   // CE code of the last loadFrame (0 = it loaded): tells TRIAL_PARAMS why a trial did not start
   uint32_t last_advance_us_ = 0;   // Mode 2 frame-advance clock
   bool     playback_rebase_  = false;  // metronome builds: set that clock from the first frame's presentation (handlePresented)

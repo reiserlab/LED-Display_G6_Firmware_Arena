@@ -751,9 +751,24 @@ count is a stored setting, not a build variant (`src/ArenaRows.h`).
   an SD transfer is in flight. Send `STOP_DISPLAY` first.
 - Everything follows the setting: a frame carries `active rows x cols` panel
   blocks (row-major, so it is the first rows of the full frame); a streamed
-  frame (0x32) must have exactly that size; an SD pattern must declare exactly
-  that geometry or it is refused (`CE_ARENA_MISMATCH`); `GET_FIRMWARE_VERSION`
-  (0xCB) reports the active rows.
+  frame (0x32) must have exactly that size; `GET_FIRMWARE_VERSION` (0xCB)
+  reports the active rows.
+- **An SD pattern needs the build's columns and the active rows or more**
+  (feature bit 17, `larger_pattern`, of the `0xC2` feature bitmap). A pattern
+  file holds its frames row by row, panel row 1 first. Of a file with more rows
+  than the controller drives, the blocks of rows 1 to `active rows` of each
+  frame are sent and the blocks of the other rows are skipped: they are read
+  (the frame's CRC-16 covers them, so a damaged frame is still refused) and
+  never sent, and their range bytes are not looked at. Frame count, frame
+  position (0x72) and the playback clock are the file's. `GET_PATTERN_INFO`
+  (0x88) reports the file's rows and columns, so a host can warn that part of
+  the pattern is not shown; the telemetry record `sd_layout` of the open has
+  bit 4 set, so the log of an experiment says that rows were skipped. A file
+  with fewer rows or other columns is refused
+  (`CE_ARENA_MISMATCH`), and the reply of 0x08 / 0x03 names both sizes:
+  `TRIAL_PARAMS: load failed: the pattern is 1 x 10 panels, the controller
+  drives 2 x 10 (...)`. A pattern file has 48 panels at most. Firmware without
+  bit 17 refuses every size but its own. Source: `src/PatternFit.h`.
 - Rows above the setting are never addressed: no frames, no blanking, no
   single-panel transfer (so no panel programming or verify there either).
   Their chip selects stay driven HIGH. The setting describes which rows are
@@ -1231,7 +1246,7 @@ Record: len u8 (total incl. this byte), type u8, seq u32, t_us u32 (micros()), p
                              arg bits 0-8 = xPSR IPSR (0 = thread, else exception number — PIT = 138), arg bits 9-15 = isr_last when the watchdog fired),
              9 prev_isr_count (boot after a watchdog reset, one per ISR id with entries: code = ISR id, arg = min(65535, entries >> 12)),
              10 timer_fail (IntervalTimer::begin() failed, timer left un-armed: code = 0, arg = requested refresh Hz),
-             11 sd_layout (after every sd_open: code bit0 = pattern file contiguous, bit1 = exFAT, bit2 = legacy seek forced (0xCE), bit3 = same-index skip disabled (0xCE); arg = sectors per cluster),
+             11 sd_layout (after every sd_open: code bit0 = pattern file contiguous, bit1 = exFAT, bit2 = legacy seek forced (0xCE), bit3 = same-index skip disabled (0xCE), bit4 = the pattern file has more panel rows than the controller sends (feature bit 17: rows 1 to `active rows` shown, the others skipped); arg = sectors per cluster),
              12 sd_slow_ctx (follows every sd_slow: code = SdFat card errorCode() — sticky, 0 = no driver error this boot; arg = errorData() >> 16 = USDHC IRQSTAT error bits 16-31 saved at the driver's LAST error, may predate this read),
              13 sd_reads (at STOP / next trial start: reads = arg << code, readFrame calls while that pattern was open),
              14 sd_reads_ckpt (every 30k reads while a pattern is open: cumulative so far = arg << code — a lower bound if the run dies before kind 13),
@@ -1427,7 +1442,8 @@ Patterns are `/patterns/*.pat` files on the built-in SD card, in the v2 `G6PT` f
 18-byte header + per-frame `"FR"` prefix + panel blocks + CRC-16 trailer. Files are sorted
 alphabetically and addressed by a **1-based pattern ID** (`TRIAL_PARAMS` `pattern_id`). The reader
 validates the **header CRC-8** on open and the **per-frame CRC-16** on each frame read, and checks
-that the pattern geometry matches this controller's 2x10 arena.
+that the pattern has the build's columns and at least the active rows (of a pattern with more
+rows, rows 1 to `active rows` are shown: "Active panel rows" above, feature bit 17).
 
 On any SD/CRC/parameter fault the controller shows a **"CE / NN" error glyph** on all panels for ≥750 ms
 (codes in `constants.h` `ControllerError`, e.g. `04` = no card, `06` = header CRC, `07` = frame CRC,

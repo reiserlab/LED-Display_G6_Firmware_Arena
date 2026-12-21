@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <SD.h>
 #include "constants.h"
+#include "PatternFit.h"
 
 // SD-card pattern backend for Modes 2/3/4.
 //
@@ -27,8 +28,10 @@ class SdManager {
     uint8_t  col_count   = 0;
     uint8_t  gs_val      = 0;   // 1 = GS2, 2 = GS16
     uint16_t block_size  = 0;   // 53 (GS2) or 203 (GS16)
-    uint16_t num_panels  = 0;   // row_count * col_count
-    uint32_t frame_size  = 0;   // prefix + blocks + CRC-16 trailer
+    uint16_t num_panels  = 0;   // row_count * col_count: the panels of the FILE's frames
+    uint16_t sent_panels = 0;   // the panels the controller drives (active rows x columns): the first
+                                // sent_panels blocks of a frame are sent, the others skipped (PatternFit.h)
+    uint32_t frame_size  = 0;   // prefix + blocks + CRC-16 trailer, of the file (seeks use it)
   };
 
   // Lightweight header metadata for GET_PATTERN_INFO (0x88) — filled by
@@ -118,6 +121,10 @@ class SdManager {
   uint8_t openPattern(uint16_t pattern_id);
   const PatternInfo &info() const { return info_; }
   bool patternOpen() const { return file_open_; }
+  // Rows and columns of the last pattern header openPattern() looked at: what
+  // a CE_ARENA_MISMATCH refusal names (0 x 0 before any header was read).
+  uint8_t lastHeaderRows() const { return refused_rows_; }
+  uint8_t lastHeaderCols() const { return refused_cols_; }
   // Close the open pattern so the next openPattern() re-reads and re-validates
   // the header (the active-rows setting changed, ArenaRows.h).
   void closePattern() { if (file_open_) { file_.close(); file_open_ = false; } contiguous_ = false; }
@@ -172,6 +179,7 @@ class SdManager {
   bool     mounted_       = false;
   uint16_t pattern_count_ = 0;
   uint16_t generation_    = 1;
+  uint16_t open_generation_ = 0;   // generation_ when file_ was opened: the ID names that file only while they are equal
 
   // Sorted basenames (without directory). Re-open by prepending pattern_dir.
   char names_[AC::constants::pattern_max_count]
@@ -190,6 +198,7 @@ class SdManager {
   bool     applied_legacy_seek_ = false;  // what the currently open file was opened with
   uint16_t open_id_   = 0;
   uint32_t last_seek_us_ = 0, last_body_us_ = 0, last_tail_us_ = 0;
+  uint8_t  refused_rows_ = 0, refused_cols_ = 0;   // see lastHeaderRows()
   PatternInfo info_;
 
   void scanPatterns();

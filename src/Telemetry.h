@@ -132,7 +132,8 @@
 //         kind 11 sd_layout    after every sd_open: code bit0 = pattern file contiguous (FILE_FLAG_CONTIGUOUS
 //                              set by contiguousRange → O(1) seeks), bit1 = exFAT volume, bit2 = legacy seek forced
 //                              (SET_SD_DIAG 0xCE bit0: contiguousRange skipped at this open), bit3 = same-index
-//                              skip disabled (0xCE bit1); arg = sectors per cluster
+//                              skip disabled (0xCE bit1), bit4 = the file has more panel rows than the
+//                              controller sends (rows 1..active shown, PatternFit.h); arg = sectors per cluster
 //         kind 12 sd_slow_ctx  follows every sd_slow: code = SdFat card errorCode() (sticky: 0 = the driver never
 //                              saw an error this boot), arg = errorData() >> 16 = USDHC IRQSTAT bits 16-31 saved at
 //                              the LAST driver error (command/data timeout, CRC, end-bit, auto-CMD12, DMA error
@@ -209,7 +210,7 @@ enum StateKind : uint8_t {
                         // PIT channel; metronome builds: the metronome is not running, or the rate is not one it can
                         // send). code 1, 2: the metronome did not start at boot (Metronome.h kBeginNoTimer,
                         // kBeginPriorities), arg = the metronome rate in Hz
-  ST_SD_LAYOUT    = 11, // after sd_open: code bit0 contiguous, bit1 exFAT, bit2 legacy seek (diag), bit3 no same-index skip (diag); arg = sectors/cluster
+  ST_SD_LAYOUT    = 11, // after sd_open: code bit0 contiguous, bit1 exFAT, bit2 legacy seek (diag), bit3 no same-index skip (diag), bit4 the file has more panel rows than are sent (PatternFit.h); arg = sectors/cluster
   ST_SD_SLOW_CTX  = 12, // follows sd_slow: code = card errorCode(), arg = errorData() >> 16 (USDHC error bits)
   ST_SD_READS     = 13, // at pattern close/re-open: reads = arg << code (final count for that open)
   ST_SD_READS_CKPT = 14, // every 30k reads while a pattern is open: cumulative so far = arg << code (lower bound if the run dies)
