@@ -63,6 +63,11 @@ class SdManager {
 
   // Number of *.pat files discovered in /patterns (after begin()).
   uint16_t patternCount() const { return pattern_count_; }
+  // Changes whenever a pattern index may name other bytes than before: a file
+  // added, deleted, renamed or rewritten, a rescan, a format. A host that reads
+  // a file in several requests (0x8C) compares it across them.
+  uint16_t generation() const { return generation_; }
+  void     bumpGeneration() { ++generation_; }
 
   // Return the filename for the given 1-based pattern ID (same convention as
   // openPattern). Returns nullptr if pattern_id is 0 or > patternCount().
@@ -166,6 +171,7 @@ class SdManager {
  private:
   bool     mounted_       = false;
   uint16_t pattern_count_ = 0;
+  uint16_t generation_    = 1;
 
   // Sorted basenames (without directory). Re-open by prepending pattern_dir.
   char names_[AC::constants::pattern_max_count]

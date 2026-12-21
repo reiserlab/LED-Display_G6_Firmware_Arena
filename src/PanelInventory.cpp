@@ -106,7 +106,7 @@ FLASHMEM bool PanelInventory::fingerprintStep() {
   return true;
 }
 
-FLASHMEM size_t PanelInventory::buildPage(uint8_t first, uint8_t *out) const {
+FLASHMEM size_t PanelInventory::buildPage(uint8_t first, uint8_t *out, bool boot_scan_pending) const {
   uint8_t n = 0;
   if (first < panels()) {
     n = (uint8_t)(panels() - first);
@@ -118,7 +118,7 @@ FLASHMEM size_t PanelInventory::buildPage(uint8_t first, uint8_t *out) const {
   size_t o = 0;
   out[o++] = kVersion;
   out[o++] = panels();
-  out[o++] = flags_;
+  out[o++] = (uint8_t)(flags_ | (boot_scan_pending ? kFlagBootScanPending : 0));
   out[o++] = first;
   out[o++] = n;
   putU32(out + o, ref_crc_); o += 4;
