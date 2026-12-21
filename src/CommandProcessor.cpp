@@ -7,6 +7,7 @@
 #include "QwiicBus.h"
 #include "PowerInput.h"
 #include "LedScan.h"
+#include "Metronome.h"
 #include "Version.h"
 #include "Telemetry.h"
 #include <EEPROM.h>
@@ -188,9 +189,24 @@ void CommandProcessor::begin() {
 // EINT fanout through R216 regardless of role — an out_programmable port 2
 // pulses the panel trigger net whenever it toggles (hardware property, not
 // firmware-preventable).
+//
+// The frame-scan gate is written from interrupts (metronome builds: raised by
+// the tick interrupt, lowered by the DMA-complete interrupt). The gate's pin
+// list and the pin itself therefore change in one masked step, list first: an
+// interrupt in between would otherwise raise a pin that has just left the
+// frame-scan role, and nothing would lower it again (a programmable output
+// stuck high, and on port 2 with J30 the panel trigger net with it).
 void CommandProcessor::applyDioRole(uint8_t port, DioRole role) {
   const uint8_t data = (port == 1) ? do1_data_pin : do2_data_pin;
   const uint8_t dir  = (port == 1) ? do1_dir_pin  : do2_dir_pin;
+  uint32_t primask;
+  __asm__ volatile("mrs %0, primask" : "=r"(primask));
+  __disable_irq();
+  dio_role_[port - 1] = role;
+  // Keep the SpiManager frame-scan gate in sync (one slot per port).
+  spi_.setFramescanGatePins(
+      dio_role_[0] == DioRole::kOutFramescan ? (int16_t)do1_data_pin : (int16_t)-1,
+      dio_role_[1] == DioRole::kOutFramescan ? (int16_t)do2_data_pin : (int16_t)-1);
   pinMode(dir, OUTPUT);
   if (role == DioRole::kOutProgrammable || role == DioRole::kOutFramescan) {
     digitalWrite(dir, HIGH);   // translator A side becomes an input (stops driving)
@@ -200,11 +216,7 @@ void CommandProcessor::applyDioRole(uint8_t port, DioRole role) {
     pinMode(data, INPUT);      // we stop driving FIRST
     digitalWrite(dir, LOW);    // then the translator turns around (BNC → A net)
   }
-  dio_role_[port - 1] = role;
-  // Keep the SpiManager frame-scan gate in sync (one slot per port).
-  spi_.setFramescanGatePins(
-      dio_role_[0] == DioRole::kOutFramescan ? (int16_t)do1_data_pin : (int16_t)-1,
-      dio_role_[1] == DioRole::kOutFramescan ? (int16_t)do2_data_pin : (int16_t)-1);
+  if (!primask) __enable_irq();
   DBG_PRINTF("[cmd] dio role port=%u -> %s\n", (unsigned)port, dioRoleName(role));
 }
 
@@ -332,7 +344,9 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
   if (LedScan::running() && command_byte != GET_LED_SCAN_CMD && command_byte != LED_SCAN_CMD
       && command_byte != GET_POWER_INPUT_CMD && command_byte != GET_ANALOG_IN_CONFIG_CMD
       && command_byte != GET_ANALOG_IN_CMD && command_byte != GET_HEALTH_CMD
-      && command_byte != GET_FIRMWARE_VERSION_CMD && command_byte != GET_PANEL_IDENTITY_CMD) {
+      && command_byte != GET_FIRMWARE_VERSION_CMD && command_byte != GET_PANEL_IDENTITY_CMD
+      && command_byte != GET_OPERATING_MODE_CMD && command_byte != GET_METRONOME_CMD
+      && command_byte != GET_ANALOG_SAMPLES_CMD) {
     LedScan::stop(isp_);
   }
 #endif
@@ -381,16 +395,25 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         }
         all_on_range_ = buf[pos];
       }
-      enterAllOn();
+      if (!enterAllOn()) {
+        // The display did not start (dark, ALL_OFF): not acknowledged.
+        current_source_->sendResponse(command_byte, 1, "refresh timer unavailable");
+        break;
+      }
       current_source_->sendResponse(command_byte, 0, "All-On Received");
       break;
 
     case STOP_DISPLAY_CMD:
       // Stop: the display goes dark and every output goes off. ALL_OFF (0x00)
       // and the end of a timed trial blank the display only.
-      // The outputs go first: they do not wait for the dark frames, which
-      // use the panel bus.
+      // First no further frame starts (the sender runs in an interrupt and
+      // would start frames during the Analog Out write below). Then the
+      // outputs: they do not wait for the dark frames, which use the panel
+      // bus. Then the display goes dark.
       {
+#ifdef PERF_ASYNC_FRAME
+        spi_.disarmRefreshTimer();
+#endif
         const bool outputs_ok = outputsOff();
         enterAllOff();
         if (!outputs_ok) {
@@ -408,7 +431,25 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       }
       uint16_t rate;
       memcpy(&rate, buf + pos, sizeof(rate));
+#ifdef PERF_ASYNC_FRAME
+      // 0 is not a rate: refused, not acknowledged without a change (the
+      // blocking builds keep their old answer until they are removed).
+      if (rate == 0) {
+        current_source_->sendResponse(command_byte, 1, "refresh rate must be 1 or more");
+        break;
+      }
+#endif
       if (rate > 0) {
+#ifdef PERF_ASYNC_FRAME
+        // A frame period is a whole number of metronome ticks, at least one
+        // per panel pair (SpreadSchedule.h). Refused here, before anything
+        // changes, so a wrong rate cannot stop a running display.
+        if (!Spread::rate_valid(metronome_hz, rate, SpiManager::pairsFor(ArenaRows::panels()))) {
+          current_source_->sendResponse(command_byte, 1,
+              "refresh rate must divide the metronome rate and leave one tick per panel pair");
+          break;
+        }
+#endif
         refresh_rate_hz_ = rate;
         refresh_rate_explicit_ = true;
         if (state_ != ArenaState::ALL_OFF &&
@@ -450,6 +491,67 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
     case GET_PANEL_DISPLAY_MODE_CMD:
       current_source_->sendResponse(command_byte, 0, &panel_disp_mode_, 1);
       break;
+
+#ifdef PERF_ASYNC_FRAME
+    case SET_OPERATING_MODE_CMD: {
+      // [02 1D mode] — one row of OpMode::table: panel display mode, refresh
+      // rate and tick source together. Only while the display is stopped, so
+      // a run never changes its timing under the experiment.
+      if (claimed_len != 2 || !OpMode::valid(buf[pos])) {
+        current_source_->sendResponse(command_byte, 1,
+            "Expected [02 1D mode], mode 0 Standard, 1 Dim, 2 High brightness, 3 2P imaging");
+        break;
+      }
+      if (state_ != ArenaState::ALL_OFF) {
+        current_source_->sendResponse(command_byte, 1, "stop the display first");
+        break;
+      }
+      const OpMode::Row &row = OpMode::table[buf[pos]];
+      if (!Spread::rate_valid(metronome_hz, row.refresh_hz, SpiManager::pairsFor(ArenaRows::panels()))) {
+        // Cannot happen with the table and the builds as they are (40 panels
+        // at 8 kHz still leave one tick per pair); kept so a new row or rate
+        // fails here and not as a display that never starts.
+        current_source_->sendResponse(command_byte, 1, "this build's metronome cannot send that mode");
+        break;
+      }
+      op_mode_ = buf[pos];
+      panel_disp_mode_ = row.panel_disp_mode;
+      refresh_rate_hz_ = row.refresh_hz;
+      refresh_rate_explicit_ = false;
+      operatingModeReply(command_byte);
+      DBG_PRINTF("[cmd] set-operating-mode %u\n", (unsigned)op_mode_);
+      break;
+    }
+
+    case GET_OPERATING_MODE_CMD:
+      operatingModeReply(command_byte);
+      break;
+
+    case SET_METRONOME_CMD: {
+      // [02 94 flags] bit0 = clear the counters.
+      if (claimed_len != 2 || (buf[pos] & ~0x01) != 0) {
+        current_source_->sendResponse(command_byte, 1, "Expected [02 94 flags], flags bit0 = clear the counters");
+        break;
+      }
+      if (buf[pos] & 0x01) {
+        Metronome::clearCounters();
+        spi_.clearSpreadCounters();
+      }
+      metronomeReply(command_byte);
+      break;
+    }
+
+    case GET_METRONOME_CMD:
+      metronomeReply(command_byte);
+      break;
+
+    case GET_ANALOG_SAMPLES_CMD:
+      handleGetAnalogSamples(buf + pos, claimed_len);
+      // A reader polls this 40 or more times a second: a successful read gets
+      // no telemetry CMD record (as the telemetry drain itself).
+      cmd_unrecorded = current_source_->lastResponseStatus() == 0;
+      break;
+#endif  // PERF_ASYNC_FRAME
 
     case GET_ETHERNET_IP_ADDRESS_CMD:
       current_source_->sendResponse(command_byte, 0, net_.ipAddress());
@@ -1177,10 +1279,13 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         break;
       }
       if (claimed_len == 3) PanelReply::setTailTempPeriod(buf[pos + 1]);
-      spi_.waitFrameDone();  // the check runs in the DMA interrupts while a frame is on the wire
+      // The check runs in the send interrupts: change it between two panel
+      // pairs. (Blocking builds: nothing is on the wire here.)
+      spi_.holdSend(true);
       const bool on = (buf[pos] & 0x01) != 0;
       if (on != PanelReply::enabled()) PanelReply::setEnabled(on);
       if (buf[pos] & 0x02) PanelReply::clearCounters();
+      spi_.holdSend(false);
       handleGetPanelReplyStats(command_byte, false, 0);
       break;
     }
@@ -1215,10 +1320,22 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // checked against the previous row count.
       sd_.closePattern();
       invalidateFrameBuf();
+#ifdef PERF_ASYNC_FRAME
+      // A refresh rate set with 0x16 was checked against the old panel count.
+      // One that the new count cannot send (fewer ticks per frame than panel
+      // pairs) is dropped here, back to the operating mode's rate, so the
+      // next display start cannot fail on it.
+      if (refresh_rate_explicit_ &&
+          !Spread::rate_valid(metronome_hz, refresh_rate_hz_, SpiManager::pairsFor(ArenaRows::panels()))) {
+        refresh_rate_explicit_ = false;
+        refresh_rate_hz_ = defaultRefreshFor(block_byte_count_);
+      }
+#endif
       // A row that comes back into use was last addressed an unknown time ago:
       // its panels' first replies are not judged (PanelReply.h).
-      spi_.waitFrameDone();
+      spi_.holdSend(true);   // the display is stopped: nothing is on the wire; kept for the rule "between two pairs"
       PanelReply::forgetAll();
+      spi_.holdSend(false);
       // A different panel set: the inventory is void until a host rescans
       // (0xD0). A command that leaves the rows as they were keeps it.
       if (ArenaRows::panels() != panels_before) { inventory_.invalidate(); identity_.clear(); }
@@ -1267,7 +1384,8 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // the reset then truncated on panel set 0 (PE03 on those two panels).
       spi_.disarmRefreshTimer();
       // A non-blocking frame may still be on the wire: let it finish (the
-      // longest frame takes about 35 ms), but reset in any case.
+      // disarm sends its rest one pair per tick, under 4 ms; a blocking
+      // build's longest frame takes about 35 ms), but reset in any case.
       for (uint32_t t0 = millis(); spi_.frameInFlight() && (uint32_t)(millis() - t0) < 100; ) {}
       SCB_AIRCR = 0x05FA0004;  // ARM AIRCR SYSRESETREQ
       __asm__ volatile("dsb" ::: "memory");
@@ -1584,8 +1702,12 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         const int raw = sampled ? (int)latest.raw[i] : analogRead(pins[i]);
         // At an end of the ADC range the input is clipped (an open input reads
         // +10 V, above the +9.8 V the front end can pass): tell the host.
-        if (raw <= (int)ain_over_range_guard_counts ||
-            raw >= (int)adc_full_scale_counts - (int)ain_over_range_guard_counts) {
+        // Tested on the lowest and highest single conversion behind the
+        // value: a mean of a millisecond hides one clipped conversion.
+        const int lo = sampled ? (int)latest.lo[i] : raw;
+        const int hi = sampled ? (int)latest.hi[i] : raw;
+        if (lo <= (int)ain_over_range_guard_counts ||
+            hi >= (int)adc_full_scale_counts - (int)ain_over_range_guard_counts) {
           flags |= (i == 0) ? ain_flag_ch1_over_range : ain_flag_ch2_over_range;
         }
         // Clamp into the int16 wire field so an extreme value saturates, not wraps.
@@ -2074,8 +2196,10 @@ void CommandProcessor::handleStreamCommand(const ParsedCommand &cmd) {
     }
   }
 
-  if (need_rearm) {
-    enterStreamingFrame(block_size);
+  if (need_rearm && !enterStreamingFrame(block_size)) {
+    // The display did not start (dark, ALL_OFF): not acknowledged.
+    current_source_->sendResponse(STREAM_FRAME_CMD, 1, "refresh timer unavailable");
+    return;
   }
 
   current_source_->sendResponse(STREAM_FRAME_CMD, 0, "");
@@ -2406,7 +2530,7 @@ void CommandProcessor::sendDio34Pwm(uint8_t command_byte) {
   current_source_->sendResponse(command_byte, 0, payload, (size_t)(p - payload));
 }
 
-void CommandProcessor::handleGetHealth() {
+FLASHMEM void CommandProcessor::handleGetHealth() {
   constexpr uint8_t kHealthVersion    = 6;   // v2 +23 B watchdog/ISR; v3 +8 B raw CS; v4 +9 B timing; v5 +8 B kick CNT; v6 +26 B CPU load (offsets never move)
   static_assert(Health::LOAD_SECTION_COUNT == 5, "GET_HEALTH v6 carries exactly 5 load sections; a different count needs a new version");
   constexpr size_t  kHealthPayloadLen = 114 + 6 + 2 * Health::LOAD_SECTION_COUNT + 4 + 6;  // 140
@@ -2899,15 +3023,17 @@ void CommandProcessor::handleSetFramePosition(const ParsedCommand &cmd) {
   // (armRefreshTimer is idempotent), and disarmed only by STOP/ALL_OFF/ALL_ON/
   // glyph/trial-start paths as before.
   //
-  // Buffer-safety race analysis: SpiManager::refreshISR only sets refreshFlag.
-  // The transfer (transmitOnRefresh -> transferFrame, which spins for DMA
-  // completion) and loadFrame (SD -> frame_buf_) both run in loop(), so they
-  // are strictly serialized by construction; a tick that lands during
-  // loadFrame just defers the transfer to the next serviceDisplay(). The
-  // disarm never protected frame_buf_. What it did protect is a GEOMETRY
-  // change (block_byte_count_ updated before the buffer is refilled) — that
-  // only happens on pattern open / ALL_ON / glyph / stream size change, and
-  // those paths keep their disarm+arm. No double buffer is needed.
+  // Buffer safety. Blocking builds: SpiManager::refreshISR only sets
+  // refreshFlag; the transfer (transmitOnRefresh -> transferFrame) and
+  // loadFrame (SD -> frame_buf_) both run in loop(), so they are serialized
+  // by construction. Metronome builds: the tick interrupt sends from the
+  // send's own two buffers, and frame_buf_ is copied into the inactive one in
+  // the main loop (SpiManager::submitFrame), so loadFrame never writes a
+  // buffer the interrupt reads. In both, the disarm never protected
+  // frame_buf_. What it does protect is a GEOMETRY change (block_byte_count_
+  // updated before the buffer is refilled) — that only happens on pattern
+  // open / ALL_ON / glyph / stream size change, and those paths keep their
+  // disarm+arm.
   Health::mark(Health::OP_CMD_PRELOAD, SET_FRAME_POSITION_CMD);
   // SD fast path B (2026-09-13): the requested frame is already in frame_buf_
   // (same index, loaded by a successful loadFrame, not overwritten since) →
@@ -2944,6 +3070,8 @@ void CommandProcessor::handleSetFramePosition(const ParsedCommand &cmd) {
     if (!spi_.armRefreshTimer(refresh_rate_hz_)) {
       // No timer → the frame would never be transferred; do not acknowledge a
       // display state that cannot display (Codex E8). STATE(timer_fail) recorded.
+      // The state goes back to ALL_OFF: nothing may report a running display.
+      enterAllOff();
       Health::mark(Health::OP_CMD_RESPOND, SET_FRAME_POSITION_CMD);
       current_source_->sendResponse(SET_FRAME_POSITION_CMD, 1,
                         "SET_FRAME_POSITION: refresh timer unavailable");
@@ -3019,7 +3147,12 @@ void CommandProcessor::handleDisplayPsramIndex(const ParsedCommand &cmd) {
   }
   state_ = ArenaState::PSRAM_PLAY;
   if (!refresh_rate_explicit_) refresh_rate_hz_ = defaultRefreshFor(block_byte_count_);
-  spi_.armRefreshTimer(refresh_rate_hz_);
+  if (!spi_.armRefreshTimer(refresh_rate_hz_)) {
+    // Nothing would reach the panels: dark, and not acknowledged.
+    enterAllOff();
+    current_source_->sendResponse(DISPLAY_PSRAM_INDEX_CMD, 1, "refresh timer unavailable");
+    return;
+  }
   current_source_->sendResponse(DISPLAY_PSRAM_INDEX_CMD, 0, "");
   DBG_PRINTF("[cmd] DISPLAY_PSRAM index=%u range=%u\n", (unsigned)index, (unsigned)range);
 }
@@ -3107,22 +3240,102 @@ void CommandProcessor::serviceI2c() {
 // Display service — called every loop iteration
 // ---------------------------------------------------------------------------
 
+#ifdef PERF_ASYNC_FRAME
+// Metronome builds. The spread send (SpiManager) puts the frame on the wire
+// from the tick interrupt; this only hands frame_buf_ over:
+//   - at once when the buffer changed (frame_dirty_), replacing a frame that
+//     still waits for its frame boundary;
+//   - once per frame period otherwise, when the last hand-over was taken. It
+//     costs one copy and means a change to frame_buf_ that did not mark it
+//     dirty still reaches the panels a frame later, instead of never.
+// The send reports when the first pair of a frame it took went on the wire;
+// handlePresented() turns that into the presentation accounting and the
+// FRAME record. A hand-over reads that report in the step that takes the
+// staging buffer back (`before`), so the frame handed over last is accounted
+// for before its metadata (sub_) is replaced: it either started (reported
+// here) or was replaced before its frame boundary (`replaced`).
+void CommandProcessor::transmitOnRefresh() {
+  notePresented();
+  if (!spi_.refreshArmed() || frame_byte_count_ <= stream_frame_prefix_byte_count) return;
+  const bool dirty = frame_dirty_;
+  if (!dirty && spi_.stagedPending()) return;
+  const uint32_t tag = dirty ? frame_tag_ + 1 : frame_tag_;
+  bool replaced = false;
+  SpiManager::Presented before;
+  const bool taken = spi_.submitFrame(frame_buf_, block_byte_count_, tag, &replaced, &before);
+  if (before.any) handlePresented(before);
+  if (!taken || !dirty) return;
+  // The frame this one replaced never started going out.
+  if (replaced && sub_.is_frame && !sub_.presented && superseded_pending_ < 0xFF) ++superseded_pending_;
+  frame_dirty_ = false;
+  frame_tag_ = tag;
+  sub_.tag = tag;
+  sub_.frame_index = cur_frame_index_;
+  sub_.pattern = pattern_id_;
+  sub_.sd_us = Health::stats.last_sd_read_us;
+  sub_.req_us = frame_req_us_;
+  sub_.src_flags = frame_src_flags_;
+  sub_.is_frame = frame_buf_is_frame_;
+  sub_.presented = false;
+}
+
+void CommandProcessor::notePresented() {
+  SpiManager::Presented p;
+  if (spi_.takePresented(p)) handlePresented(p);
+}
+
+// The send was disarmed or stopped. A frame that was still waiting for its
+// frame boundary never goes out: it is the one handed over last (sub_), and
+// it is counted once (FRAME.superseded). A frame that had started is sent to
+// its last pair and reports as presented.
+void CommandProcessor::noteSendStopped() {
+  notePresented();
+  playback_rebase_ = false;   // whatever display follows sets it again if it needs it
+  if (spi_.takeDroppedStaged() && sub_.is_frame && !sub_.presented) {
+    if (superseded_pending_ < 0xFF) ++superseded_pending_;
+    sub_.presented = true;   // accounted
+  }
+}
+
+// A frame started going out. Only the frame handed over last (sub_) is
+// accounted: an older tag is a frame sent again.
+void CommandProcessor::handlePresented(const SpiManager::Presented &pr) {
+  const uint32_t t_us = pr.t_us;
+  if (pr.tag != sub_.tag) return;
+  if (playback_rebase_) {
+    // First frame of a pattern display. The frame clock of the sender started
+    // with it, so every later frame boundary is a whole number of refresh
+    // periods after t_us. The playback clock (serviceOpenLoop) is set half a
+    // refresh period ahead of those boundaries: the next frame is then read
+    // from the SD card (0.3 to 0.6 ms) and handed over before the boundary
+    // it is due at. With the clock left at the trial start, which lies just
+    // before the first presentation, every read ended just after its
+    // boundary: the first frame went out twice, every later frame one
+    // refresh period late, and the last frame of a timed trial not at all.
+    playback_rebase_ = false;
+    if (refresh_rate_hz_ > 0) last_advance_us_ = t_us - (microseconds_per_second / 2u) / refresh_rate_hz_;
+  }
+  sub_.presented = true;
+  if (!frame_dirty_) buf_presented_ = true;   // the buffer still holds what went out
+  // Telemetry FRAME (Telemetry.h): one record per displayed frame CHANGE —
+  // t_us = the frame's first pair on the wire, spi_us = first slot to last
+  // pair of the frame sent before it, sd_load_us = the readFrame that
+  // produced this frame. Frames sent again are not recorded.
+  if (sub_.frame_index != tel_last_frame_ || sub_.pattern != tel_last_pattern_) {
+    tel_last_frame_   = sub_.frame_index;
+    tel_last_pattern_ = sub_.pattern;
+    const uint8_t superseded = superseded_pending_;
+    superseded_pending_ = 0;
+    Telemetry::frame(t_us, sub_.frame_index, sub_.pattern, sub_.sd_us, pr.prev_us,
+                     t_us - sub_.req_us, superseded, sub_.src_flags);
+  }
+}
+#else
 void CommandProcessor::transmitOnRefresh() {
   if (spi_.refreshFlag) {
     uint32_t t0 = micros();
-#ifdef PERF_ASYNC_FRAME
-    // Non-blocking send: if the previous frame is still on the wire, keep the
-    // flag set and try again on the next loop pass. The flag is cleared before
-    // the start so that a refresh tick arriving during it is not lost.
-    spi_.refreshFlag = false;
-    if (!spi_.startFrame(frame_buf_, block_byte_count_)) {
-      spi_.refreshFlag = true;
-      return;
-    }
-#else
     spi_.refreshFlag = false;
     spi_.transferFrame(frame_buf_, block_byte_count_);
-#endif
     buf_presented_ = true;  // presentation accounting runs on EVERY transfer, not only on recorded changes
     // Telemetry FRAME (Telemetry.h): one record per displayed frame CHANGE —
     // t_us = start of the SPI push (what the panels latch), spi_us = its
@@ -3135,18 +3348,37 @@ void CommandProcessor::transmitOnRefresh() {
       const uint8_t superseded = superseded_pending_;  // buffers replaced before any transfer since the last record
       superseded_pending_ = 0;
       Telemetry::frame(t0, cur_frame_index_, pattern_id_,
-#ifdef PERF_ASYNC_FRAME
-                       Health::stats.last_sd_read_us, spi_.lastAsyncFrameUs(),   // the previous frame's wire time
-#else
                        Health::stats.last_sd_read_us, micros() - t0,
-#endif
                        t0 - frame_req_us_,                       // dispatch/decision → SPI start
                        superseded, frame_src_flags_);
     }
   }
 }
 
+void CommandProcessor::notePresented() {}
+void CommandProcessor::noteSendStopped() {}
+#endif  // PERF_ASYNC_FRAME
+
+// frame_buf_ is about to get new content. Counts the frame it held as
+// superseded when that frame never went out, and marks the buffer changed.
+void CommandProcessor::noteBufferReplaced() {
+#ifdef PERF_ASYNC_FRAME
+  notePresented();
+  // Never handed to the send. (A frame handed over and replaced there before
+  // its frame boundary is counted at the hand-over, transmitOnRefresh.)
+  const bool unsent = frame_buf_is_frame_ && frame_dirty_;
+#else
+  const bool unsent = frame_buf_is_frame_ && !buf_presented_;
+#endif
+  if (unsent && superseded_pending_ < 0xFF) ++superseded_pending_;
+  frame_dirty_ = true;
+  buf_presented_ = false;
+}
+
 void CommandProcessor::serviceDisplay() {
+  // A panel pair that cannot finish stops the main loop here (watchdog
+  // reset), whatever the display state: a static display hands nothing over.
+  spi_.checkStall();
   // Service time-based AO LUT regardless of display state (independent of frames).
   if (ao_lut_len_ > 0 && ao_lut_mode_ == 1 && ao_lut_step_hz_ > 0) {
     uint32_t now = micros();
@@ -3406,6 +3638,17 @@ void CommandProcessor::serviceOpenLoop() {
   uint32_t period_us = microseconds_per_second / rate_hz;
   uint32_t now = micros();
   if ((now - last_advance_us_) < period_us) return;
+#ifdef PERF_ASYNC_FRAME
+  // A timed trial that ends before the next frame boundary (half a refresh
+  // period from here, see handlePresented): a frame read now would never go
+  // out, and would be counted as superseded in the next trial. Compared in
+  // microseconds, on the clock the playback uses (a trial lasts at most
+  // 655 s, so the difference fits 32 bits signed).
+  if (trial_end_ms_ != 0 && refresh_rate_hz_ > 0 &&
+      (int32_t)(trial_end_us_ - now) < (int32_t)((microseconds_per_second / 2u) / refresh_rate_hz_)) {
+    return;
+  }
+#endif
   // The loaded frame has not reached the panels yet: hold the advance until a
   // refresh sends it. Without the hold, a frame clock that falls just after a
   // refresh tick lets the next frame replace this one unseen (bench, 400 fps
@@ -3571,7 +3814,8 @@ bool CommandProcessor::ainCalSave() {
   return true;
 }
 
-bool CommandProcessor::ainCalMirrorSd() {
+// FLASHMEM: cold (see the note at handleGetHealth): keeps the RAM1 code below its next 32 KB step.
+FLASHMEM bool CommandProcessor::ainCalMirrorSd() {
   // Write-only JSON mirror for humans and the data record; never read back.
   if (!sd_.available()) return false;
   SD.mkdir(ai_cal_sd_dir);
@@ -3779,7 +4023,9 @@ void CommandProcessor::serviceClosedLoop() {
     // calibration before the two are subtracted. Analog In 2 is taken 0.5 ms
     // after Analog In 1 here (about 40 us without the sampler), so a fast
     // signal common to both inputs does not cancel completely
-    // (docs/analog-in-sampling.md).
+    // (docs/analog-in-sampling.md). Metronome builds: each value is the mean
+    // of one millisecond's conversions, the two inputs converted on
+    // alternate ticks of that millisecond.
     v_raw = ainMv(1, (int)latest.raw[0]) / 1000.0f;
     if (loop_input_ == mode4_input_ain1_minus_ain2) v_raw -= ainMv(2, (int)latest.raw[1]) / 1000.0f;
   } else {
@@ -3877,23 +4123,21 @@ void CommandProcessor::dropFrameCache() {
 }
 
 void CommandProcessor::invalidateFrameBuf() {
-  if (frame_buf_is_frame_ && !buf_presented_ && superseded_pending_ < 0xFF) ++superseded_pending_;
+  noteBufferReplaced();
   frame_buf_is_frame_ = false;
   sd_cache_ok_ = false;
   frame_src_flags_ = 0;
   frame_req_us_ = micros();
-  buf_presented_ = false;
 }
 
 bool CommandProcessor::loadFrame(uint16_t frame_index) {
   // Request/decision time of the frame about to be loaded: the 0x70 dispatch
   // when handleSetFramePosition asked for it, else now (Mode 2/4 decided here).
-  if (frame_buf_is_frame_ && !buf_presented_ && superseded_pending_ < 0xFF) ++superseded_pending_;  // the previous SD frame never reached the panels
+  noteBufferReplaced();  // counts the previous SD frame when it never reached the panels
   frame_req_us_ = pending_req_valid_ ? pending_req_us_ : micros();
   pending_req_valid_ = false;
   frame_buf_is_frame_ = false;  // being overwritten; set again below on success
   frame_src_flags_ = 0;
-  buf_presented_ = false;
   // Health (#50): breadcrumb + readFrame timing. Only caller of readFrame.
   Health::mark(Health::OP_SD_READ);
   uint32_t t_sd = micros();
@@ -3985,7 +4229,14 @@ bool CommandProcessor::loadFrame(uint16_t frame_index) {
 
 void CommandProcessor::enterAllOff() {
   Health::mark(Health::OP_CMD_DISARM, 0);  // the STOP-path PIT access (IntervalTimer::end)
+#ifdef PERF_ASYNC_FRAME
+  // No further frame starts and the one in flight is finished at once (one
+  // pair per tick); returns when it has ended.
+  spi_.abortFrame();
+  noteSendStopped();
+#else
   spi_.disarmRefreshTimer();
+#endif
   Health::clear();
   // Panels run in Persistent mode and HOLD their last received frame, so simply
   // stopping transmission leaves them lit. Push an all-dark frame so they
@@ -4013,7 +4264,7 @@ void CommandProcessor::enterAllOff() {
 }
 
 // Stop (STOP_DISPLAY 0x30): every output the controller drives goes off.
-//   Analog Out          0 V, a running table (0xA2) ends; the mode (0xA3) stays
+//   Analog Out          stop_analog_out_mv (0 V), a running table (0xA2) ends; the mode (0xA3) stays
 //   Digital IO 1 and 2  LOW where the port is a programmable output
 //   Digital IO 3 and 4  LOW, PWM off (the pair stays in output mode)
 // Not touched: port roles and directions, devices on the Qwiic jack (the
@@ -4025,7 +4276,7 @@ bool CommandProcessor::outputsOff() {
   // Always written. A failed write is an error when the DAC answered at boot
   // or took a write since (it may hold a level); a board on which it never
   // answered has no Analog Out to turn off.
-  bool ok = writeDacMv(0);
+  bool ok = writeDacMv(stop_analog_out_mv);   // the level is one constant (constants.h): open point
   if (!ok && !(ao_boot_status_ & ao_boot_dac_answered) && !ao_written_) ok = true;
   for (uint8_t port = 1; port <= 2; ++port) {
     if (dio_role_[port - 1] == DioRole::kOutProgrammable) {
@@ -4036,15 +4287,20 @@ bool CommandProcessor::outputsOff() {
   return ok;
 }
 
-void CommandProcessor::enterAllOn() {
+// False: the refresh could not start (the display is dark, ALL_OFF).
+bool CommandProcessor::enterAllOn() {
   spi_.disarmRefreshTimer();
+  noteSendStopped();
   block_byte_count_ = G6::block_byte_count_gs16;
-  if (!refresh_rate_explicit_) {
-    refresh_rate_hz_ = refresh_rate_gs16_default;
-  }
+  // All-on is sent like any frame: in the selected mode (its display mode
+  // and refresh rate), at the all-on range.
+  if (!refresh_rate_explicit_) refresh_rate_hz_ = defaultRefreshFor(block_byte_count_);
   fillFrameBufferAllOn(block_byte_count_);
   state_ = ArenaState::ALL_ON;
-  spi_.armRefreshTimer(refresh_rate_hz_);
+  if (!spi_.armRefreshTimer(refresh_rate_hz_)) {
+    enterAllOff();
+    return false;
+  }
   Telemetry::state(Telemetry::ST_STATE_CHANGE, (uint8_t)ArenaState::ALL_ON, 0);
 #ifdef DEBUG_SERIAL
   DBG_PRINTF("[cmd] enterAllOn block=%u refresh=%lu Hz frame_bytes=%u\n",
@@ -4055,20 +4311,28 @@ void CommandProcessor::enterAllOn() {
   DBG_PRINTF("[cmd] first_block: %02X %02X %02X %02X %02X %02X %02X %02X\n",
              p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
 #endif
+  return true;
 }
 
-void CommandProcessor::enterStreamingFrame(uint16_t block_byte_count) {
+// False: the refresh could not start (the display is dark, ALL_OFF).
+bool CommandProcessor::enterStreamingFrame(uint16_t block_byte_count) {
   spi_.disarmRefreshTimer();
+  noteSendStopped();
   block_byte_count_ = block_byte_count;
   state_ = ArenaState::STREAMING_FRAME;
-  spi_.armRefreshTimer(refresh_rate_hz_);
+  if (!spi_.armRefreshTimer(refresh_rate_hz_)) {
+    enterAllOff();
+    return false;
+  }
   Telemetry::state(Telemetry::ST_STATE_CHANGE, (uint8_t)ArenaState::STREAMING_FRAME, 0);
+  return true;
 }
 
 bool CommandProcessor::enterPatternMode(ArenaState mode, uint16_t pattern_id,
                                         int16_t frame_rate_hz, int16_t gain,
                                         uint16_t init_frame, uint16_t duration_ticks) {
   spi_.disarmRefreshTimer();
+  noteSendStopped();
   flushOpenReads();              // STATE(sd_reads) for the pattern being left, if any
   invalidateFrameBuf();          // a new pattern: whatever is buffered is not its frame
 
@@ -4109,10 +4373,12 @@ bool CommandProcessor::enterPatternMode(ArenaState mode, uint16_t pattern_id,
 
   uint32_t now = micros();
   last_advance_us_ = now;
+  playback_rebase_ = true;   // metronome builds: set again when the first frame goes out (handlePresented)
   last_sample_us_  = now;
   trial_end_ms_ = duration_ticks
       ? millis() + (uint32_t)duration_ticks * AC::constants::duration_tick_ms
       : 0;
+  trial_end_us_ = now + (uint32_t)duration_ticks * AC::constants::duration_tick_ms * 1000u;
   state_ = mode;
   if (!spi_.armRefreshTimer(refresh_rate_hz_)) {
     // No refresh timer → nothing would ever reach the panels. Park in ALL_OFF
@@ -4130,7 +4396,19 @@ bool CommandProcessor::enterPatternMode(ArenaState mode, uint16_t pattern_id,
 }
 
 void CommandProcessor::showError(uint8_t code) {
+#ifdef PERF_ASYNC_FRAME
+  // A mode with dark_on_error (2P imaging): no glyph light on the sample. The
+  // error is still in the command's reply and in telemetry (arg 1 = the
+  // display went dark and no glyph was shown).
+  if (OpMode::table[op_mode_].dark_on_error) {
+    Telemetry::state(Telemetry::ST_ERROR_GLYPH, code, 1);
+    enterAllOff();
+    DBG_PRINTF("[cmd] showError code=%u: dark (operating mode %u)\n", (unsigned)code, (unsigned)op_mode_);
+    return;
+  }
+#endif
   spi_.disarmRefreshTimer();
+  noteSendStopped();
   block_byte_count_ = G6::block_byte_count_gs16;
   invalidateFrameBuf();
   frame_byte_count_ = G6Error::buildErrorFrame(frame_buf_, code, ArenaRows::panels());
@@ -4139,7 +4417,12 @@ void CommandProcessor::showError(uint8_t code) {
   Telemetry::state(Telemetry::ST_ERROR_GLYPH, code, 0);  // implies state_change -> ERROR_DISPLAY
   uint32_t r = refresh_rate_explicit_ ? refresh_rate_hz_
                                       : defaultRefreshFor(block_byte_count_);
-  spi_.armRefreshTimer(r);
+  if (!spi_.armRefreshTimer(r)) {
+    // The glyph cannot be sent: dark. The error is in the command's reply and
+    // in telemetry (the glyph record above, then timer_fail).
+    enterAllOff();
+    return;
+  }
   DBG_PRINTF("[cmd] showError code=%u hold=%lu ms\n",
              (unsigned)code, (unsigned long)error_display_hold_ms);
 }
@@ -4166,6 +4449,7 @@ void CommandProcessor::patchDispMode() {
     block[1] = G6::disp_opcode_with_mode((uint8_t)(block[1] & 0xFC), panel_disp_mode_);
     G6::stamp_header_parity(block, block_byte_count_);
   }
+  frame_dirty_ = true;   // content changed in place: hand it over again
 }
 
 void CommandProcessor::patchTrialRange() {
@@ -4185,6 +4469,7 @@ void CommandProcessor::patchTrialRange() {
     block[block_byte_count_ - 1] = range;
     G6::stamp_header_parity(block, block_byte_count_);
   }
+  frame_dirty_ = true;
 }
 
 // True when a v1 display block in frame_buf_ has a range byte above the
@@ -4316,11 +4601,133 @@ bool CommandProcessor::applyAoLut(uint16_t idx) {
   return writeDacMv(ao_lut_[idx % ao_lut_len_]);
 }
 
+// The refresh rate when the host named none (SET_REFRESH_RATE). Metronome
+// builds: the selected operating mode's, for every frame type. Blocking
+// builds: by grayscale depth, as before.
 uint32_t CommandProcessor::defaultRefreshFor(uint16_t block_byte_count) const {
+#ifdef PERF_ASYNC_FRAME
+  (void)block_byte_count;
+  return OpMode::table[op_mode_].refresh_hz;
+#else
   return (block_byte_count == G6::block_byte_count_gs2)
              ? refresh_rate_gs2_default
              : refresh_rate_gs16_default;
+#endif
 }
+
+#ifdef PERF_ASYNC_FRAME
+namespace {
+inline uint8_t *putU16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); return p + 2; }
+inline uint8_t *putU32(uint8_t *p, uint32_t v) {
+  p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+  return p + 4;
+}
+}  // namespace
+
+// The three replies below run from flash (FLASHMEM), as do a few other cold
+// reply handlers (firmware info, health, SD archive): code in RAM is padded to
+// 32 KB steps, and the metronome code took the RAM build over a step, which
+// cost 32 KB of stack room. Nothing here is time-critical.
+//
+// GET_OPERATING_MODE (0x1E) record, also the reply of SET_OPERATING_MODE.
+FLASHMEM void CommandProcessor::operatingModeReply(uint8_t command_byte) {
+  const OpMode::Row &row = OpMode::table[op_mode_];
+  const SpiManager::SpreadStats st = spi_.spreadStats();
+  // The frame period in force: the armed one while a display runs, else the
+  // one the next display would start with.
+  const uint16_t tpf = st.sending && st.ticks_per_frame
+      ? st.ticks_per_frame
+      : (uint16_t)(refresh_rate_hz_ ? metronome_hz / refresh_rate_hz_ : 0);
+  uint8_t r[operating_mode_reply_byte_count];
+  uint8_t *p = r;
+  *p++ = operating_mode_reply_version;
+  *p++ = OpMode::effective(op_mode_, panel_disp_mode_, refresh_rate_hz_);
+  *p++ = op_mode_;
+  *p++ = panel_disp_mode_;
+  p = putU16(p, (uint16_t)refresh_rate_hz_);
+  *p++ = row.tick_source;
+  *p++ = (uint8_t)((state_ != ArenaState::ALL_OFF ? 0x01 : 0) | (row.dark_on_error ? 0x02 : 0));
+  p = putU16(p, (uint16_t)metronome_hz);
+  p = putU16(p, tpf);
+  *p++ = st.pairs;
+  *p++ = all_on_range_;
+  *p++ = G6::range_max;
+  *p++ = board_id;   // the board this build is for (constants.h); never 0
+  current_source_->sendResponse(command_byte, 0, r, sizeof(r));
+}
+
+// GET_METRONOME (0x95) record, also the reply of SET_METRONOME.
+FLASHMEM void CommandProcessor::metronomeReply(uint8_t command_byte) {
+  const Metronome::Stats m = Metronome::stats();
+  const SpiManager::SpreadStats st = spi_.spreadStats();
+  uint8_t r[metronome_reply_byte_count];
+  uint8_t *p = r;
+  *p++ = metronome_reply_version;
+  *p++ = (uint8_t)((st.sending ? 0x01 : 0) | (Metronome::supplySampled() ? 0x02 : 0) |
+                   (Metronome::adcPaused() ? 0x04 : 0));
+  p = putU16(p, (uint16_t)metronome_hz);
+  p = putU16(p, st.ticks_per_frame);
+  *p++ = st.pairs;
+  *p++ = (uint8_t)(m.ticks_lost > 0xFF ? 0xFF : m.ticks_lost);
+  p = putU32(p, m.ticks);
+  p = putU32(p, st.c.frames);
+  p = putU32(p, st.c.late_slots);
+  p = putU32(p, st.c.skipped_slots);
+  p = putU32(p, st.c.skipped_frames);
+  p = putU32(p, m.conversions);
+  p = putU32(p, m.conv_skipped);
+  p = putU32(p, m.conv_missed);
+  p = putU32(p, m.samples);
+  p = putU32(p, m.samples_held);
+  p = putU16(p, m.isr_max_us);
+  p = putU16(p, st.last_frame_us);
+  current_source_->sendResponse(command_byte, 0, r, sizeof(r));
+}
+
+// GET_ANALOG_SAMPLES (0x97): the stored 1 ms samples (Metronome.h), as
+// calibrated mV and mA. [06 97 first u32 max u8].
+FLASHMEM void CommandProcessor::handleGetAnalogSamples(const uint8_t *args, uint8_t claimed_len) {
+  if (claimed_len != 6) {
+    current_source_->sendResponse(GET_ANALOG_SAMPLES_CMD, 1, "Expected [06 97 first u32 max u8]");
+    return;
+  }
+  uint32_t first = (uint32_t)args[0] | ((uint32_t)args[1] << 8) | ((uint32_t)args[2] << 16) | ((uint32_t)args[3] << 24);
+  uint32_t max = args[4];
+  if (max == 0 || max > analog_samples_max_per_reply) max = analog_samples_max_per_reply;
+  // first = 0xFFFFFFFF: the latest `max` samples (resolved in readSamples,
+  // in the same step that copies them).
+  MsAvg::Sample smp[analog_samples_max_per_reply];
+  uint32_t next = 0;
+  const uint32_t n = Metronome::readSamples(first, max, smp, next);
+  const bool supply = PowerInput::compiledIn();
+  uint8_t r[analog_samples_header_byte_count + analog_samples_max_per_reply * analog_sample_byte_count];
+  // sendResponse drops a payload unless 3 + length < byte_count_per_response_max.
+  static_assert(3 + sizeof(r) < byte_count_per_response_max, "a full 0x97 reply must fit one framed reply");
+  uint8_t *p = r;
+  *p++ = analog_samples_reply_version;
+  *p++ = (uint8_t)((ain_cal_.ch[0].valid ? 0x01 : 0) | (ain_cal_.ch[1].valid ? 0x02 : 0) | (supply ? 0x04 : 0));
+  p = putU32(p, next);
+  p = putU32(p, first);
+  *p++ = (uint8_t)n;
+  for (uint32_t i = 0; i < n; ++i) {
+    for (uint8_t ch = 0; ch < 2; ++ch) {
+      float v = ainMvX16((uint8_t)(ch + 1), (float)smp[i].mean_x16[ch]);
+      if (v > 32767.0f) v = 32767.0f;
+      if (v < -32768.0f) v = -32768.0f;
+      p = putU16(p, (uint16_t)(int16_t)lroundf(v));
+    }
+#ifdef POWER_INPUT_HAS_IMON
+    float ma = PowerInput::imonCountsToMa((float)smp[i].mean_x16[MsAvg::kChSupply] / 16.0f);
+    if (ma > 65535.0f) ma = 65535.0f;
+#else
+    const float ma = 0.0f;   // no supply-current input on this board: 0, flagged held
+#endif
+    p = putU16(p, (uint16_t)lroundf(ma));
+    *p++ = smp[i].flags;
+  }
+  current_source_->sendResponse(GET_ANALOG_SAMPLES_CMD, 0, r, (size_t)(p - r));
+}
+#endif  // PERF_ASYNC_FRAME
 
 void CommandProcessor::fillFrameBufferAllOn(uint16_t block_byte_count) {
   // Synthesize an all-max-pixel frame using the current panel display mode.
@@ -4517,7 +4924,8 @@ bool CommandProcessor::handleBulkWriteCommand(const ParsedCommand &cmd) {
 // false (no async handoff): every path here, success or failure, is fully
 // synchronous by the time it returns.
 
-bool CommandProcessor::handleSetFirmwareFile(const ParsedCommand &cmd) {
+// FLASHMEM: cold (see the note at handleGetHealth): keeps the RAM1 code below its next 32 KB step.
+FLASHMEM bool CommandProcessor::handleSetFirmwareFile(const ParsedCommand &cmd) {
   uint32_t total_len = cmd.bulk_payload_len;
 
   if (state_ != ArenaState::ALL_OFF) {
@@ -4600,7 +5008,7 @@ bool CommandProcessor::handleSetFirmwareFile(const ParsedCommand &cmd) {
 // Replies with the 32-byte footer at the end of /firmware/panel.bin:
 //   {magic[8], version[16], image_crc32(u32 LE), image_size(u32 LE)}.
 
-void CommandProcessor::handleGetFirmwareInfo() {
+FLASHMEM void CommandProcessor::handleGetFirmwareInfo() {
   File f = SD.open(AC::constants::firmware_path, FILE_READ);
   if (!f) {
     current_source_->sendResponse(GET_FIRMWARE_INFO_CMD, 1, "No firmware image present");
@@ -5165,7 +5573,7 @@ void CommandProcessor::drainBulkData(uint32_t remaining) {
 // total size can be computed before streaming any file data.
 // ---------------------------------------------------------------------------
 
-void CommandProcessor::handleGetSdArchive() {
+FLASHMEM void CommandProcessor::handleGetSdArchive() {
   uint16_t entry_count = 0;
 
   // --- Collect root manifest files (the same list GET_PATTERN_BLOCK serves) ---

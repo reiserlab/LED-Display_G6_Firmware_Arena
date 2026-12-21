@@ -137,10 +137,20 @@ class Bench:
         return False
 
 
+class RateRefused(RuntimeError):
+    """The controller refused the refresh rate (status 1): not a rate this build can send."""
+
+
 def run_cell(b, source, mhz, fps, secs, check_on, args, rng):
     b.stop()
     applied = struct.unpack("<H", b.cmd(SET_SPI_CLOCK_CMD, struct.pack("<H", mhz))[:2])[0]
-    b.cmd(SET_REFRESH_RATE_CMD, struct.pack("<H", fps), what="set refresh rate")
+    # A metronome build takes only refresh rates that divide its tick rate with
+    # at least one tick per panel pair (8 kHz: 100, 200, 400, 500, not 300).
+    st, echo, payload, _ = b.t.command(SET_REFRESH_RATE_CMD, struct.pack("<H", fps), 2.0)
+    if echo == SET_REFRESH_RATE_CMD and st == 1:
+        raise RateRefused(bytes(payload)[:80].decode("ascii", "replace"))
+    if st != 0 or echo != SET_REFRESH_RATE_CMD:
+        raise RuntimeError(f"set refresh rate failed: status {st} echo {echo:#x} {bytes(payload)[:60]!r}")
     b.cmd(SET_PANEL_REPLY_CHECK_CMD, bytes([(SET_FLAG_CHECK if check_on else 0) | SET_FLAG_CLEAR]))
     h0 = b.health()
     busy = []
@@ -258,6 +268,10 @@ def main():
                     for check_on in ((True, False) if args.cost else (True,)):
                         try:
                             row = run_cell(b, source, mhz, fps, args.seconds, check_on, args, rng)
+                        except RateRefused as e:
+                            print(f"{source:>9s} {mhz:>9d} {fps:>9d} {int(check_on):>9d} skipped: the controller "
+                                  f"does not take this refresh rate ({e})", flush=True)
+                            continue
                         except RuntimeError as e:
                             stalls += 1
                             line = (f"{source:>9s} {mhz:>9d} {fps:>9d} {int(check_on):>9d} FAILED (no reply or "
@@ -314,6 +328,9 @@ def main():
             if csv_file:
                 csv_file.close()
                 print(f"wrote {args.csv}")
+    if not rows:
+        print("no cell ran (every refresh rate refused, or every cell failed): nothing was tested")
+        return 1
     return 1 if stalls or cleanup_failed or any(r["account"] or r["reset"] or r["stream_errors"] for r in rows) else 0
 
 

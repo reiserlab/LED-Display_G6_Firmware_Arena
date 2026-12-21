@@ -37,6 +37,13 @@ environments are `teensy41-10-10-v2-async-performance` and the bench build
 pixi tasks for them yet, so use `pixi run pio run -e <env> [-t upload]`. Never
 flash a v2 build on a v1.1.7 board.
 
+The non-blocking builds (`-DPERF_ASYNC_FRAME`: the `*-async-*` environments) run
+everything periodic on one timer, the metronome (`src/Metronome.h`): the spread
+send of the panel pairs, the Analog In and supply-current conversions, and the
+operating modes (`src/OperatingMode.h`, `0x1D` / `0x1E`). Its rate is one build
+constant, 8 kHz; the `*-12k` environments set 12 kHz for bench comparison.
+README.md, "Operating modes and the metronome".
+
 `src/ArenaConfig.h` is a thin selector that includes the right per-board
 header based on the flag. `src/constants.h` selects `panel_count_per_frame_row/col`
 the same way (the 2-10 branch also carries that board's refresh-rate
@@ -104,6 +111,15 @@ they just talk to whatever is plugged in and flashed. The pytest suite
 does not know which `ARENA_HW_*` build is on the device; a wrong-variant
 mismatch shows up as a failed `status == 0` assertion on the first
 `STREAM_FRAME_CMD` ("Bad stream-frame size"), not a pytest skip.
+
+**The pytest suite opens a serial port by itself.** Any test that takes the
+`transport` fixture makes `tests/conftest.py` find an attached arena and open
+it, even when you only wanted the offline tests of a mixed file. To run
+without touching a controller, name only files that have no hardware tests
+(`tests/test_stage1_host.py`, `tests/test_metronome_codec.py`,
+`tests/test_panel_tail_codec.py`, `tests/test_panel_reply_codec.py`), or pass
+`--transport=tcp` with no `--ip` (the hardware tests then fail before any port
+is opened).
 
 ## Adding a new hardware variant
 

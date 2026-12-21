@@ -205,7 +205,10 @@ enum StateKind : uint8_t {
                         //     | (isr_last as it was when the watchdog fired) << 9   (7 bits; 0 = main loop)
   ST_PREV_ISR_COUNT = 9,  // after a watchdog reset, one per ISR id with a non-zero count: code = ISR id,
                           // arg = min(65535, count >> 12) (units of 4096 entries)
-  ST_TIMER_FAIL   = 10, // IntervalTimer::begin() failed (no free PIT channel): code = 0, arg = requested refresh Hz
+  ST_TIMER_FAIL   = 10, // code 0: the refresh could not start, arg = requested refresh Hz (blocking builds: no free
+                        // PIT channel; metronome builds: the metronome is not running, or the rate is not one it can
+                        // send). code 1, 2: the metronome did not start at boot (Metronome.h kBeginNoTimer,
+                        // kBeginPriorities), arg = the metronome rate in Hz
   ST_SD_LAYOUT    = 11, // after sd_open: code bit0 contiguous, bit1 exFAT, bit2 legacy seek (diag), bit3 no same-index skip (diag); arg = sectors/cluster
   ST_SD_SLOW_CTX  = 12, // follows sd_slow: code = card errorCode(), arg = errorData() >> 16 (USDHC error bits)
   ST_SD_READS     = 13, // at pattern close/re-open: reads = arg << code (final count for that open)

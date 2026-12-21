@@ -10,6 +10,8 @@ SET_REFRESH_RATE_CMD        = 0x16
 GET_REFRESH_RATE_CMD        = 0x17   # returns uint16 LE Hz
 SET_PANEL_DISPLAY_MODE_CMD  = 0x1B   # [02 1B mode] 0=oneshot 1=persist 2=triggered 3=gated; default=persist
 GET_PANEL_DISPLAY_MODE_CMD  = 0x1C   # [01 1C] returns current panel display mode as single byte
+SET_OPERATING_MODE_CMD      = 0x1D   # [02 1D mode] 0 Standard, 1 Dim, 2 High brightness, 3 2P imaging; only while the display is stopped; reply as 0x1E
+GET_OPERATING_MODE_CMD      = 0x1E   # [01 1E] → 16-byte mode record (tests/metronome_codec.py)
 STOP_DISPLAY_CMD            = 0x30
 STREAM_FRAME_CMD            = 0x32
 DISPLAY_PSRAM_INDEX_CMD     = 0x3A   # payload: uint16 LE index, uint8 range 0-6 (required): show one PSRAM frame (test command)
@@ -53,6 +55,9 @@ GET_I2C_SCAN_CMD            = 0xB0   # [01 B0] Qwiic (Wire1) bus scan; returns [
 I2C_TRANSFER_CMD            = 0xB1   # [len B1 addr wlen w... rlen] Qwiic write-then-read (repeated start); returns rlen bytes
 SET_ANALOG_IN_CONFIG_CMD    = 0x90   # [04 90 active_mask log_hz_lo log_hz_hi] background analog-in sampling; reply as 0x91
 GET_ANALOG_IN_CONFIG_CMD    = 0x91   # [01 91] → 21-byte sampler record (src/AinSampler.h)
+SET_METRONOME_CMD           = 0x94   # [02 94 flags] bit0 = clear the counters; reply as 0x95
+GET_METRONOME_CMD           = 0x95   # [01 95] → 52-byte counters record (tests/metronome_codec.py)
+GET_ANALOG_SAMPLES_CMD      = 0x97   # [06 97 first u32 max u8] → stored 1 ms samples (tests/metronome_codec.py)
 SET_ETHERNET_IP_ADDRESS_CMD = 0xC0   # reserved, not yet implemented
 GET_ETHERNET_IP_ADDRESS_CMD = 0xC1
 GET_CONTROLLER_INFO_CMD     = 0xC2   # returns {version, capability_bitmap, mac[6], N, features[N]} (bit5 = io_ext, bit6 = ai_cal, bit7 = health)
@@ -99,6 +104,9 @@ FEATURE_PATTERN_BLOCK_READ = 13  # 0x8C: read a pattern file in framed blocks of
 FEATURE_BOOT_SCAN_FLAG  = 12  # 0xD0/0xD1 flags bit 0x20: the boot panel scan (or its retry) is still due
 FEATURE_PSRAM_RANGE     = 5   # 0x3A takes [index u16, last byte u8] (a duty before bit 14, a range 0-6 with it)
 FEATURE_RANGE_BYTE      = 14  # the last byte of every display block is a brightness range 0-6; 0x88 is 13 B; Stop turns all outputs off; 0xDF takes a trigger edge
+
+FEATURE_MODES_METRONOME = 15  # 0x1D/0x1E operating modes, 0x94/0x95 metronome counters, 0x97 1 ms samples (non-blocking builds)
+FEATURE_POWER_INPUT     = 16  # this build has 0x9A/0x9B (arena_10-10 v2)
 
 RANGE_MAX = 6                      # largest brightness range; G6::range_max in src/G6PanelProtocol.h
 PATTERN_INFO_FLAG_OLD_FILE = 0x01  # 0x88 byte [12] bit 0: the stored byte is above RANGE_MAX

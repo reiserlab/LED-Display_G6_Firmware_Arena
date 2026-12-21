@@ -44,26 +44,42 @@ constexpr uint8_t panel_pixel_count_per_col = 20;
 constexpr uint16_t panel_pixel_count
     = (uint16_t)panel_pixel_count_per_row * panel_pixel_count_per_col;  // 400
 
+// Board id: the board this firmware was BUILT for (the -DARENA_HW_* flag, and
+// -DARENA_10_10_V2), reported in GET_OPERATING_MODE (0x1E) byte 15. It is not
+// read from the hardware: a build flashed on the wrong board reports the
+// build's board. 0 is never sent (a host shows "board not reported"). Values
+// are wire protocol: add new boards at the end, never renumber.
+constexpr uint8_t board_id_10_10    = 1;   // arena_10-10 v1.1.7
+constexpr uint8_t board_id_10_10_v2 = 2;   // arena_10-10 v2 (USB-C power input, Qwiic jack)
+constexpr uint8_t board_id_10_14    = 3;   // arena_10-14
+constexpr uint8_t board_id_12_18    = 4;   // arena_12-18
+constexpr uint8_t board_id_2_10     = 5;   // G6_2x10: arena_10-10 board with 2 rows populated
+
 #if defined(ARENA_HW_10_10)
 constexpr uint8_t panel_count_per_frame_row = 4;   // G6_4x10 arena (arena_10-10)
 constexpr uint8_t panel_count_per_frame_col = 10;
 #ifdef ARENA_10_10_V2
 constexpr bool    qwiic_present = true;            // arena_10-10 v2: Qwiic/STEMMA QT jack on Wire1 (D16/D17), as on the 10-14
+constexpr uint8_t board_id = board_id_10_10_v2;
 #else
 constexpr bool    qwiic_present = false;           // no Qwiic/STEMMA QT jack on arena_10-10 v1.1.7
+constexpr uint8_t board_id = board_id_10_10;
 #endif
 #elif defined(ARENA_HW_10_14)
 constexpr uint8_t panel_count_per_frame_row = 4;   // G6_4x10 arena (arena_10-14)
 constexpr uint8_t panel_count_per_frame_col = 10;
 constexpr bool    qwiic_present = true;            // J2 Qwiic/STEMMA QT jack (arena_10-14), same pins as arena_12-18
+constexpr uint8_t board_id = board_id_10_14;
 #elif defined(ARENA_HW_12_18)
 constexpr uint8_t panel_count_per_frame_row = 4;   // G6_4x12 arena (arena_12-18)
 constexpr uint8_t panel_count_per_frame_col = 12;
 constexpr bool    qwiic_present = true;            // J2 Qwiic/STEMMA QT jack (arena_12-18 v1.0)
+constexpr uint8_t board_id = board_id_12_18;
 #elif defined(ARENA_HW_2_10)
 constexpr uint8_t panel_count_per_frame_row = 2;   // G6_2x10 arena — the CSHL course controllers
 constexpr uint8_t panel_count_per_frame_col = 10;
 constexpr bool    qwiic_present = false;           // no Qwiic/STEMMA QT jack on the 2x10 board
+constexpr uint8_t board_id = board_id_2_10;
 #else
 #error "Define ARENA_HW_10_10, ARENA_HW_10_14, ARENA_HW_12_18 or ARENA_HW_2_10 in build_flags (see platformio.ini)"
 #endif
@@ -201,6 +217,26 @@ constexpr uint32_t refresh_rate_gs2_default  = 1200;
 #endif
 
 // -----------------------------------------------------------------------------
+// The metronome (src/Metronome.h): the one timer of the non-blocking builds.
+// Frames, panel sends and analog conversions all happen on its ticks. The
+// rate is this ONE build constant: 8 kHz, or -DMETRONOME_HZ=12000 for the
+// second candidate. It must be a whole number of ticks per millisecond.
+// -----------------------------------------------------------------------------
+#ifndef METRONOME_HZ
+#define METRONOME_HZ 8000
+#endif
+constexpr uint32_t metronome_hz = METRONOME_HZ;
+// Reply records of the mode and metronome commands (commands.h 0x1E, 0x95, 0x97).
+constexpr uint8_t  operating_mode_reply_version    = 1;
+constexpr uint8_t  operating_mode_reply_byte_count = 16;
+constexpr uint8_t  metronome_reply_version         = 1;
+constexpr uint8_t  metronome_reply_byte_count      = 52;
+constexpr uint8_t  analog_samples_reply_version    = 1;
+constexpr uint8_t  analog_samples_header_byte_count = 11;
+constexpr uint8_t  analog_sample_byte_count        = 7;
+constexpr uint8_t  analog_samples_max_per_reply    = 26;   // 11 + 26 x 7 = 193 bytes, under the 255-byte reply
+
+// -----------------------------------------------------------------------------
 // Ethernet / TCP framing.
 // -----------------------------------------------------------------------------
 
@@ -280,6 +316,19 @@ constexpr uint8_t feature_bit_range_byte      = 14;  // the last byte of every d
                                                      // (G6PanelProtocol.h), never a duty: 0xFF takes an optional range, 0x08 param[11]
                                                      // is 0 = stored / 1..7 = range 0..6, 0x88 has a flags byte, 0x32 and 0x3A refuse a
                                                      // larger byte, 0xDF takes a trigger-edge flags byte, 0x30 turns every output off
+constexpr uint8_t feature_bit_modes_metronome = 15;  // operating modes 0x1D/0x1E (OperatingMode.h), metronome counters
+                                                     // 0x94/0x95, 1 kHz samples 0x97 (Metronome.h): non-blocking builds
+constexpr uint8_t feature_bit_power_input     = 16;  // this build has the power input: 0x9A/0x9B (PowerInput.h)
+#ifdef PERF_ASYNC_FRAME
+constexpr bool modes_metronome_present = true;
+#else
+constexpr bool modes_metronome_present = false;
+#endif
+#if defined(ARENA_HW_10_10) && defined(ARENA_10_10_V2) && !defined(POWER_INPUT_OFF)
+constexpr bool power_input_present = true;
+#else
+constexpr bool power_input_present = false;
+#endif
 constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
                                                (qwiic_present ? (1u << feature_bit_qwiic_i2c) : 0u) |
                                                (1u << feature_bit_ai_sampler) |
@@ -294,7 +343,9 @@ constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventor
                                                (1u << feature_bit_panel_identity) |
                                                (1u << feature_bit_boot_scan_flag) |
                                                (1u << feature_bit_pattern_block_read) |
-                                               (1u << feature_bit_range_byte);
+                                               (1u << feature_bit_range_byte) |
+                                               (modes_metronome_present ? (1u << feature_bit_modes_metronome) : 0u) |
+                                               (power_input_present ? (1u << feature_bit_power_input) : 0u);
 
 // -----------------------------------------------------------------------------
 // SD pattern backend — Modes 2/3/4 load .pat files from the built-in SD slot.
@@ -365,6 +416,10 @@ constexpr uint8_t do2_dir_pin  = 34;  // DO2 U3 direction (D34, Teensy pad 26)
 //   arena_10-10    J27          J29                 J28      (v1.1.7 and v2r1)
 //   arena_10-14    J29          J30                 J31      (v1.0)
 // Code and docs name the BNCs by their silkscreen label, not the designator.
+// Analog Out level that Stop (0x30) sets: the ONE place that says what "off"
+// means for Analog Out. 0 V today. Open (2026-12-21, not decided): a rig whose
+// LED driver is dark at 5 V needs another level, or a level per rig.
+constexpr uint16_t stop_analog_out_mv   = 0;
 constexpr uint8_t  mcp4725_i2c_addr     = 0x60;   // "Analog Out" DAC on Wire (A0 strapped to GND)
 constexpr uint8_t  mcp4725_cmd_write_dac_eeprom = 0x60;  // C2:C0 = 011, PD1:PD0 = 00 (same value as the address, different meaning)
 constexpr uint32_t mcp4725_eeprom_write_timeout_ms = 100;  // datasheet: 25 ms typical, 50 ms maximum

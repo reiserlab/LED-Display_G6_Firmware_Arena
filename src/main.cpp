@@ -12,6 +12,7 @@
 #include "BootDiag.h"
 #include "DioPair.h"
 #include "PowerInput.h"
+#include "Metronome.h"
 
 NetworkManager   net;
 SerialManager    serial;
@@ -145,6 +146,16 @@ void setup() {
   // (A POWER_INPUT_PD_AT_BOOT build starts PD at the end of setup().)
   PowerInput::begin();
   spi.begin();  // waits out panel_power_settle_ms before driving any CS line
+#ifdef PERF_ASYNC_FRAME
+  // The metronome: the one timer behind the spread send and the analog
+  // sampling. From here on it owns ADC1 (Analog In) and, on boards with the
+  // power input, ADC2 (supply current). A failure (no free timer channel)
+  // leaves the display unable to start: armRefreshTimer() then refuses and
+  // records STATE(timer_fail).
+  if (!Metronome::begin()) {
+    Telemetry::state(Telemetry::ST_TIMER_FAIL, Metronome::beginError(), (uint16_t)Metronome::kHz);
+  }
+#endif
   sd.begin();  // mounts BUILTIN_SDCARD for Modes 2/3/4; safe with no card
 
   // A watchdog or software reset restarts the controller in ALL_OFF, but the

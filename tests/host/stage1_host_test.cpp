@@ -7,7 +7,12 @@
 #include <cstring>
 #include <initializer_list>
 
+#include <vector>
+
 #include "G6PanelProtocol.h"
+#include "MsAverage.h"
+#include "OperatingMode.h"
+#include "SpreadSchedule.h"
 
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { std::printf("FAILED line %d: %s\n", __LINE__, #cond); ++failures; } } while (0)
@@ -52,8 +57,337 @@ static void test_range() {
   CHECK(G6::trig_edge_flags_mask == 0x01);
 }
 
+// ---- Spread send (SpreadSchedule.h) ----
+// Runs the scheduler for `ticks` ticks. A pair put on the wire at tick t is
+// finished `pair_ticks_x10 / 10` ticks later (10 = exactly one tick: it ends
+// before the next tick's interrupt). Returns the tick of every pair sent.
+struct SpreadRun {
+  std::vector<uint32_t> pair_tick;     // tick at which each pair went out
+  std::vector<uint32_t> frame_tick;    // tick of each frame start
+  std::vector<uint32_t> frame_end;     // tick in which each frame's last pair finished
+};
+static SpreadRun run_spread(Spread::Scheduler &s, uint32_t ticks, uint16_t pairs, uint32_t pair_ticks_x10,
+                            uint32_t hold_from = 0, uint32_t hold_to = 0, bool ready = true) {
+  SpreadRun r;
+  bool on_wire = false;
+  uint32_t done_x10 = 0;   // time (ticks x 10) at which the pair on the wire finishes
+  for (uint32_t t = 0; t < ticks; ++t) {
+    // Completions that happened before this tick's interrupt.
+    if (on_wire && done_x10 <= t * 10) {
+      on_wire = false;
+      if (s.onPairDone()) r.frame_end.push_back(t - 1);
+    }
+    const bool hold = t >= hold_from && t < hold_to;
+    const Spread::Scheduler::Action a = s.onTick(ready, pairs, hold);
+    if (a.frame_start) r.frame_tick.push_back(t);
+    if (a.send_pair >= 0) {
+      CHECK(!on_wire);                       // never two pairs on the wire
+      on_wire = true;
+      done_x10 = t * 10 + pair_ticks_x10;
+      r.pair_tick.push_back(t);
+    }
+  }
+  return r;
+}
+
+static void test_spread() {
+  using Spread::rate_valid;
+  using Spread::slot_tick;
+  // The placements the plan names.
+  for (int k = 0; k < 10; ++k) CHECK(slot_tick((uint16_t)k, 20, 10) == 2 * k);          // 8 kHz, 20 panels: every second tick
+  {
+    // 8 kHz, 30 panels: three ticks in four.
+    bool used[20] = {};
+    for (int k = 0; k < 15; ++k) { const uint16_t t = slot_tick((uint16_t)k, 20, 15); CHECK(t < 20 && !used[t]); used[t] = true; }
+    for (int q = 0; q < 5; ++q) {
+      CHECK(used[4 * q] && used[4 * q + 1] && used[4 * q + 2] && !used[4 * q + 3]);
+    }
+  }
+  for (int k = 0; k < 10; ++k) CHECK(slot_tick((uint16_t)k, 80, 10) == 8 * k);          // Dim: one tick in eight
+  for (int k = 0; k < 10; ++k) CHECK(slot_tick((uint16_t)k, 30, 10) == 3 * k);          // 12 kHz, 20 panels
+  for (int k = 0; k < 15; ++k) CHECK(slot_tick((uint16_t)k, 30, 15) == 2 * k);          // 12 kHz, 30 panels
+  CHECK(slot_tick(3, 20, 0) == 0);
+
+  // Rates the metronome can produce.
+  CHECK(rate_valid(8000, 400, 10) && rate_valid(8000, 400, 15) && rate_valid(8000, 400, 20));
+  CHECK(!rate_valid(8000, 400, 21));           // fewer ticks than pairs
+  CHECK(rate_valid(8000, 100, 15) && rate_valid(8000, 800, 10) && !rate_valid(8000, 800, 15));
+  CHECK(!rate_valid(8000, 300, 10) && !rate_valid(8000, 1200, 10) && !rate_valid(8000, 0, 10));
+  CHECK(rate_valid(12000, 400, 20) && rate_valid(12000, 1200, 10) && rate_valid(12000, 300, 15));
+  CHECK(rate_valid(8000, 1, 10));              // 8000 ticks per frame fit the 16-bit count
+  CHECK(!rate_valid(96000, 1, 10));            // 96000 do not
+  // Every row of the mode table passes the rule at both metronome rates, up
+  // to 40 panels. The rule counts ticks, not time: whether the pairs also fit
+  // depends on how long a pair is on the wire (the 40-panel case below).
+  for (uint8_t m = 0; m < OpMode::kCount; ++m) {
+    for (uint32_t hz : { 8000u, 12000u }) {
+      for (uint16_t pairs : { (uint16_t)10, (uint16_t)15, (uint16_t)20 }) CHECK(rate_valid(hz, OpMode::table[m].refresh_hz, pairs));
+    }
+  }
+
+  // Nothing is sent before configure(), or with no frame ready.
+  {
+    Spread::Scheduler s;
+    CHECK(s.idle());
+    SpreadRun r = run_spread(s, 50, 10, 7);
+    CHECK(r.pair_tick.empty() && r.frame_tick.empty());
+    s.configure(20);
+    r = run_spread(s, 50, 10, 7, 0, 0, /*ready=*/false);
+    CHECK(r.pair_tick.empty() && s.idle() && s.counters().frames == 0);
+    r = run_spread(s, 50, 0, 7);              // a frame of no pairs is not started
+    CHECK(r.pair_tick.empty() && s.counters().frames == 0);
+  }
+
+  // Standard, 20 and 30 panels at 8 kHz; Dim; both at 12 kHz, where a pair
+  // (93 us) is longer than a tick (83 us). No late or skipped slots.
+  struct Case { uint16_t tpf, pairs; uint32_t pair_x10; };
+  for (const Case c : { Case{20, 10, 8}, Case{20, 15, 8}, Case{80, 10, 8}, Case{80, 15, 8},
+                        Case{30, 10, 12}, Case{30, 15, 12}, Case{120, 15, 12} }) {
+    Spread::Scheduler s;
+    s.configure(c.tpf);
+    const uint32_t frames = 7;
+    SpreadRun r = run_spread(s, frames * c.tpf, c.pairs, c.pair_x10);
+    CHECK(r.frame_tick.size() == frames);
+    CHECK(r.pair_tick.size() == frames * c.pairs);
+    for (uint32_t f = 0; f < r.frame_tick.size(); ++f) CHECK(r.frame_tick[f] == f * c.tpf);   // the frame clock is rigid
+    for (uint32_t i = 0; i < r.pair_tick.size(); ++i) {
+      const uint32_t f = i / c.pairs, k = i % c.pairs;
+      CHECK(r.pair_tick[i] == f * c.tpf + Spread::slot_tick((uint16_t)k, c.tpf, c.pairs));
+    }
+    CHECK(s.counters().frames == frames);
+    CHECK(s.counters().late_slots == 0 && s.counters().skipped_slots == 0 && s.counters().skipped_frames == 0);
+    // The frame-start output falls well inside the frame period.
+    CHECK(r.frame_end.size() >= frames - 1);
+    for (uint32_t f = 0; f < r.frame_end.size(); ++f) CHECK(r.frame_end[f] < (f + 1) * c.tpf);
+  }
+
+  // 40 panels (20 pairs) at 400 frames/s. 8 kHz: a pair (0.75 tick) on every
+  // tick, nothing late. 12 kHz: a pair (1.1 ticks) takes two ticks, 20 pairs
+  // take 40 ticks and the frame period is 30: every second frame start is
+  // dropped. rate_valid() passes both; the second is a known limit of the
+  // 12 kHz rate (40 panels are not in stage 1), and it shows in the counters.
+  {
+    Spread::Scheduler s;
+    s.configure(20);
+    SpreadRun r = run_spread(s, 8 * 20, 20, 8);
+    CHECK(r.frame_tick.size() == 8 && r.pair_tick.size() == 160);
+    CHECK(s.counters().late_slots == 0 && s.counters().skipped_frames == 0);
+  }
+  {
+    Spread::Scheduler s;
+    s.configure(30);
+    run_spread(s, 8 * 30, 20, 12);
+    CHECK(s.counters().frames == 4 && s.counters().skipped_frames == 4);
+    CHECK(s.counters().skipped_slots == 4 * 20);
+    CHECK(s.counters().late_slots > 0);
+  }
+
+  // The bus is held for 5 ticks (a blocking transfer): the pairs due then go
+  // out late, one per tick, are counted, and the frame still ends in time.
+  {
+    Spread::Scheduler s;
+    s.configure(20);
+    SpreadRun r = run_spread(s, 40, 10, 8, /*hold_from=*/3, /*hold_to=*/8);
+    CHECK(r.pair_tick.size() == 20);
+    CHECK(r.pair_tick[1] == 2 && r.pair_tick[2] == 8 && r.pair_tick[3] == 9 && r.pair_tick[4] == 10);
+    CHECK(r.pair_tick[5] == 11 && r.pair_tick[6] == 12);       // back on its own tick
+    CHECK(s.counters().late_slots == 4);                       // pairs 2, 3, 4, 5 (due 4, 6, 8, 10)
+    CHECK(s.counters().skipped_frames == 0 && s.counters().frames == 2);
+  }
+  // Held at the frame boundary: the frame starts (the output rises), its first pair is late.
+  {
+    Spread::Scheduler s;
+    s.configure(20);
+    SpreadRun r = run_spread(s, 20, 10, 8, 0, 3);
+    CHECK(r.frame_tick.size() == 1 && r.frame_tick[0] == 0);
+    CHECK(r.pair_tick[0] == 3 && r.pair_tick[1] == 4 && r.pair_tick[2] == 5 && r.pair_tick[3] == 6);
+    CHECK(s.counters().late_slots == 3);                       // pairs 0, 1, 2 (due 0, 2, 4); pair 3 goes on its tick 6
+  }
+
+  // A frame that cannot finish in its period: pairs that take 2.5 ticks, one
+  // tick apart. The frame keeps going, the next frame start is dropped and
+  // its pairs are counted as skipped; the clock does not slip.
+  {
+    Spread::Scheduler s;
+    s.configure(10);
+    SpreadRun r = run_spread(s, 60, 10, 25);
+    CHECK(!r.frame_tick.empty() && r.frame_tick[0] == 0);
+    for (uint32_t f : r.frame_tick) CHECK(f % 10 == 0);        // frames only start on boundaries
+    CHECK(s.counters().skipped_frames >= 2);
+    CHECK(s.counters().skipped_slots == s.counters().skipped_frames * 10);
+    CHECK(s.counters().late_slots > 0);
+    CHECK(s.counters().frames + s.counters().skipped_frames == 6);   // every boundary is a frame or a skip
+  }
+
+  // Stop: the rest of the frame in flight goes out at once, one pair per
+  // tick, and the frame is whole. Nothing is counted late or skipped, and no
+  // frame start is counted as dropped while no frame is wanted.
+  {
+    Spread::Scheduler s;
+    s.configure(80);                           // Dim: one pair every 8 ticks
+    uint32_t sent = 0, ticks = 0;
+    bool ended = false;
+    for (int t = 0; t < 12; ++t, ++ticks) {    // pairs 0 and 1 sent (ticks 0, 8)
+      const Spread::Scheduler::Action a = s.onTick(true, 10, false);
+      if (a.send_pair >= 0) { ++sent; CHECK(!s.onPairDone()); }
+    }
+    CHECK(sent == 2 && s.frameActive());
+    s.finishNow();
+    for (int t = 0; t < 100 && !ended; ++t, ++ticks) {   // no frame is wanted from here on
+      const Spread::Scheduler::Action a = s.onTick(false, 10, false);
+      CHECK(!a.frame_start);
+      if (a.send_pair >= 0) { CHECK(a.send_pair == (int16_t)sent); ++sent; ended = s.onPairDone(); }
+    }
+    CHECK(ended && sent == 10 && s.idle());
+    CHECK(ticks == 12 + 8);                    // the 8 pairs left took 8 ticks, not 64
+    CHECK(s.counters().late_slots == 0 && s.counters().skipped_slots == 0 && s.counters().skipped_frames == 0);
+    s.finishNow();                             // no frame in flight: no effect on the next frame
+    s.configure(20);
+    SpreadRun r = run_spread(s, 20, 10, 8);
+    CHECK(r.pair_tick.size() == 10 && r.pair_tick[1] == 2 && r.pair_tick[9] == 18);
+  }
+  // A frame boundary that passes during a long frame with nothing due there is not a skipped frame.
+  {
+    Spread::Scheduler s;
+    s.configure(10);
+    bool on_wire = false;
+    uint32_t done = 0;
+    for (uint32_t t = 0; t < 30; ++t) {
+      if (on_wire && done <= t) { on_wire = false; s.onPairDone(); }
+      const Spread::Scheduler::Action a = s.onTick(t == 0, 10, false);   // one frame only, pairs of 2 ticks
+      if (a.send_pair >= 0) { on_wire = true; done = t + 2; }
+    }
+    CHECK(s.counters().frames == 1 && s.counters().skipped_frames == 0 && s.counters().skipped_slots == 0);
+  }
+  // The first frame: the caller keeps the clock at a boundary (configure(),
+  // no onTick()) until a frame is ready, so it starts on that tick. Ticked
+  // from the start instead, it would start at the next boundary, tick 80.
+  {
+    Spread::Scheduler s;
+    uint32_t start = 0xFFFF;
+    for (uint32_t t = 0; t < 40; ++t) {
+      const bool ready = t >= 7;
+      if (!ready) { s.configure(80); continue; }
+      const Spread::Scheduler::Action a = s.onTick(ready, 10, false);
+      if (a.frame_start) start = t;
+      if (a.send_pair >= 0) s.onPairDone();
+    }
+    CHECK(start == 7);
+  }
+  {
+    Spread::Scheduler s;
+    // The pair count is taken at the frame start: a change during the frame waits.
+    s.configure(20);
+    Spread::Scheduler::Action a = s.onTick(true, 10, false);
+    CHECK(a.frame_start && a.send_pair == 0 && s.pairs() == 10);
+    CHECK(!s.onPairDone());
+    a = s.onTick(true, 15, false);
+    CHECK(!a.frame_start && s.pairs() == 10);
+    s.clearCounters();
+    CHECK(s.counters().frames == 0 && s.counters().skipped_slots == 0);
+  }
+}
+
+// ---- 1 ms averages (MsAverage.h) ----
+static void test_ms_average() {
+  MsAvg::Window w(32, 4095 - 32);
+  // Four conversions of Analog In 1, three of Analog In 2, eight of the supply.
+  for (uint16_t v : { 1000, 1001, 1002, 1003 }) w.add(0, v);
+  for (uint16_t v : { 2000, 2000, 2003 }) w.add(1, v);
+  for (int i = 0; i < 8; ++i) w.add(MsAvg::kChSupply, 500);
+  MsAvg::Closed c = w.close();
+  CHECK(c.s.flags == 0);
+  CHECK(c.s.mean_x16[0] == 16024);            // 1001.5 x 16
+  CHECK(c.s.mean_x16[1] == 32016);            // 2001 x 16
+  CHECK(c.s.mean_x16[2] == 8000);
+  CHECK(c.s.n == 4);
+  CHECK(c.min[0] == 1000 && c.max[0] == 1003 && c.min[1] == 2000 && c.max[1] == 2003);
+
+  // A millisecond with no conversion of Analog In 2 and none of the supply:
+  // the previous values are repeated and flagged held.
+  w.add(0, 1200);
+  c = w.close();
+  CHECK(c.s.flags == (MsAvg::kFlagHeld2 | MsAvg::kFlagHeldSup));
+  CHECK(c.s.mean_x16[0] == 1200 * 16 && c.s.mean_x16[1] == 32016 && c.s.mean_x16[2] == 8000);
+  CHECK(c.min[1] == 2001 && c.max[1] == 2001);
+  CHECK(c.s.n == 1);
+
+  // An empty millisecond: everything held.
+  c = w.close();
+  CHECK(c.s.flags == (MsAvg::kFlagHeld1 | MsAvg::kFlagHeld2 | MsAvg::kFlagHeldSup));
+  CHECK((c.s.flags & MsAvg::kFlagHeldAny) == MsAvg::kFlagHeldAny && c.s.n == 0);
+  CHECK(c.s.mean_x16[0] == 1200 * 16);
+
+  // Clipped inputs: at either end of the ADC range, per channel; the supply has no clip flag.
+  w.add(0, 4095); w.add(0, 2000); w.add(1, 2000); w.add(MsAvg::kChSupply, 4095);
+  c = w.close();
+  CHECK(c.s.flags == MsAvg::kFlagClip1);
+  w.add(0, 2000); w.add(1, 10); w.add(MsAvg::kChSupply, 1);
+  c = w.close();
+  CHECK(c.s.flags == MsAvg::kFlagClip2);
+  w.add(0, 33); w.add(1, 4095 - 33); w.add(MsAvg::kChSupply, 1);   // just inside the guard
+  c = w.close();
+  CHECK(c.s.flags == 0);
+  w.add(7, 123);                               // a channel that does not exist is ignored
+  for (int i = 0; i < 300; ++i) w.add(0, 100);
+  c = w.close();
+  CHECK(c.s.n == 255 && c.s.mean_x16[0] == 1600);
+  // Full scale times 16 fits the 16-bit field.
+  for (int i = 0; i < 12; ++i) w.add(0, 4095);
+  c = w.close();
+  CHECK(c.s.mean_x16[0] == 65520);
+
+  // The store: numbered from 0, the oldest are overwritten, a read is clamped.
+  static MsAvg::Sample buf[8];
+  MsAvg::Store<8> st(buf);
+  MsAvg::Sample out[8];
+  uint32_t first = 0;
+  CHECK(st.next() == 0 && st.oldest() == 0 && st.read(first, 8, out) == 0 && first == 0);
+  for (uint16_t i = 0; i < 5; ++i) { MsAvg::Sample smp{}; smp.mean_x16[0] = i; st.push(smp); }
+  first = 2;
+  CHECK(st.read(first, 8, out) == 3 && first == 2 && out[0].mean_x16[0] == 2 && out[2].mean_x16[0] == 4);
+  first = 5;
+  CHECK(st.read(first, 8, out) == 0 && first == 5);            // nothing newer yet
+  first = 99;
+  CHECK(st.read(first, 8, out) == 0 && first == 5);            // ahead of the store: moved back to "next"
+  for (uint16_t i = 5; i < 21; ++i) { MsAvg::Sample smp{}; smp.mean_x16[0] = i; st.push(smp); }
+  CHECK(st.next() == 21 && st.oldest() == 13);
+  first = 0;                                                    // overwritten: the reply starts at the oldest held
+  CHECK(st.read(first, 3, out) == 3 && first == 13 && out[0].mean_x16[0] == 13 && out[2].mean_x16[0] == 15);
+  first = 16;
+  CHECK(st.read(first, 8, out) == 5 && out[4].mean_x16[0] == 20);
+}
+
+// ---- Operating modes (OperatingMode.h) ----
+static void test_operating_mode() {
+  using namespace OpMode;
+  CHECK(kCount == 4 && kBootMode == kStandard);
+  CHECK(table[kStandard].panel_disp_mode == kDispOneshot && table[kStandard].refresh_hz == 400);
+  CHECK(table[kDim].panel_disp_mode == kDispOneshot && table[kDim].refresh_hz == 100);
+  CHECK(table[kHighBrightness].panel_disp_mode == kDispPersist && table[kHighBrightness].refresh_hz == 400);
+  CHECK(table[kTwoPhoton].panel_disp_mode == kDispTriggered && table[kTwoPhoton].refresh_hz == 400);
+  for (uint8_t m = 0; m < kCount; ++m) {
+    CHECK(valid(m));
+    CHECK(table[m].tick_source == kTickController);
+    CHECK(table[m].dark_on_error == (m == kTwoPhoton));        // only 2P imaging goes dark on an error
+    CHECK(effective(m, table[m].panel_disp_mode, table[m].refresh_hz) == m);
+    CHECK(effective(m, (uint8_t)(table[m].panel_disp_mode ^ 1), table[m].refresh_hz) == kCustom);
+    CHECK(effective(m, table[m].panel_disp_mode, table[m].refresh_hz + 100) == kCustom);
+    // The panel display modes are the low two bits of a display opcode.
+    CHECK(G6::disp_opcode_with_mode(G6::cmd_disp_16lvl_oneshot, table[m].panel_disp_mode) ==
+          (uint8_t)(G6::cmd_disp_16lvl_oneshot | table[m].panel_disp_mode));
+  }
+  CHECK(!valid(kCount) && !valid(kCustom));
+  CHECK(effective(kCustom, kDispOneshot, 400) == kCustom && effective(9, kDispOneshot, 400) == kCustom);
+  // Standard and Dim differ only in the rate: a rate change moves neither into the other.
+  CHECK(effective(kStandard, kDispOneshot, 100) == kCustom);
+}
+
 int main() {
   test_range();
+  test_spread();
+  test_ms_average();
+  test_operating_mode();
   if (failures == 0) std::printf("ok\n");
   return failures ? 1 : 0;
 }

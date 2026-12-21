@@ -2,8 +2,13 @@
 GET_ANALOG_IN_CONFIG 0x91, telemetry STATE kind ain_sample (src/AinSampler.h).
 
 Needs no signal on the BNCs: the tests check rates, counters, record shape and
-that the sampled value agrees with a direct read. They leave sampling off, as
-at boot. Nothing is written to EEPROM or the SD card.
+that the sampled value agrees with a direct read. They leave the configuration
+as at boot (no channel active, no logging). Nothing is written to EEPROM or the
+SD card.
+
+Metronome builds (0xC2 feature bit 15) sample from boot, whatever the mask: the
+mask there only selects the channels that are logged, and the "sampling" flag is
+always set.
 """
 import struct
 import time
@@ -13,6 +18,7 @@ import pytest
 from .commands import (
     ALL_OFF_CMD,
     FEATURE_AI_SAMPLER,
+    FEATURE_MODES_METRONOME,
     GET_ANALOG_IN_CMD,
     GET_ANALOG_IN_CONFIG_CMD,
     GET_ANALOG_IN_RAW_CMD,
@@ -81,7 +87,11 @@ def sampler(transport):
 def test_off_at_start_and_record_shape(sampler):
     r = get(sampler)
     assert r["ver"] == 1 and r["sample_hz"] == 1000
-    assert (r["mask"], r["log_hz"], r["flags"]) == (0, 0, 0)
+    st, _, info, _ = sampler.command(GET_CONTROLLER_INFO_CMD)
+    assert st == 0
+    # A metronome build samples from boot: no channel is active, and the sampling flag is set.
+    always_on = bool(controller_features(info) & (1 << FEATURE_MODES_METRONOME))
+    assert (r["mask"], r["log_hz"], r["flags"]) == (0, 0, FLAG_SAMPLING if always_on else 0)
 
 
 def test_rejects_bad_args(sampler):

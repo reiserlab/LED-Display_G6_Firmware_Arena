@@ -8,6 +8,7 @@
 #include "PanelInventory.h"
 #include "PanelIdentity.h"
 #include "G6PanelProtocol.h"
+#include "OperatingMode.h"
 #include "commands.h"
 
 enum class ArenaState : uint8_t {
@@ -67,14 +68,29 @@ class CommandProcessor {
 
   // GS mode + refresh tracking.
   uint16_t block_byte_count_ = G6::block_byte_count_gs16;
+  // Operating mode (OperatingMode.h; metronome builds). The row last selected
+  // with SET_OPERATING_MODE; the panel display mode and the refresh rate below
+  // start as that row's and may be changed one by one (0x1B, 0x16), after
+  // which the mode reads back as custom.
+  uint8_t  op_mode_ = OpMode::kBootMode;
+#ifdef PERF_ASYNC_FRAME
+  uint32_t refresh_rate_hz_  = OpMode::table[OpMode::kBootMode].refresh_hz;
+#else
   uint32_t refresh_rate_hz_  = AC::constants::refresh_rate_gs16_default;
+#endif
   bool     refresh_rate_explicit_ = false;  // host set via SET_REFRESH_RATE
 
-  // Panel display mode: 0=oneshot, 1=persist (default), 2=triggered, 3=gated.
+  // Panel display mode: 0=oneshot, 1=persist, 2=triggered, 3=gated. After
+  // boot: the boot operating mode's (one-shot) in metronome builds, persist in
+  // the blocking builds.
   // Governs the DISP_* opcode stamped into every panel block the controller
   // synthesises or patches (SD frames, streamed frames, ALL_ON).
   // Error-glyph frames are exempt — they always use the opcode from buildErrorFrame.
+#ifdef PERF_ASYNC_FRAME
+  uint8_t panel_disp_mode_ = OpMode::table[OpMode::kBootMode].panel_disp_mode;
+#else
   uint8_t panel_disp_mode_ = 1;
+#endif
 
   // Frame buffer holds the current frame (streamed, SD-loaded, all-on, or
   // error glyph) including the 4-byte prefix the SPI dispatcher skips.
@@ -100,6 +116,7 @@ class CommandProcessor {
   uint8_t  all_on_range_    = AC::constants::all_on_range_default;
   uint8_t  last_load_error_ = 0;   // CE code of the last loadFrame (0 = it loaded): tells TRIAL_PARAMS why a trial did not start
   uint32_t last_advance_us_ = 0;   // Mode 2 frame-advance clock
+  bool     playback_rebase_  = false;  // metronome builds: set that clock from the first frame's presentation (handlePresented)
   uint32_t last_sample_us_  = 0;   // Mode 4 AIN sample clock
   uint8_t  loop_input_      = 0;   // Mode 4 input of this trial (constants.h mode4_input_*)
   uint32_t ain_loop_seq_    = 0;   // Mode 4 with the background sampler: sample count at the last step
@@ -150,6 +167,7 @@ class CommandProcessor {
   uint8_t  ainFlags() const;                    // the 0xA4 flags byte (without the over-range bits)
   void     ainCalReply(uint8_t command_byte);   // send the calibration record
   uint32_t trial_end_ms_    = 0;   // trial_params (0x08) Duration auto-stop deadline; 0 = not armed
+  uint32_t trial_end_us_    = 0;   // the same deadline on the micros() clock (valid while trial_end_ms_ != 0): serviceOpenLoop
   // Telemetry FRAME de-dup (Telemetry.h): transmitOnRefresh records a FRAME
   // only when the displayed index/pattern differs from the last one recorded.
   // 0xFFFF = "nothing recorded yet" (reset in enterPatternMode so the first
@@ -175,6 +193,27 @@ class CommandProcessor {
   uint8_t  frame_src_flags_  = 0;      // Telemetry::kFrameFlag*
   bool     buf_presented_    = true;   // frame_buf_ content has reached the panels at least once
   uint8_t  superseded_pending_ = 0;    // buffers replaced before any transfer since the last FRAME record (saturating)
+  // Hand-over of frame_buf_ to the spread send (metronome builds,
+  // transmitOnRefresh). frame_dirty_: the buffer changed since it was last
+  // handed over. Each hand-over of changed content gets the next tag; sub_
+  // keeps what the FRAME record of that content needs, because the buffer may
+  // already hold a later frame when the send reports its first slot.
+  bool     frame_dirty_      = true;
+  uint32_t frame_tag_        = 0;
+  struct Submitted {
+    uint32_t tag = 0;
+    uint16_t frame_index = 0;
+    uint16_t pattern = 0;
+    uint32_t sd_us = 0;
+    uint32_t req_us = 0;
+    uint8_t  src_flags = 0;
+    bool     is_frame = false;    // an SD frame (counts as superseded when replaced unsent)
+    bool     presented = false;
+  } sub_;
+  void noteBufferReplaced();   // frame_buf_ is about to get new content: count an unsent frame, mark dirty
+  void notePresented();        // take the send's "started" report: presentation accounting + FRAME record
+  void handlePresented(const SpiManager::Presented &pr);
+  void noteSendStopped();      // after a disarm or Stop: count a handed-over frame that will never go out
   uint32_t open_reads_       = 0;      // readFrame calls since the pattern was opened (STATE sd_reads)
 
   // Digital IO roles (#135, SET_DIO_ROLE 0xAC). Ports are 1-based on the wire
@@ -364,6 +403,11 @@ class CommandProcessor {
   void handleTrialParams(const ParsedCommand &cmd);
   void handleSetFramePosition(const ParsedCommand &cmd);
   void handleGetControllerInfo();
+#ifdef PERF_ASYNC_FRAME
+  void operatingModeReply(uint8_t command_byte);       // 0x1E / reply of 0x1D
+  void metronomeReply(uint8_t command_byte);           // 0x95 / reply of 0x94
+  void handleGetAnalogSamples(const uint8_t *args, uint8_t claimed_len);  // 0x97
+#endif
   void handleGetPanelReplyStats(uint8_t command_byte, bool one_panel, uint8_t panel_number);  // 0xD4 / reply of 0xD5 (src/PanelReply.h)
   void handleGetHealth();                                // get-health (0xCA) — O(1), no SD I/O (issue #50)
   void handleGetFirmwareVersion();                       // get-firmware-version (0xCB) — compiled-in git identity (src/Version.h)
@@ -419,8 +463,8 @@ class CommandProcessor {
   uint32_t late_boot_due_ms_        = AC::constants::panel_late_boot_blank_ms;
  private:
   bool outputsOff();   // Stop: Analog Out 0 V, Digital IO 1-4 low, PWM off; false = Analog Out write failed
-  void enterAllOn();
-  void enterStreamingFrame(uint16_t block_byte_count);
+  bool enterAllOn();
+  bool enterStreamingFrame(uint16_t block_byte_count);
   bool enterPatternMode(ArenaState mode, uint16_t pattern_id,
                         int16_t frame_rate_hz, int16_t gain,
                         uint16_t init_frame, uint16_t duration_ticks);

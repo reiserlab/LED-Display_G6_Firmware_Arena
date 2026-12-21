@@ -52,7 +52,9 @@ bool SdManager::begin() {
   return mounted_;
 }
 
-void SdManager::scanPatterns() {
+// FLASHMEM: cold (runs at mount and after a card change), kept out of RAM1 so its code stays
+// below the next 32 KB step (a step costs 32 KB of stack).
+FLASHMEM void SdManager::scanPatterns() {
   File dir = SD.open(pattern_dir);
   if (!dir || !dir.isDirectory()) {
     if (dir) dir.close();
@@ -507,7 +509,8 @@ void SdManager::removeAt(uint16_t pos) {
   --pattern_count_;
 }
 
-bool SdManager::writeManifest() {
+// FLASHMEM: cold (after an upload, a delete or a purge); see scanPatterns().
+FLASHMEM bool SdManager::writeManifest() {
   if (!mounted_) return false;
   // Every rewrite of the manifest files moves the generation, also one that
   // changes no pattern (deleting the staging file) or that fails halfway: a host

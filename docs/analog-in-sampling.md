@@ -3,6 +3,25 @@
 **Status: built, not yet run on hardware (2026-12-13).** Opcodes 0x90/0x91 were
 decided 2026-12-13; `g6_03-controller.md` still has to list them. Source: `src/AinSampler.h`.
 
+## Metronome builds (feature bit 15): what differs
+
+This document describes the blocking builds. In the non-blocking builds the
+metronome (`src/Metronome.h`; README.md, "Operating modes and the metronome")
+owns the ADC, and these points differ from the text below:
+
+- Both inputs are sampled from boot, whether or not a channel is active. The
+  mask of `0x90` selects only the channels that are logged; mask 0 stops the
+  logging. Flag bit 0 (sampling) of `0x91` is always set.
+- A sample is the mean of that millisecond's conversions, not one conversion.
+  The inputs are converted in turn between panel sends, so the number of
+  conversions per millisecond varies and the two channels are not a fixed
+  0.5 ms apart. `0xA5` returns the latest 1 ms mean; the minimum and maximum
+  of a log sample are single conversions.
+- A millisecond in which an input had no conversion repeats its previous
+  value (counted; `0x97` flags it per sample).
+- The 1 ms samples themselves are read with `GET_ANALOG_SAMPLES` (0x97).
+- `0x90` with an active channel is refused when the metronome did not start.
+
 ## What it does
 
 When the host marks an analog input as active, the controller samples both
@@ -31,6 +50,10 @@ inputs in turn, the same converter the calibration used).
 `SET_ANALOG_IN_CONFIG` 0x90: `[04 90 active_mask log_hz_lo log_hz_hi]`
 
 - `active_mask`: bit0 = Analog In 1, bit1 = Analog In 2. 0 stops sampling.
+  Metronome builds (feature bit 15) sample both inputs from boot, whatever the
+  mask: there the mask selects the channels that are logged, 0 stops the
+  logging, and flag bit 0 (sampling) is always set. See README.md, "Operating
+  modes and the metronome".
 - `log_hz`: 0 (off), 10, 50, 100, 250 or 500.
 - Not stored: the host sends it after connecting, from its rig configuration.
 - Refused during a closed-loop trial.

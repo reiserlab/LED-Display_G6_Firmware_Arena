@@ -85,6 +85,9 @@ All source files live in `src/`.
 | `NetworkManager.h/.cpp` | TCP server, G4 binary protocol parsing, response buffer |
 | `SerialManager.h/.cpp` | USB-CDC command source (same framing as TCP) |
 | `SpiManager.h/.cpp` | Dual SPI bus setup, panel-set table iteration, parallel transfers |
+| `Metronome.h/.cpp` | Non-blocking builds: the one timer (8 or 12 kHz) that paces the spread send and converts Analog In and the supply current between sends; 1 ms averages (`MsAverage.h`) |
+| `SpreadSchedule.h` | Where each panel pair of a frame goes on the metronome's ticks; late and skipped slot counts (pure logic, host-tested) |
+| `OperatingMode.h` | The operating-mode table: panel display mode, refresh rate and tick source per mode (`0x1D` / `0x1E`) |
 | `SdManager.h/.cpp` | SD mount, `/patterns/*.pat` listing, v2 header + frame CRC validation |
 | `CommandProcessor.h/.cpp` | Arena state machine, command dispatch, Mode 2/3/4/5 service, refresh timer |
 | `IspController.h/.cpp` | Single-panel SPI in-system programming, verify, presence probe, fingerprint |
@@ -195,6 +198,89 @@ bitmap; the request/reply layout is specified in `src/PanelInventory.h`.
 
 Mode is selected by the `TRIAL_PARAMS` payload (`mode`, `pattern_id`, `frame_rate`, `gain`, `init_pos`; see `commands.h` / `CommandProcessor.cpp` for the byte layout, which is still being reconciled with the host). Mode 1 (TSI Position Function) is **not** implemented — it is a v2 / PSRAM feature.
 
+### Operating modes and the metronome (non-blocking builds, feature bit 15)
+
+The non-blocking builds (`PERF_ASYNC_FRAME`) have one timer, the metronome
+(`src/Metronome.h`): 8 kHz, or 12 kHz in the `-12k` environments
+(`-DMETRONOME_HZ=12000`). Everything periodic happens on its ticks.
+
+- **Spread send.** A frame period is a whole number of ticks. A frame's panel
+  pairs (one chip select = one panel on each SPI bus) go out on evenly spaced
+  ticks, at most one per tick (`src/SpreadSchedule.h`): at 8 kHz and 400
+  frames/s, 20 panels use every second tick and 30 panels three ticks in four;
+  at 100 frames/s the pairs are spread over the whole 10 ms. The main loop
+  hands the next frame to a second buffer; the tick interrupt takes it at the
+  next frame boundary, or sends the frame on display again. Frames are whole:
+  one that started is sent to its last pair. When a display stops or is
+  replaced (Stop, a new trial, all-on, a reset) the rest of the frame in
+  flight is sent at once, one pair per tick; Stop lets no further frame
+  start before it turns the outputs off, then sends the dark frames. The
+  frame clock starts on the tick where the first frame of a display is ready.
+  Pattern playback (open loop) sets its own clock from that moment, half a
+  refresh period ahead of the frame boundaries, so each frame is read from
+  the SD card and handed over before the boundary it is due at.
+  The rule counts
+  ticks, not time: a pair that is on the wire for longer than a tick (12 kHz,
+  or a slow SPI clock) takes two or more, and a frame that then does not fit
+  its period loses frame starts (counted). At 400 frames/s, 20 and 30 panels
+  fit at both rates; 40 panels fit at 8 kHz and not at 12 kHz.
+- **Analog In and supply current.** Converted between sends, never during one,
+  and averaged into one sample per millisecond, whether or not a display runs.
+  `0xA4`, `0xA5`, Mode 4 and the `0x90` log use these samples;
+  `GET_ANALOG_SAMPLES` (0x97) reads the last 4096 of them. Sampling never
+  stops: the `0x90` mask selects only the channels that are logged. The
+  supply-current window of `0x9B` is made of the same 1 ms means. Sample
+  numbers are 32-bit and wrap after 49.7 days of uptime (not handled;
+  `0xFFFFFFFF` as a start number means "the latest").
+- **Operating mode.** `SET_OPERATING_MODE` (0x1D) selects one row of
+  `OpMode::table`, only while the display is stopped:
+
+  | Value | Mode | Panel display mode | Refresh |
+  |---|---|---|---|
+  | 0 | Standard (after boot) | one-shot | 400 /s |
+  | 1 | Dim | one-shot | 100 /s |
+  | 2 | High brightness | persistent | 400 /s |
+  | 3 | 2P imaging | triggered | 400 /s; an error makes the display dark, no glyph |
+
+  `0x1B` and `0x16` still work; when the panel display mode or the refresh
+  rate then differs from the selected row, the mode reads back as custom
+  (0xFF). `0x16` takes only a rate that divides the metronome rate and leaves
+  one tick per panel pair (0 is refused); a change of the active rows (`0xD3`) drops a rate
+  set with `0x16` that the new panel count cannot send. All frame types
+  refresh at the mode's rate (the blocking builds keep 1200 /s for 2-level
+  frames). 2P imaging: where the controller would show its own error glyph,
+  the display goes dark instead; the error is in the command's reply and in
+  telemetry. Not covered: a streamed frame refused for its range (the display
+  stays as it was; one of the wrong size stops the display, as before) and
+  the panels' own error glyphs.
+- **A display that cannot start is not acknowledged.** All-on, a streamed
+  frame, `0x3A` and the pattern commands reply status 1 and leave the display
+  dark when the refresh cannot start (the metronome did not start at boot).
+- **Counters.** `GET_METRONOME` (0x95): ticks, lost ticks (must stay 0),
+  frames, late slots (a pair sent after its tick), skipped slots and frames (a
+  frame not finished at the next frame boundary keeps going and the frame due
+  there is dropped), conversions taken, skipped and missed. `SET_METRONOME`
+  (0x94) bit 0 clears them.
+- **Telemetry FRAME records.** `t_us` is the moment the frame's first pair
+  went on the wire; `spi_us` is the length of the frame sent before it (first
+  slot to last pair), not of the frame itself.
+- **Board id.** Byte 15 of the `0x1E` record is the board this firmware was
+  built for: 1 arena_10-10 v1.1.7, 2 arena_10-10 v2, 3 arena_10-14,
+  4 arena_12-18, 5 G6_2x10 (`src/constants.h`). It comes from the build
+  flags, not from the hardware: a build flashed on the wrong board reports
+  the build's board.
+- **Faults.** A panel pair that does not finish within 100 ms, or a metronome
+  whose tick count does not move for 100 ms, stops the main
+  loop and the watchdog resets the controller, also with a static display.
+  The metronome does not start when the timer and DMA interrupts do not all
+  have the same priority (telemetry `timer_fail`, code 2).
+- **Frame-start output.** A Digital IO port in role 3 (`0xAC`) rises at the
+  first slot of a frame and falls when its last pair was sent.
+
+The byte layouts are in `src/commands.h` and `tests/metronome_codec.py`. The
+blocking builds have none of this: they keep the refresh timer, the 2 kHz
+analog-in timer and feature bit 15 clear.
+
 ### Health + breadcrumb (`GET_HEALTH`, 0xCA)
 
 [Issue #50](https://github.com/reiserlab/LED-Display_G6_Firmware_Arena/issues/50): during Mode-3
@@ -219,7 +305,7 @@ little-endian payload (`src/Health.h`, `CommandProcessor::handleGetHealth`; Pyth
 | 26 | u8 | `sd_err` | SdFat card `errorCode()` (0 = none; the driver's cached last error, not a card query) |
 | 27 | u32 | `sd_err_data` | SdFat card `errorData()` |
 | 31 | u32 | `frames_sent` | frames pushed to panels (same counter as `GET_FRAMES_SENT` 0x33) |
-| 35 | u32 | `isr_count` | refresh-timer ISRs since boot |
+| 35 | u32 | `isr_count` | refresh-timer ISRs since boot (non-blocking builds: frame starts) |
 | 39 | u32 | `cmd70_count` | `SET_FRAME_POSITION` commands received since boot (rejected ones included) |
 | 43 | u8 | `state` | `ArenaState` (0 ALL_OFF, 1 ALL_ON, 2 STREAMING_FRAME, 3 OPEN_LOOP, 4 SHOW_FRAME, 5 CLOSED_LOOP, 6 PSRAM_PLAY, 7 ERROR_DISPLAY) |
 | 44 | u16 | `cur_frame` | current frame index |
@@ -1190,6 +1276,10 @@ first 10 payload bytes and treat the rest as optional). STATE payload: `kind` @1
   duration, `sd_load_us` = the most recent `readFrame` duration (`Health::stats.last_sd_read_us`),
   `req_age_us` = SPI start − the request's dispatch time (`superseded` counts loads that never reached
   the panels). A held frame re-sent every refresh tick costs nothing.
+  Metronome builds: `t_us` = the frame's first panel pair on the wire, and `spi_us` = the length
+  of the frame sent before it (first slot to last pair), because this frame is still going out
+  when the record is written. Each panel of a frame gets its block at its own slot, up to one
+  frame period minus one slot after `t_us` (`GET_OPERATING_MODE` gives ticks per frame and pairs).
 - `STATE` — `boot` in `Telemetry::begin()`; `sd_open` (+ `state_change` on success) in
   `enterPatternMode`; `state_change` in `enterAllOff` (STOP / ALL_OFF / trial timer / glyph
   timeout), `enterAllOn`, `enterStreamingFrame`, and on an actual change in `handleSetFramePosition`
@@ -1255,7 +1345,8 @@ events are disabled. Ring capacity: 65,504 B ≈ 3,000–4,000 records ≈ 6 s a
   tracking for those paths is deferred ([#54](https://github.com/reiserlab/LED-Display_G6_Firmware_Arena/issues/54)).
 - **`t_us` semantics.** CMD `t_us` = **dispatch entry** (`handleBinaryCommand` start), not the byte's
   arrival on USB; FRAME `t_us` = **start of the SPI transfer**, not the moment the LEDs change (add
-  `spi_us` + the panel latch). **`seq` is the append order, and `t_us` may be non-monotonic within
+  `spi_us` + the panel latch). In the metronome builds do not add `spi_us` (it belongs to the
+  frame before): a panel changes at its own slot after `t_us`, see the FRAME record above. **`seq` is the append order, and `t_us` may be non-monotonic within
   one dispatch**: a CMD record is appended *after* its handler ran, so the STATE records that
   handler produced (e.g. `sd_open`, `state_change`, `telemetry`) precede the CMD in `seq` while
   carrying a later `t_us`. Sort by `seq` for causality, by `t_us` for timing — do not assert one from

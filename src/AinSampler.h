@@ -41,11 +41,30 @@
 //     that pair goes stale while Stats::missed grows.
 //   - pause()/resume() bracket code that must convert on the ADC itself (the
 //     calibration sampling). Nothing is sampled in between.
+//
+// METRONOME BUILDS (PERF_ASYNC_FRAME). The metronome (Metronome.h) owns the
+// ADC: it converts both inputs between panel sends, from boot, and averages
+// each millisecond's conversions into one sample. This file then only keeps
+// the consumers' view of those samples:
+//   - sampling is always on (running() is true except inside pause()/resume());
+//     the mask of configure() selects the channels that are LOGGED;
+//   - Latest::raw is the mean of the last millisecond (rounded counts), not a
+//     single conversion; min/max of a log sample are single conversions;
+//   - Stats::missed counts milliseconds without a conversion of either input;
+//   - the 1 ms samples themselves are read with GET_ANALOG_SAMPLES (0x97).
 #pragma once
 
 #include <Arduino.h>
 
+#include "MsAverage.h"
+
 namespace AinSampler {
+
+#ifdef PERF_ASYNC_FRAME
+// From the metronome's tick interrupt, once per millisecond.
+void metroFeed(const MsAvg::Closed &c, uint32_t t_us);
+void metroMissed();
+#endif
 
 constexpr uint16_t kSampleRateHz = 1000;  // per channel, fixed
 constexpr uint8_t  kChannelMask  = 0x03;  // bit0 Analog In 1, bit1 Analog In 2
@@ -58,6 +77,7 @@ bool logRateAllowed(uint16_t hz);
 // active_mask 0 stops sampling (and logging): the counters keep their final
 // values and log samples already queued are still delivered. A start (any
 // other mask) clears the queue and the counters. Call from the main loop only.
+// Metronome builds: sampling does not stop; mask 0 stops the logging only.
 const char *configure(uint8_t active_mask, uint16_t log_hz);
 
 uint8_t  activeMask();
@@ -72,6 +92,7 @@ struct Latest {
   uint32_t t_us;
   uint16_t raw[2];
   uint16_t filt_x16[2];
+  uint16_t lo[2], hi[2];   // lowest and highest single conversion behind raw (counts): the over-range test
 };
 bool latest(Latest &out);
 

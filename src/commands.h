@@ -15,8 +15,11 @@ enum ArenaCommands : uint8_t {
   TRIAL_PARAMS_CMD            = 0x08,  // "combined command": selects mode + pattern (Modes 2/3/4); param[11] = per-trial range, 0 = the byte stored in the pattern, 1..7 = range 0..6 (G6PanelProtocol.h); param[12] = Mode 4 loop input, 0 = Analog In 1, 1 = Analog In 1 - Analog In 2
   SET_REFRESH_RATE_CMD        = 0x16,
   GET_REFRESH_RATE_CMD        = 0x17,  // returns current refresh rate as uint16 LE Hz
-  SET_PANEL_DISPLAY_MODE_CMD  = 0x1B,  // [02 1B mode] 0=oneshot 1=persist 2=triggered 3=gated; sticky, default=persist
+  SET_PANEL_DISPLAY_MODE_CMD  = 0x1B,  // [02 1B mode] 0=oneshot 1=persist 2=triggered 3=gated; sticky. After boot: persist (blocking builds), the boot operating mode's one-shot (metronome builds)
   GET_PANEL_DISPLAY_MODE_CMD  = 0x1C,  // [01 1C] returns current panel display mode as single byte
+  // Operating mode (src/OperatingMode.h, feature bit 15, metronome builds): one command sets the panel display mode and the refresh rate together.
+  SET_OPERATING_MODE_CMD      = 0x1D,  // [02 1D mode] 0 Standard, 1 Dim, 2 High brightness, 3 2P imaging; only while the display is stopped; reply as 0x1E
+  GET_OPERATING_MODE_CMD      = 0x1E,  // [01 1E] → [ver=1, mode now (0xFF = custom), mode selected, panel display mode, refresh u16, tick source, flags (bit0 display running, bit1 dark on error), metronome Hz u16, ticks per frame u16, pairs per frame, all-on range, largest range, board id (constants.h board_id_*)] (16 B)
   STOP_DISPLAY_CMD            = 0x30,  // Stop: the display goes dark AND every output goes off (Analog Out 0 V, Digital IO 1-4 low, PWM off)
   STREAM_FRAME_CMD            = 0x32,
   GET_FRAMES_SENT_CMD         = 0x33,  // returns uint32 LE frames pushed to panels since boot/reset
@@ -71,8 +74,12 @@ enum ArenaCommands : uint8_t {
   I2C_TRANSFER_CMD            = 0xB1,  // [len B1 addr wlen w... rlen] write-then-read (repeated start); returns the rlen bytes read
   // 0x90-0x9F: sampled inputs and timed outputs (PWM on Digital IO 3/4, 0x92/0x93). In this block SET is even and GET is odd. Background analog-in sampling (src/AinSampler.h, feature bit 2); 0xB2-0xBF stay
   // reserved for Qwiic sensor commands (g6_03). Opcodes decided 2026-12-13; g6_03 still has to list them.
-  SET_ANALOG_IN_CONFIG_CMD    = 0x90,  // [04 90 active_mask log_hz_lo log_hz_hi] active_mask bit0 Analog In 1, bit1 Analog In 2 (0 = sampling off); log rate 0 (off), 10, 50, 100, 250 or 500 Hz; reply as 0x91
+  SET_ANALOG_IN_CONFIG_CMD    = 0x90,  // [04 90 active_mask log_hz_lo log_hz_hi] active_mask bit0 Analog In 1, bit1 Analog In 2 (0 = sampling off; metronome builds sample always and the mask selects the logged channels); log rate 0 (off), 10, 50, 100, 250 or 500 Hz; reply as 0x91
   GET_ANALOG_IN_CONFIG_CMD    = 0x91,  // [01 91] → [ver=1, active_mask, sample_hz u16, log_hz u16, flags (bit0 sampling, bit1 log samples are being recorded), samples u32, missed u32, log_lost u32, isr_max_us u16] (21 B)
+  // The metronome (src/Metronome.h, feature bit 15): counters of the spread send and of the conversions between sends; the 1 ms samples it stores. 0x96 is left unused.
+  SET_METRONOME_CMD           = 0x94,  // [02 94 flags] bit0 = clear the counters; reply as 0x95
+  GET_METRONOME_CMD           = 0x95,  // [01 95] → 52-byte record: ver, flags, rate, ticks per frame, pairs, lost ticks (u8, saturating), ticks, frames, late slots, skipped slots, skipped frames, conversions taken / skipped / missed, samples, samples held, longest tick interrupt, last frame duration (CommandProcessor::metronomeReply)
+  GET_ANALOG_SAMPLES_CMD      = 0x97,  // [06 97 first u32 max u8] → [ver=1, flags, next u32, first u32, count, count x (ai1_mv i16, ai2_mv i16, supply_ma u16, flags)]: the stored 1 ms samples from number `first` (0xFFFFFFFF = the latest), at most 26
   // Power input of the arena_10-10 v2 (src/PowerInput.h, LAB-365). Set even / get odd, as the rest of the 0x90 block; 0x98 / 0x99 are left unused (the bench builds before 2026-12-19 had get 0x98 / set 0x99). Not in g6_03 yet.
   SET_POWER_INPUT_CMD         = 0x9A,  // [02 9A 00] PD off ([03 9A 00 A5] forces it in a PD session) | [02 9A 01] or [04 9A 01 ma u16] PD on, ask for up to ma | [05 9A 02 pos ma u16] request one object | [03 9A 03 A5] hard reset (restarts the arena on USB-C power); reply: the status record of [01 9B], echoed as 0x9A
   GET_POWER_INPUT_CMD         = 0x9B,  // [01 9B] status record (PG, IMON, USB-C PD state, source objects); [02 9B 01] raw FUSB302 registers (bench); [02 9B 02] IMON window average since the last such query

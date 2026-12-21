@@ -2,6 +2,7 @@
 
 #include <Wire.h>
 
+#include "Metronome.h"
 #include "constants.h"
 
 // See PowerInput.h. Register and token names follow the FUSB302B datasheet.
@@ -149,12 +150,23 @@ uint32_t win_lcg_ = 12345;
 // take no sample, so the IMON value goes stale (kFlagImon clears).
 // While the LED scan converts IMON back to back (imonFast), this returns the
 // scan's latest conversion and starts none of its own.
+// Metronome builds: once the metronome runs it owns ADC2 (Metronome.h) and
+// this returns the mean of its conversions of the last millisecond; false
+// while none is fresh.
 bool              fast_on_ = false;
 uint16_t          fast_last_ = 0;
 uint32_t          fast_n_ = 0, fast_sum_ = 0;
 
+#ifdef PERF_ASYNC_FRAME
+uint32_t          win_last_no_ = 0;      // the metronome sample the window took last
+bool              win_no_valid_ = false;
+#endif
+
 bool readImon(uint16_t &value) {
   if (fast_on_) { value = fast_last_; return true; }
+#ifdef PERF_ASYNC_FRAME
+  if (Metronome::running()) return Metronome::latestSupply(value);
+#endif
   ADC2_HC0 = kImonAdc2Channel;
   const uint32_t t0 = micros();
   while (!(ADC2_HS & ADC_HS_COCO0)) {
@@ -173,6 +185,23 @@ void serviceWindow(uint32_t now) {
     win_n_ = 0; win_sum_ = 0; win_min_ = 0xFFFF; win_max_ = 0;
     return;
   }
+#ifdef PERF_ASYNC_FRAME
+  // Metronome builds: the readings are the metronome's 1 ms means, each taken
+  // once (a main-loop pass longer than 1 ms leaves some out). During the LED
+  // scan the path below runs, as in the blocking builds.
+  if (Metronome::running() && !fast_on_) {
+    uint16_t mean;
+    uint32_t no;
+    if (!Metronome::latestSupply(mean, &no) || (win_no_valid_ && no == win_last_no_)) return;
+    win_last_no_ = no;
+    win_no_valid_ = true;
+    ++win_n_;
+    win_sum_ += mean;
+    if (mean < win_min_) win_min_ = mean;
+    if (mean > win_max_) win_max_ = mean;
+    return;
+  }
+#endif
   uint32_t us = micros();
   if ((int32_t)(us - win_next_us_) < 0) return;
   win_lcg_ = win_lcg_ * 1664525u + 1013904223u;
@@ -780,6 +809,9 @@ void imonFast(bool on) {
   if (on) {
     if (!readImon(fast_last_)) fast_last_ = 0;
     fast_n_ = 0; fast_sum_ = 0;
+#ifdef PERF_ASYNC_FRAME
+    Metronome::supplyHold(true);   // the scan converts ADC2 itself from here
+#endif
     fast_on_ = true;
     ADC2_HC0 = kImonAdc2Channel;
   } else {
@@ -789,6 +821,9 @@ void imonFast(bool on) {
     while (!(ADC2_HS & ADC_HS_COCO0) && (uint32_t)(micros() - t0) < 2000) {}
     (void)ADC2_R0;
     fast_on_ = false;
+#ifdef PERF_ASYNC_FRAME
+    Metronome::supplyHold(false);
+#endif
   }
 }
 
