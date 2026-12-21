@@ -66,6 +66,10 @@ STEPS = {
     "C5": [C("std_fall_32k", "std", hz=32000, acq="timing", lines=200)],
     "C6": [C("derived_fall_8k_held", "derived", hz=8000, acq="stream")],
     "C7": [C(f"derived_fall_8k_r{rg}", "derived", hz=8000, acq="timing125", lines=200, rg=rg) for rg in (2, 4)],
+    # T1, T2 (panel session, 2026-12-21): a steady train, its period swept (--sweep), one continuous record per period;
+    # T2 with the same frame sent 200 times a second. Looks for periods at which the panel takes only every second edge.
+    "T1": [C("std_fall_sweep", "std", types=2, acq="sweep")],
+    "T2": [C("std_fall_sweep_fps200", "std", types=2, acq="sweep", fps=200)],
     "D1": [C(f"yellow_L{lv}_r0", types=2, level=lv) for lv in (1, 4, 8)],
     "D1all": [C(f"all_L{lv}_r0", level=lv) for lv in (1, 4, 8)],
     "D2": [C("yellow_L15_r0_half", "half", types=2), C("yellow_L15_r0_derived", "derived", types=2)],
@@ -130,12 +134,25 @@ def main():
     ap.add_argument("--dbg-pos", type=float, default=None, help="debug: scope trigger position in seconds")
     ap.add_argument("--shape-rate", type=float, default=125e6)
     ap.add_argument("--shape-n", type=int, default=8192)
+    ap.add_argument("--sweep", default="10000:11200:5", help="T1, T2: trigger period first:last:step, microseconds")
+    ap.add_argument("--sweep-s", type=float, default=1.0, help="T1, T2: seconds of record per period")
+    ap.add_argument("--sweep-rate", type=float, default=500e3)
     ap.add_argument("--sensor-moved", action="store_true", help="the AS7343 was moved for the detector (log only)")
     ap.add_argument("--out", default="bench-10-10-v2/logs/pd_20261221")
     a = ap.parse_args()
     sp, steps = a.panel, a.steps.split(",")
     r0, r1 = (int(x) for x in a.rows.split("-"))
     c0, c1 = (int(x) for x in a.cols.split("-"))
+    if any(x in ("T1", "T2") for x in steps):      # the sweep, checked before any hardware is touched
+        try:
+            lo_, hi_, st_ = (float(x) for x in a.sweep.split(":"))
+        except ValueError:
+            raise SystemExit("--sweep: first:last:step in microseconds")
+        if not (200.0 < lo_ <= hi_ <= 1e6 and st_ >= 0.1 and (hi_ - lo_) / st_ <= 2000 and 0.2 <= a.sweep_s <= 30 and 1e5 <= a.sweep_rate <= 2e6):
+            raise SystemExit("--sweep: periods above 200 us (the counter needs 200 us between bursts), first <= last, step >= 0.1 us, "
+                             "at most 2000 periods, --sweep-s 0.2 to 30, --sweep-rate 100 kS/s to 2 MS/s")
+        if (r0, r1, c0, c1) != (0, n - 1, 0, n - 1):
+            raise SystemExit("T1, T2 need every row lit, so that every taken edge gives a burst: --rows 0-19 --cols 0-19")
     os.makedirs(a.out, exist_ok=True)
     logf = open(os.path.join(a.out, "pd_index.jsonl"), "a")
     base_path = os.path.join(a.out, "A0_baseline.json")
@@ -234,7 +251,7 @@ def main():
         page1 = set_table(tab, c["flags"]) if c["mode"] == 2 else ""
         stepped = c["mode"] == 2 and c["acq"] == "shape"
         idle = 0 if c["flags"] & 1 else 5          # the level before the configured edge
-        trig = (ad3.ask({"cmd": "level", "v": idle if stepped else 5}) if c["mode"] == 2 and (stepped or a.no_line and c["acq"] != "stream")
+        trig = (ad3.ask({"cmd": "level", "v": idle if stepped else 5}) if c["mode"] == 2 and (stepped or c["acq"] == "sweep" or a.no_line and c["acq"] != "stream")
                 else ad3.ask({"cmd": "trig", "hz": c["hz"], "duty": 25}) if c["mode"] == 2 else ad3.ask({"cmd": "level", "v": 0}))
         if c["mode"] == 0:
             touched["refresh"] = True
@@ -252,7 +269,7 @@ def main():
         frame_txt = ("all-off" if not c["lit"] else (f"{TYPES[c['types']]} only" if c["types"] != ALL else "all four types")
                      + f", rows {a.rows} cols {a.cols} of panel {sp}" + (f", in turn with the same block at level 8, {c['fps']} a second" if c["alt"] else "")
                      + (f", sent {c['fps']} a second" if c["fps"] and not c["alt"] else ""))
-        meta_in = dict(schema=1, kind={"shape": "shape", "pd": "shape", "timing": "timing", "timing125": "timing", "stream": "stream"}[c["acq"]],
+        meta_in = dict(schema=1, kind={"shape": "shape", "pd": "shape", "timing": "timing", "timing125": "timing", "stream": "stream", "sweep": "sweep"}[c["acq"]],
                        light_triggered=c["acq"] == "pd", step=step, label=c["name"], command=f"0x{0x30 | c['mode']:02X}",
                        table=c["table"], windows=tab, flags=c["flags"], range=c["rg"], level=c["level"], gray_level=c["level"], frame=frame_txt,
                        trigger_hz=None if stepped or c["mode"] != 2 else c["hz"], trigger_duty_high=None if stepped or c["mode"] != 2 else 25,
@@ -277,7 +294,34 @@ def main():
             req = dict(cmd="capture", rate=125e6, n=8192, pre=250, records=a.records or 500, src="pd", edge="rise", level=a.pd_level, **common)
         else:                                      # C6: one continuous record; the line held LOW 2 s, HIGH 2 s, running again
             req = dict(cmd="stream", rate=2e6, seconds=6.5, schedule=[[1.0, "low"], [3.0, "high"], [5.0, c["hz"], 25]], **common)
-        meta = ad3.ask(req, timeout=300.0, tick=tick if c["fps"] else None)
+        if c["acq"] == "sweep":                    # one continuous record per trigger period; the train runs on between records
+            lo, hi, stp = (float(x) for x in a.sweep.split(":"))
+            k, meta = 0, {}
+            while lo + k * stp <= hi + 1e-6:
+                d_us = lo + k * stp
+                f_d = fname[:-4] + f"_D{d_us:08.1f}us.npz"
+                if os.path.exists(f_d):            # never over an earlier record
+                    f_d = f_d[:-4] + time.strftime("_%H%M%S.npz")
+                m_d = {**meta_in, "period_asked_us": d_us, "trigger_hz": 1e6 / d_us, "frames_sent_before": st["k"]}
+                meta = ad3.ask(dict(cmd="stream", rate=a.sweep_rate, seconds=a.sweep_s + 0.1, schedule=[[0.05, 1e6 / d_us, 25]],
+                                    file=f_d, pd_range=a.pd_range, pd_offset=a.pd_offset, meta=m_d), timeout=a.sweep_s + 60.0, tick=tick if c["fps"] else None)
+                ev = meta["events"][0] if meta.get("events") else {}
+                log(**m_d, acq="sweep", w1=ev.get("w1"), w1_hz=ev.get("hz"), frames_sent=st["k"], file=f_d,
+                    scope={x: meta.get(x) for x in ("rate", "samples", "samples_asked", "lost", "corrupted")})
+                if meta.get("samples") != meta.get("samples_asked") or meta.get("lost") or meta.get("corrupted"):
+                    fails.append(f"{step} D {d_us} us: stream incomplete (lost {meta.get('lost')}, corrupted {meta.get('corrupted')})")
+                    break
+                if k % 20 == 0:
+                    print(f"{step:3s} D {d_us:8.1f} us  W1 {ev.get('hz', 0):.4f} Hz  {meta.get('samples')} samples", flush=True)
+                k += 1
+            ad3.ask({"cmd": "level", "v": 5})
+            all_off()
+            gate(tab, c["flags"])                  # still as sent after the sweep
+            print(f"{step:3s} {c['name']}: {k} periods {lo:g} to {lo + (k - 1) * stp:g} us, {a.sweep_s:g} s each"
+                  + (f", frame sent {c['fps']} a second ({st['k']} sends)" if c["fps"] else ""), flush=True)
+            return
+        else:
+            meta = ad3.ask(req, timeout=300.0, tick=tick if c["fps"] else None)
         all_off()
         if c["mode"] == 0:
             cmd(t, SET_REFRESH, rate_before)

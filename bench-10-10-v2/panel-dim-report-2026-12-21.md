@@ -182,12 +182,29 @@ All LEDs lit, 8 kHz trigger, every period folded on its edge (edges 2-10 of each
    re-measured.
 3. **A single edge after a pause sometimes lights no row.** 1.6 % of single edges in the 20 dB run and 11.6 % in the
    0 dB run (5,585 of 48,000; the host's record cycle was 10.4 ms against 11.6 ms) lit no row, and the same row came at
-   the next edge (panel session's count). Whether the panel or the AD3 generator loses the edge is not shown; the
-   panel's 1 ms trigger wait is the likely place. Check: the same set with the line free-running between records and
-   the trigger line recorded. Not done.
+   the next edge (panel session's count). See the period sweep below.
    Also: about half of every timing set was left out of the panel session's analysis (the records of item 2), up to
    0.4 % of rows start 2-4 us late, and at a frame change in Triggered mode (C2) every change of level seen has one
    extra dark line.
+   **Period sweep, 2026-12-21 12:59 to 13:10** (photodetector at 0 dB; panel 3, Triggered, standard table, range 0,
+   level 15, yellow on every row and column so that every taken edge gives a burst; steady AD3 train, 25 % HIGH, period
+   10.000 to 11.200 ms in 5 us steps, about 1 s each; command: `pd_scan.py <port> --steps A0,T1,T2,END --det-ch 1
+   --no-line --rows 0-19 --cols 0-19 --sweep 10000:11200:5`; index, consoles and counts in `logs/pd_20261221_sweep/`,
+   raw records in the notes folder). The trigger line was not recorded; edges are counted from the spacing of the
+   bursts, a whole number of periods in every record (panel session's `pd_sweep_analysis.py`, figure and numbers in
+   `report-2026-12-21/panel-session-pd-results/trig-sweep.*`; my quick count `pd_sweep_count.py` agrees).
+   - Measured: no missing burst at 222 of 241 periods (about 21,500 edges per pass). Bursts are missing only at
+     periods of 10.395 to 10.485 ms: 50 % at 10.410 ms, 17 to 19 % from 10.430 to 10.465 ms. The same band, no wider,
+     with the frame sent 200 times a second (host-paced). After a missing burst the next burst is the same row.
+   - Panel session's reading of the panel source (not measured here): the scan core polls the trigger pin for at most
+     1 ms, leaves the wait to service its queues and comes back; an edge that comes in between is lost. From the band
+     they estimate about 25 us per wait, about 2.4 % of edges at random times more than 1 ms apart. This predicts that
+     a line clock faster than 1 kHz is not exposed and that the bands
+     repeat about every 1.03 ms; only one band was swept, and a panel image with a changed wait was not tested.
+   - The two detector runs fit this: the 0 dB run's records came mostly 10.3 to 10.5 ms apart, on the band; the 20 dB
+     run's came 11.5 to 11.8 ms apart, beside the next one (host time stamps, so consistent with, not a second
+     measurement of, the band).
+   - Not fixed. Fix direction is in Linear LAB-237 (capture the edge in hardware); it needs a new panel image.
 4. **Not taken:** ranges 2 and 3 and level 1 at ranges 5 and 6 with the photodetector, ranges 2 and 4 in Triggered
    timing (C7), Gated mode with the photodetector. One panel, one detector position.
 5. **Range 6 linearity** (section 6), and orange-red at range 5.
