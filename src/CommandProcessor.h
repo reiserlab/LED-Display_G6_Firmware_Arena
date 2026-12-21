@@ -312,6 +312,11 @@ class CommandProcessor {
   static constexpr uint8_t  kBlockHeaderBytes = 12;  // file size u32, offset u32, pattern-list generation u16, index u16
   static constexpr uint8_t  kBlockMaxBytes    = 184; // + header = 196 B, the largest payload of one reply frame (RESP_BUF_SIZE 200)
   static constexpr uint32_t kBlockIdleMs   = 2000UL;
+  // Indexes from here up are the manifest files in the card's root, not patterns:
+  // +0 MANIFEST.bin, +1 MANIFEST.txt (the order the 0x8A archive stores them in).
+  // The pattern list holds at most 256 files, so the two ranges never meet.
+  static constexpr uint16_t kBlockRootFileBase  = 0xFF00;
+  static constexpr uint16_t kBlockRootFileCount = 2;
   File           blk_file_;
   uint16_t       blk_idx_      = 0;
   uint32_t       blk_deadline_ = 0;

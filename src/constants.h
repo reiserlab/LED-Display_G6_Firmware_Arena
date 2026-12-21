@@ -274,7 +274,7 @@ constexpr uint8_t feature_bit_panel_bank_windows = 10;  // 0xDC/0xDD read and se
                                                         // (panel firmware with commands 0x05/0x06)
 constexpr uint8_t feature_bit_boot_scan_flag  = 12;  // 0xD0/0xD1 flags bit 0x20 reports the pending boot panel scan
                                                     // (bit 11 is the panel identity sweep, on its own branch)
-constexpr uint8_t feature_bit_pattern_block_read = 13;  // 0x8C reads a pattern file in small framed blocks
+constexpr uint8_t feature_bit_pattern_block_read = 13;  // 0x8C reads a pattern file, or a manifest file (idx 0xFF00, 0xFF01), in small framed blocks
 constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
                                                (qwiic_present ? (1u << feature_bit_qwiic_i2c) : 0u) |
                                                (1u << feature_bit_ai_sampler) |

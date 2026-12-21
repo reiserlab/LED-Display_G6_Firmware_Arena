@@ -15,6 +15,14 @@
 #include "DioPair.h"
 #include <Wire.h>
 
+// The files in the card's root that a host can read besides the patterns, in the
+// order the 0x8A archive stores them. GET_PATTERN_BLOCK serves entry i as index
+// kBlockRootFileBase + i. Paths start with '/'; the archive name is the rest.
+static const char *const kSdRootFiles[] = {
+  AC::constants::manifest_bin_path,
+  AC::constants::manifest_txt_path,
+};
+
 using namespace AC;
 using namespace AC::constants;
 
@@ -597,6 +605,15 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // change between two blocks has parts of two different files and must start
       // over. It counts from 1 at every boot, so a host also drops a partly read
       // file when the connection is lost.
+      // Indexes kBlockRootFileBase and up are not patterns but the two manifest
+      // files in the card's root (+0 MANIFEST.bin, +1 MANIFEST.txt), read the
+      // same way. With them a host can read everything the 0x8A archive holds
+      // (both manifests, then every pattern) in framed blocks and build the same
+      // ZIP itself. A manifest that is not on the card answers CE_SD_FILE_ERROR
+      // ("File not found"), as 0x8A leaves such a file out; without a mounted
+      // card the answer is CE_SD_NOT_PRESENT, so "no card" never reads as "no
+      // manifest". Every rewrite of the manifests moves the generation
+      // (SdManager::writeManifest).
       // Refused while a display runs and during any 0x84/0x85/0x8A transfer.
       // Every refusal closes the file an earlier block left open.
       if (state_ != ArenaState::ALL_OFF) {
@@ -620,7 +637,14 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       memcpy(&offset, buf + pos + 2, sizeof(offset));
       uint8_t want = buf[pos + 6];
       if (want > kBlockMaxBytes) want = kBlockMaxBytes;
-      if (idx == 0 || idx > sd_.patternCount()) {
+      if (!sd_.available()) {
+        endBlockRead();
+        current_source_->sendResponse(command_byte, CE_SD_NOT_PRESENT, "SD card not present");
+        break;
+      }
+      const bool root_file = idx >= kBlockRootFileBase;
+      if (root_file ? (uint16_t)(idx - kBlockRootFileBase) >= kBlockRootFileCount
+                    : (idx == 0 || idx > sd_.patternCount())) {
         endBlockRead();
         current_source_->sendResponse(command_byte, 1, "Index out of range");
         break;
@@ -628,13 +652,24 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       const bool continuing = blk_open_ && blk_idx_ == idx;
       if (!continuing) {
         endBlockRead();
-        const char* name = sd_.patternName(idx);
-        if (!name) {
-          current_source_->sendResponse(command_byte, 1, "Pattern not found");
-          break;
-        }
         char path[sizeof(AC::constants::pattern_dir) + AC::constants::pattern_name_byte_count + 1];
-        snprintf(path, sizeof(path), "%s/%s", AC::constants::pattern_dir, name);
+        static_assert(sizeof(path) >= sizeof(AC::constants::manifest_bin_path) &&
+                      sizeof(path) >= sizeof(AC::constants::manifest_txt_path),
+                      "the 0x8C path buffer must hold a manifest path");
+        if (root_file) {
+          snprintf(path, sizeof(path), "%s", kSdRootFiles[idx - kBlockRootFileBase]);
+          if (!SD.exists(path)) {
+            current_source_->sendResponse(command_byte, CE_SD_FILE_ERROR, "File not found");
+            break;
+          }
+        } else {
+          const char* name = sd_.patternName(idx);
+          if (!name) {
+            current_source_->sendResponse(command_byte, 1, "Pattern not found");
+            break;
+          }
+          snprintf(path, sizeof(path), "%s/%s", AC::constants::pattern_dir, name);
+        }
         blk_file_ = SD.open(path, FILE_READ);
         if (!blk_file_) {
           current_source_->sendResponse(command_byte, 1, "File open failed");
@@ -4802,13 +4837,15 @@ void CommandProcessor::drainBulkData(uint32_t remaining) {
 void CommandProcessor::handleGetSdArchive() {
   uint16_t entry_count = 0;
 
-  // --- Collect root manifest files ---
-  static const char *const kRootFiles[] = { "MANIFEST.bin", "MANIFEST.txt" };
-  for (uint8_t i = 0; i < 2; ++i) {
+  // --- Collect root manifest files (the same list GET_PATTERN_BLOCK serves) ---
+  static_assert(sizeof(kSdRootFiles) / sizeof(kSdRootFiles[0]) == kBlockRootFileCount,
+                "kBlockRootFileCount must be the length of kSdRootFiles");
+  for (uint8_t i = 0; i < kBlockRootFileCount; ++i) {
     ZipEntry &e = ar_entries_[entry_count];
-    e.name_len = (uint8_t)strlen(kRootFiles[i]);
-    memcpy(e.zip_name, kRootFiles[i], e.name_len + 1);
-    snprintf(e.sd_path, sizeof(e.sd_path), "/%s", kRootFiles[i]);
+    const char *zip_name = kSdRootFiles[i] + 1;   // the path without its leading '/'
+    e.name_len = (uint8_t)strlen(zip_name);
+    memcpy(e.zip_name, zip_name, e.name_len + 1);
+    snprintf(e.sd_path, sizeof(e.sd_path), "%s", kSdRootFiles[i]);
     File f = SD.open(e.sd_path, FILE_READ);
     if (!f) continue;
     e.file_size = (uint32_t)f.size();

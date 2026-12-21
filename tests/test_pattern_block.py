@@ -13,6 +13,10 @@ Wire:
            pattern-list generation u16 LE, the request's index u16 LE, then up
            to min(len, 184) bytes
 
+Indexes 0xFF00 and 0xFF01 are the card's /MANIFEST.bin and /MANIFEST.txt, read
+the same way (status 5 when the file is not on the card). With them a host can
+build the ZIP that GET_SD_ARCHIVE (0x8A) streams from block reads alone.
+
 The echoed index and offset let a host refuse a reply that belongs to an
 earlier request. The generation changes when a pattern file is added, deleted,
 renamed or rewritten; a host that sees it change between two blocks starts
@@ -29,8 +33,10 @@ formats the SD card):
     pixi run pytest tests/test_pattern_block.py --transport=serial
 """
 
+import hashlib
 import struct
 import time
+import zlib
 from pathlib import Path
 
 import pytest
@@ -43,16 +49,23 @@ from .commands import (
     GET_FILE_COUNT_CMD,
     GET_PATTERN_BLOCK_CMD,
     GET_PATTERN_FILE_CMD,
+    GET_PATTERN_FILENAME_CMD,
     GET_PATTERN_INFO_CMD,
+    GET_SD_ARCHIVE_CMD,
     STOP_DISPLAY_CMD,
     controller_features,
 )
 
-CE_DISPLAY_ACTIVE = 10       # ControllerError enum, src/constants.h
+CE_SD_FILE_ERROR = 5         # ControllerError enum, src/constants.h
+CE_DISPLAY_ACTIVE = 10
+ROOT_FILE_BASE = 0xFF00      # CommandProcessor::kBlockRootFileBase
+ROOT_FILES = ("MANIFEST.bin", "MANIFEST.txt")   # index ROOT_FILE_BASE + position
+ARCHIVE_MAX_ENTRIES = 258    # CommandProcessor::kArchiveMaxEntries
 GRATING_PAT = Path(__file__).parent / "data" / "G6_2x10_grating_rotation_20px_50pct.pat"   # ~81 KB
 BLOCK_MAX = 184              # CommandProcessor::kBlockMaxBytes
 BLOCK_HEADER = 12            # file size u32, offset u32, generation u16, index u16
 MAX_TEST_FILE_BYTES = 2 * 1024 * 1024   # keep the whole-file comparison short
+MAX_ARCHIVE_TEST_BYTES = 64 * 1024 * 1024   # whole card by blocks: about 1 s per 1 to 2 MB over USB serial
 
 
 def _block(transport, idx: int, offset: int, length: int):
@@ -184,7 +197,7 @@ def test_zero_length_request(transport, sd_pattern):
 
 def test_index_out_of_range(transport):
     count = _file_count(transport)
-    for idx in (0, count + 1, 0xFFFF):
+    for idx in (0, count + 1, ROOT_FILE_BASE - 1, ROOT_FILE_BASE + len(ROOT_FILES), 0xFFFF):
         st, _, _, payload = _block(transport, idx, 0, BLOCK_MAX)
         assert st != 0, f"index {idx} was accepted"
         assert b"Index out of range" in payload
@@ -271,7 +284,7 @@ def test_generation_is_stable_without_changes(transport, sd_pattern):
 def test_generation_changes_with_the_files(transport, sd_pattern):
     """Every change that can make an index name other bytes changes the
     generation: a new file, a rename, a rewrite in place, a staging upload, a
-    delete. Writes one small file to the SD card and removes it again."""
+    delete, and a rewrite of the manifest files alone. Writes one small file to the SD card and removes it again."""
     idx, _ = sd_pattern
     data = GRATING_PAT.read_bytes()
     seen = [_generation(transport, idx)]
@@ -304,6 +317,14 @@ def test_generation_changes_with_the_files(transport, sd_pattern):
             )
             assert st == 0, "could not delete the test file blkgen_*.pat"
     changed("a delete")
+    # Deleting the staging file changes no pattern, but it rewrites the manifest
+    # files, which a host may be reading in blocks.
+    st, _, _, _ = transport.upload_file(0, data, timeout=120.0)
+    assert st == 0
+    changed("a second upload to the staging file")
+    st, _, _, _ = transport.command(DELETE_PATTERN_FILE_CMD, struct.pack("<H", 0), timeout=10.0)
+    assert st == 0, "could not delete the staging file"
+    changed("deleting the staging file")
 
 
 def test_block_refused_while_display_active(transport, sd_pattern):
@@ -319,3 +340,147 @@ def test_block_refused_while_display_active(transport, sd_pattern):
         transport.command(STOP_DISPLAY_CMD)
     st, file_size, _, _ = _block(transport, idx, 0, BLOCK_MAX)
     assert st == 0 and file_size == size
+
+
+# ---------------------------------------------------------------------------
+# Manifest files and the archive built from blocks
+# ---------------------------------------------------------------------------
+
+def store_zip(entries) -> bytes:
+    """The ZIP that GET_SD_ARCHIVE streams, built from (name, bytes) pairs in
+    order: stored entries with data descriptors, all dates and attributes zero
+    (CommandProcessor::serviceArchive). webDisplayTools builds the same bytes in
+    js/arena-wire-g6.js (buildSdArchiveZip); STORE_ZIP_GOLDEN ties the two."""
+    out = bytearray()
+    central = bytearray()
+    for name, data in entries:
+        raw = name.encode("latin-1")   # one byte per character, as the card gives the name
+        crc = zlib.crc32(data) & 0xFFFFFFFF
+        offset = len(out)
+        out += struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0x0008, 0, 0, 0, 0, 0, 0, len(raw), 0) + raw
+        out += data
+        out += struct.pack("<IIII", 0x08074B50, crc, len(data), len(data))
+        central += struct.pack(
+            "<IHHHHHHIIIHHHHHII",
+            0x02014B50, 20, 20, 0x0008, 0, 0, 0, crc, len(data), len(data),
+            len(raw), 0, 0, 0, 0, 0, offset,
+        ) + raw
+    cd_offset = len(out)
+    out += central
+    out += struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(entries), len(entries), len(central), cd_offset, 0)
+    return bytes(out)
+
+
+# SHA-256 of store_zip(STORE_ZIP_SAMPLE). The same sample and hash are in
+# webDisplayTools tests/test-pattern-block-read.js, so the two builders agree.
+STORE_ZIP_SAMPLE = (
+    ("MANIFEST.bin", bytes([2, 0, 0, 0, 0, 0])),
+    ("MANIFEST.txt", b"Pattern Set\n"),
+    ("patterns/a.pat", bytes(range(256)) * 3),
+    ("patterns/empty.pat", b""),
+)
+STORE_ZIP_GOLDEN = "9a58610a070061001022025493a0fe988f97614575a7b29803ef2119ef2d553d"
+
+
+def test_store_zip_matches_the_shared_sample():
+    """No hardware: the builder used below is the one the web page mirrors."""
+    assert hashlib.sha256(store_zip(STORE_ZIP_SAMPLE)).hexdigest() == STORE_ZIP_GOLDEN
+
+
+def _read_blocks(transport, idx: int):
+    """A whole file by blocks. Returns (status, bytes, generation)."""
+    got = bytearray()
+    size = None
+    generation = None
+    while size is None or len(got) < size:
+        st, file_size, data, payload = _block(transport, idx, len(got), BLOCK_MAX)
+        if st != 0:
+            # Only the first request may say "not on the card": a file that goes
+            # away after it gave bytes is an error, never a file to leave out.
+            assert size is None, f"index {idx:#x}: status {st} after {len(got)} bytes"
+            return st, b"", None
+        gen = struct.unpack_from("<H", payload, 8)[0]
+        if size is None:
+            size, generation = file_size, gen
+        assert file_size == size and gen == generation
+        if size == 0:
+            break
+        assert 0 < len(data) <= BLOCK_MAX
+        got += data
+    return 0, bytes(got), generation
+
+
+def _pattern_name(transport, idx: int) -> str:
+    st, _, payload, _ = transport.command(GET_PATTERN_FILENAME_CMD, struct.pack("<H", idx), timeout=5.0)
+    assert st == 0
+    return bytes(payload[1:1 + payload[0]]).decode("latin-1")
+
+
+def _block_size(transport, idx: int):
+    """The size of a file from a block request for no bytes (None: not on the card)."""
+    st, file_size, _, payload = _block(transport, idx, 0, 0)
+    if st == CE_SD_FILE_ERROR:
+        return None
+    assert st == 0, f"index {idx:#x}: status {st}, {payload!r}"
+    return file_size
+
+
+def test_manifest_index_reads_the_manifest(transport):
+    """0xFF00 / 0xFF01 answer with the manifest or with 'not on the card'."""
+    transport.command(STOP_DISPLAY_CMD)
+    seen = 0
+    for pos, name in enumerate(ROOT_FILES):
+        st, file_size, _, payload = _block(transport, ROOT_FILE_BASE + pos, 0, BLOCK_MAX)
+        if st == 0:
+            seen += 1
+            assert file_size is not None
+        else:
+            assert st == CE_SD_FILE_ERROR, f"{name}: status {st}, {payload!r}"
+            assert b"File not found" in payload
+    if seen == 0:
+        pytest.skip("no manifest file on the SD card")
+    # MANIFEST.bin is [pattern count u16 LE][timestamp u32 = 0]: what the block
+    # read returns is that file, not just a well-formed reply.
+    st, data, _ = _read_blocks(transport, ROOT_FILE_BASE)
+    if st == 0:
+        assert len(data) == 6
+        assert struct.unpack_from("<H", data, 0)[0] == _file_count(transport)
+
+
+def test_blocks_rebuild_the_archive(transport):
+    """Both manifests and every pattern, read in blocks and packed by
+    store_zip(), are byte for byte the ZIP that 0x8A streams."""
+    transport.command(STOP_DISPLAY_CMD)
+    count = _file_count(transport)
+    if count == 0:
+        pytest.skip("no pattern on the SD card (or no card): nothing to compare")
+    # The real sizes, from block requests for no bytes (GET_PATTERN_INFO gives none
+    # for a file whose header it cannot read), manifests included.
+    sizes = [_block_size(transport, ROOT_FILE_BASE + pos) for pos in range(len(ROOT_FILES))]
+    sizes += [_block_size(transport, idx) for idx in range(1, count + 1)]
+    total = sum(n or 0 for n in sizes)
+    if count > ARCHIVE_MAX_ENTRIES - len(ROOT_FILES) or total > MAX_ARCHIVE_TEST_BYTES:
+        pytest.skip(f"SD card too large for this comparison ({count} files, {total} bytes)")
+
+    entries = []
+    generations = set()
+    for pos, name in enumerate(ROOT_FILES):
+        st, data, gen = _read_blocks(transport, ROOT_FILE_BASE + pos)
+        if st == CE_SD_FILE_ERROR:
+            continue
+        assert st == 0
+        entries.append((name, data))
+        generations.add(gen)
+    for idx in range(1, count + 1):
+        st, data, gen = _read_blocks(transport, idx)
+        assert st == 0
+        entries.append(("patterns/" + _pattern_name(transport, idx), data))
+        generations.add(gen)
+    assert len(generations) == 1, f"the generation moved during the read: {generations}"
+    assert _file_count(transport) == count, "the pattern list changed during the read"
+
+    st, echo, stream, diag = transport.get_sd_archive(timeout=120.0)
+    assert st == 0 and echo == GET_SD_ARCHIVE_CMD, f"GET_SD_ARCHIVE failed: {st}, {diag}"
+    built = store_zip(entries)
+    assert len(built) == len(stream)
+    assert built == bytes(stream)

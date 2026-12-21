@@ -509,6 +509,11 @@ void SdManager::removeAt(uint16_t pos) {
 
 bool SdManager::writeManifest() {
   if (!mounted_) return false;
+  // Every rewrite of the manifest files moves the generation, also one that
+  // changes no pattern (deleting the staging file) or that fails halfway: a host
+  // that reads a manifest in blocks (GET_PATTERN_BLOCK) must never join two
+  // versions of it.
+  ++generation_;
 
   // MANIFEST.bin: [uint16 LE count][uint32 LE timestamp=0]
   SD.remove(manifest_bin_path);
