@@ -30,6 +30,9 @@ CH = ("F1_405", "FZ_450", "FXL_600", "F6_640")     # violet, blue, yellow, red s
 POINTS = [(200, lv, rg) for rg in range(5) for lv in (15, 1)] + [(400, 15, 0), (400, 15, 4)]
 
 
+NOT_GRADED = "     NOT GRADED (a dark reading moved, stray light): the ratios below are for information only\n"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("port")
@@ -212,6 +215,42 @@ def main():
                     st = [reading("O5", f"still pattern {k} range {rg}", [frame(pattern(k), rg)], 200, stp, range=rg)["net"]["vis"] for k in (0, 1)]
                     two = reading("O5", f"two patterns in turn range {rg}", [frame(pattern(0), rg), frame(pattern(1), rg)], 200, stp, range=rg)["net"]["vis"]
                     print(f"     range {rg}: two in turn / mean of the stills = {two / ((st[0] + st[1]) / 2):.4f}", flush=True)
+            elif step == "R1":                      # repeat: range 4, levels 15 and 1, three times each, at the O1 sensor step
+                stp = pick_step("200_r4", [frame(uniform(15), 4)], 200)
+                for rep in (1, 2, 3):
+                    rr = {lv: reading("R1", f"One-shot 200 /s range 4 level {lv} repeat {rep}", [frame(uniform(lv), 4)], 200, stp, reads=3,
+                                      level=lv, range=4) for lv in (15, 1)}
+                    v = {lv: rr[lv]["net"] for lv in rr}
+                    print(NOT_GRADED if any(r["unstable_dark"] for r in rr.values()) else "", end="")
+                    print(f"     level 1 x 15 / level 15: " + " ".join(f"{k} {v[1][k] * 15 / v[15][k]:.4f}" for k in ("vis",) + CH)
+                          + "; against O1 (range2): " + " ".join(f"L{lv} {k} {v[lv][k] / refs['O1'][f'200_r4_L{lv}'][k]:.4f}"
+                                                                 for lv in (15, 1) for k in ("vis", "F1_405")), flush=True)
+            elif step == "R3":                      # two clearly unequal patterns in turn: half lit, quarter lit (disjoint areas)
+                half = [[15 if col < n // 2 else 0 for col in range(n)] for _ in range(n)]
+                quarter = [[15 if col >= n // 2 and row >= n // 2 else 0 for col in range(n)] for row in range(n)]
+                for rg in (0, 5, 6):
+                    stp = pick_step(f"200_r{rg}", [frame(uniform(15), rg)], 200)
+                    rr = [reading("R3", f"still {name} range {rg}", [frame(g, rg)], 200, stp, range=rg)
+                          for name, g in (("half lit", half), ("quarter lit", quarter))]
+                    rr.append(reading("R3", f"half and quarter in turn range {rg}", [frame(half, rg), frame(quarter, rg)], 200, stp, range=rg))
+                    st, two = [r["net"]["vis"] for r in rr[:2]], rr[2]["net"]["vis"]
+                    print(NOT_GRADED if any(r["unstable_dark"] for r in rr) else "", end="")
+                    print(f"     range {rg}: quarter / half = {st[1] / st[0]:.4f}; two in turn / mean of the stills = {two / ((st[0] + st[1]) / 2):.4f}", flush=True)
+            elif step == "R4":                      # the sensor gain step between steps 4 and 5, on fixed lights
+                res, r4_unstable = {}, False
+                for name, lv, rg, stps in (("range 0 level 15", 15, 0, (4,)), ("range 0 level 7", 7, 0, (4, 5)), ("range 1 level 15", 15, 1, (4, 5))):
+                    for stp in stps:
+                        r = reading("R4", f"One-shot 200 /s {name} sensor step {stp}", [frame(uniform(lv), rg)], 200, stp, reads=3,
+                                    level=lv, range=rg)
+                        res[name, stp] = r["net"]
+                        r4_unstable = r4_unstable or r["unstable_dark"]
+                print(NOT_GRADED if r4_unstable else "", end="")
+                for name in ("range 0 level 7", "range 1 level 15"):
+                    print(f"     {name}: step 5 / step 4 = " + " ".join(f"{k} {res[name, 5][k] / res[name, 4][k]:.4f}" for k in ("vis",) + CH), flush=True)
+                print("     range 1 / range 0 at level 15, both at step 4: " + " ".join(
+                    f"{k} {res['range 1 level 15', 4][k] / res['range 0 level 15', 4][k]:.4f}" for k in ("vis",) + CH), flush=True)
+                print("     level 7 x 15 / 7 against level 15, range 0, step 4: " + " ".join(
+                    f"{k} {res['range 0 level 7', 4][k] * 15 / 7 / res['range 0 level 15', 4][k]:.4f}" for k in ("vis",) + CH), flush=True)
             elif step == "O6":
                 now, ref = read_panels(), refs["panels"]
                 ch = [f"panel {p} {k} {ref[p][k]} -> {now[p][k]}" for p in now for k in ("ck", "p0", "p1", "queue_drops", "scan_faults", "errors_shown", "frames_skipped")

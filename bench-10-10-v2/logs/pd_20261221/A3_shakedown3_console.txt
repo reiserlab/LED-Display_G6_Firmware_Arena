@@ -1,0 +1,2 @@
+A3  yellow_L15_r0                    table std     edge fall edges sent 2000  2000 of 2000 in 22.4 s  detector +0.0100 .. +0.5816 V  scale check 9.1e-10 V
+cleanup done: dark, derived table, AD3 off

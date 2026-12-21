@@ -1,0 +1,42 @@
+B2  violet_L15_r0                    table std     edge fall edges sent 2000  2000 of 2000 in 22.4 s  detector +0.0082 .. +1.0407 V  scale check 3e-08 V
+B2  blue_L15_r0                      table std     edge fall edges sent 2000  2000 of 2000 in 22.5 s  detector +0.0088 .. +0.8677 V  scale check 3e-08 V
+B2  yellow_L15_r0                    table std     edge fall edges sent 2000  2000 of 2000 in 22.5 s  detector +0.0106 .. +0.5801 V  scale check 3e-08 V
+B2  orange-red_L15_r0                table std     edge fall edges sent 2000  2000 of 2000 in 22.5 s  detector +0.0088 .. +0.8065 V  scale check 2.9e-08 V
+B2  all_L15_r0                       table std     edge fall edges sent 2000  2000 of 2000 in 22.3 s  detector +0.0069 .. +1.0411 V  scale check 9.1e-10 V
+B1  violet_L1_r0                     table std     edge fall edges sent 2000  2000 of 2000 in 22.4 s  detector +0.0097 .. +1.0389 V  scale check 2.9e-08 V
+B1  blue_L1_r0                       table std     edge fall edges sent 2000  2000 of 2000 in 22.4 s  detector +0.0100 .. +0.8665 V  scale check 9.1e-10 V
+B1  yellow_L1_r0                     table std     edge fall edges sent 2000  2000 of 2000 in 22.4 s  detector +0.0125 .. +0.5773 V  scale check 9.1e-10 V
+B1  orange-red_L1_r0                 table std     edge fall edges sent 2000  2000 of 2000 in 22.4 s  detector +0.0103 .. +0.8062 V  scale check 1.5e-08 V
+A4  dark_set1                        table derived edge fall  8000 Hz  500 of 500 in 3.9 s  detector +0.0172 .. +0.0238 V  scale check 9.3e-10 V
+A4  dark_set2                        table derived edge fall  8000 Hz  500 of 500 in 3.9 s  detector +0.0173 .. +0.0237 V  scale check 9.3e-10 V
+C1  derived_fall_8k                  table derived edge fall  8000 Hz  500 of 500 in 3.9 s  detector +0.0120 .. +0.7469 V  scale check 3e-08 V
+C4  TB_rise_8k                       table TB      edge rise  8000 Hz  200 of 200 in 1.6 s  detector +0.0138 .. +0.6566 V  scale check 3e-08 V
+C3  TB_fall_8k                       table TB      edge fall  8000 Hz  200 of 200 in 1.6 s  detector +0.0138 .. +0.6556 V  scale check 2.9e-08 V
+C3  std_fall_8k                      table std     edge fall  8000 Hz  200 of 200 in 1.5 s  detector +0.0093 .. +1.0346 V  scale check 3e-08 V
+D1  yellow_L1_r0                     table std     edge fall edges sent 2000  2000 of 2000 in 22.5 s  detector +0.0131 .. +0.5760 V  scale check 9.1e-10 V
+D1  yellow_L4_r0                     table std     edge fall edges sent 2000  2000 of 2000 in 22.4 s  detector +0.0122 .. +0.5763 V  scale check 1.5e-08 V
+D1  yellow_L8_r0                     table std     edge fall edges sent 2000  2000 of 2000 in 22.4 s  detector +0.0119 .. +0.5754 V  scale check 9.1e-10 V
+D2  yellow_L15_r0_half               table half    edge fall edges sent 2000  2000 of 2000 in 22.4 s  detector +0.0116 .. +0.5729 V  scale check 2.9e-08 V
+D2  yellow_L15_r0_derived            table derived edge fall edges sent 2000  2000 of 2000 in 22.5 s  detector +0.0122 .. +0.5403 V  scale check 1.5e-08 V
+D3  yellow_L15_r1                    table std     edge fall edges sent 2000  2000 of 2000 in 22.4 s  detector +0.0119 .. +0.5738 V  scale check 1.5e-08 V
+D3  yellow_L15_r4                    table std     edge fall edges sent 2000  2000 of 2000 in 22.5 s  detector +0.0153 .. +0.2228 V  scale check 7.3e-09 V
+C2  derived_fall_8k_two_frames       table derived edge fall  8000 Hz  500 of 500 in 4.0 s  detector +0.0119 .. +0.7473 V  scale check 3e-08 V
+C2  derived_fall_8k_two_frames_red   table derived edge fall  8000 Hz  500 of 500 in 4.0 s  detector +0.0144 .. +0.6712 V  scale check 3e-08 V
+C5  std_fall_32k                     table std     edge fall 32000 Hz  200 of 200 in 1.5 s  detector +0.0095 .. +1.0331 V  scale check 5.9e-08 V
+C6  derived_fall_8k_held             table derived edge fall  8000 Hz  13000000 of 13000000 in 6.5 s  detector +nan .. +nan V  lost 0 corrupted 0
+B3  violet_L15_r4                    table std     edge fall edges sent 2000  2000 of 2000 in 22.4 s  detector +0.0150 .. +0.1821 V  scale check 7.3e-09 V
+B3  blue_L15_r4                      table std     edge fall edges sent 2000  2000 of 2000 in 22.4 s  detector +0.0153 .. +0.2194 V  scale check 9.1e-10 V
+B3  yellow_L15_r4                    table std     edge fall edges sent 2000  2000 of 2000 in 22.4 s  detector +0.0153 .. +0.2219 V  scale check 7.4e-09 V
+B3  orange-red_L15_r4                table std     edge fall edges sent 2000  2000 of 2000 in 22.3 s  detector +0.0153 .. +0.2265 V  scale check 7.2e-09 V
+B3  violet_L15_r5                    table std     edge fall edges sent 2000  2000 of 2000 in 22.5 s  detector +0.0156 .. +0.1191 V  scale check 3.7e-09 V
+B3  blue_L15_r5                      table std     edge fall edges sent 2000  2000 of 2000 in 22.3 s  detector +0.0153 .. +0.1405 V  scale check 3.6e-09 V
+B3  yellow_L15_r5                    table std     edge fall edges sent 2000  2000 of 2000 in 22.4 s  detector +0.0153 .. +0.1355 V  scale check 3.6e-09 V
+B3  orange-red_L15_r5                table std     edge fall edges sent 2000  2000 of 2000 in 22.3 s  detector +0.0153 .. +0.1240 V  scale check 9.1e-10 V
+B3  violet_L15_r6                    table std     edge fall edges sent 2000  2000 of 2000 in 22.3 s  detector +0.0153 .. +0.0886 V  scale check 3.6e-09 V
+B3  blue_L15_r6                      table std     edge fall edges sent 2000  2000 of 2000 in 22.5 s  detector +0.0156 .. +0.0827 V  scale check 9.1e-10 V
+B3  yellow_L15_r6                    table std     edge fall edges sent 2000  2000 of 2000 in 22.4 s  detector +0.0156 .. +0.0784 V  scale check 9.1e-10 V
+B3  orange-red_L15_r6                table std     edge fall edges sent 2000  2000 of 2000 in 22.5 s  detector +0.0156 .. +0.0986 V  scale check 3.6e-09 V
+B5  persistent_yellow_L15_r0         table std     edge fall  2000 Hz  500 of 500 in 0.7 s  detector +0.0119 .. +0.5642 V  scale check 1.5e-08 V
+B5  oneshot200_yellow_L15_r0         table std     edge fall  2000 Hz  500 of 500 in 2.5 s  detector +0.0131 .. +0.4120 V  scale check 1.5e-08 V
+END panel 3 scan_faults 0; changes against A0: none
+cleanup done: dark, derived table, AD3 off
