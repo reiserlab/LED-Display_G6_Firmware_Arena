@@ -207,8 +207,9 @@ The non-blocking builds (`PERF_ASYNC_FRAME`) have one timer, the metronome
 - **Spread send.** A frame period is a whole number of ticks. A frame's panel
   pairs (one chip select = one panel on each SPI bus) go out on evenly spaced
   ticks, at most one per tick (`src/SpreadSchedule.h`): at 8 kHz and 400
-  frames/s, 20 panels use every second tick and 30 panels three ticks in four;
-  at 100 frames/s the pairs are spread over the whole 10 ms. The main loop
+  frames/s, 20 panels use every second tick and 30 panels three ticks in four.
+  (The schedule follows from the rate: at a slower rate set with `0x16` the
+  pairs are spread over the whole longer period.) The main loop
   hands the next frame to a second buffer; the tick interrupt takes it at the
   next frame boundary, or sends the frame on display again. Frames are whole:
   one that started is sent to its last pair. When a display stops or is
@@ -238,13 +239,21 @@ The non-blocking builds (`PERF_ASYNC_FRAME`) have one timer, the metronome
   | Value | Mode | Panel display mode | Refresh |
   |---|---|---|---|
   | 0 | Standard (after boot) | one-shot | 400 /s |
-  | 1 | Dim | one-shot | 100 /s |
-  | 2 | High brightness | persistent | 400 /s |
-  | 3 | 2P imaging | triggered | 400 /s; an error makes the display dark, no glyph |
+  | 1 | 2P imaging | triggered | 400 /s; an error makes the display dark, no glyph |
 
-  `0x1B` and `0x16` still work; when the panel display mode or the refresh
+  There are two modes (decision of 2026-12-21): the brightness range 0 to 6
+  is the one way to dim, and mode values 2 and above are refused. In 2P imaging
+  use ranges 0 to 4 with the panels' default Triggered table: ranges 5 and 6
+  are accepted there but are brighter than 1/32 and 1/64 (measured on the
+  panels 2026-12-21, kept as a documented limit). `0x1B` and
+  `0x16` still work; when the panel display mode or the refresh
   rate then differs from the selected row, the mode reads back as custom
-  (0xFF). `0x16` takes only a rate that divides the metronome rate and leaves
+  (0xFF). Persistent and Gated are reached only that way. "Dark on error"
+  follows the mode last selected, also in custom: Triggered set with `0x1B`
+  under Standard still shows the glyph, and one-shot set with `0x1B` under 2P
+  imaging still goes dark. The `0x1E` record is version 2 (version 1 was the
+  four-mode table of the same day, never flashed: there 1 was Dim and 3 was
+  2P imaging). `0x16` takes only a rate that divides the metronome rate and leaves
   one tick per panel pair (0 is refused); a change of the active rows (`0xD3`) drops a rate
   set with `0x16` that the new panel count cannot send. All frame types
   refresh at the mode's rate (the blocking builds keep 1200 /s for 2-level

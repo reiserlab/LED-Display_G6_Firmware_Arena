@@ -499,7 +499,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // a run never changes its timing under the experiment.
       if (claimed_len != 2 || !OpMode::valid(buf[pos])) {
         current_source_->sendResponse(command_byte, 1,
-            "Expected [02 1D mode], mode 0 Standard, 1 Dim, 2 High brightness, 3 2P imaging");
+            "Expected [02 1D mode], mode 0 Standard, 1 2P imaging");
         break;
       }
       if (state_ != ArenaState::ALL_OFF) {
@@ -4276,7 +4276,7 @@ bool CommandProcessor::outputsOff() {
   // Always written. A failed write is an error when the DAC answered at boot
   // or took a write since (it may hold a level); a board on which it never
   // answered has no Analog Out to turn off.
-  bool ok = writeDacMv(stop_analog_out_mv);   // the level is one constant (constants.h): open point
+  bool ok = writeDacMv(stop_analog_out_mv);   // the level is one constant (constants.h), 0 V by decision
   if (!ok && !(ao_boot_status_ & ao_boot_dac_answered) && !ao_written_) ok = true;
   for (uint8_t port = 1; port <= 2; ++port) {
     if (dio_role_[port - 1] == DioRole::kOutProgrammable) {

@@ -8,9 +8,9 @@ SWITCH_GRAYSCALE_CMD        = 0x06   # dropped for G6 — firmware returns statu
 TRIAL_PARAMS_CMD            = 0x08   # Modes 2/3/4; param[11] = per-trial range: 0 = the pattern's stored byte, 1-7 = range 0-6
 SET_REFRESH_RATE_CMD        = 0x16
 GET_REFRESH_RATE_CMD        = 0x17   # returns uint16 LE Hz
-SET_PANEL_DISPLAY_MODE_CMD  = 0x1B   # [02 1B mode] 0=oneshot 1=persist 2=triggered 3=gated; default=persist
+SET_PANEL_DISPLAY_MODE_CMD  = 0x1B   # [02 1B mode] 0=oneshot 1=persist 2=triggered 3=gated; after boot: persist (blocking builds), one-shot (metronome builds)
 GET_PANEL_DISPLAY_MODE_CMD  = 0x1C   # [01 1C] returns current panel display mode as single byte
-SET_OPERATING_MODE_CMD      = 0x1D   # [02 1D mode] 0 Standard, 1 Dim, 2 High brightness, 3 2P imaging; only while the display is stopped; reply as 0x1E
+SET_OPERATING_MODE_CMD      = 0x1D   # [02 1D mode] 0 Standard, 1 2P imaging; only while the display is stopped; reply as 0x1E
 GET_OPERATING_MODE_CMD      = 0x1E   # [01 1E] → 16-byte mode record (tests/metronome_codec.py)
 STOP_DISPLAY_CMD            = 0x30
 STREAM_FRAME_CMD            = 0x32

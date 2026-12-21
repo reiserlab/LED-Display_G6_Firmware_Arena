@@ -15,25 +15,25 @@ import struct
 from dataclasses import dataclass
 
 # Operating modes (0x1D / 0x1E).
+# Two modes (decision of 2026-12-21). The brightness range 0 to 6 is the one way
+# to dim; Persistent and Gated are reached only with 0x1B and read back custom.
 MODE_STANDARD = 0
-MODE_DIM = 1
-MODE_HIGH_BRIGHTNESS = 2
-MODE_TWO_PHOTON = 3
+MODE_TWO_PHOTON = 1
 MODE_CUSTOM = 0xFF          # read-back only
 # Board id (0x1E byte 15): the board the firmware was built for, not read
 # from the hardware. src/constants.h board_id_*.
 BOARD_NAMES = {1: "arena_10-10 v1.1.7", 2: "arena_10-10 v2", 3: "arena_10-14", 4: "arena_12-18", 5: "G6_2x10"}
-MODE_NAMES = {MODE_STANDARD: "Standard", MODE_DIM: "Dim", MODE_HIGH_BRIGHTNESS: "High brightness",
-              MODE_TWO_PHOTON: "2P imaging", MODE_CUSTOM: "custom"}
+MODE_NAMES = {MODE_STANDARD: "Standard", MODE_TWO_PHOTON: "2P imaging", MODE_CUSTOM: "custom"}
 # (panel display mode, refresh rate, dark on error) of each row: OpMode::table.
 MODE_TABLE = {
     MODE_STANDARD: (0, 400, False),
-    MODE_DIM: (0, 100, False),
-    MODE_HIGH_BRIGHTNESS: (1, 400, False),
     MODE_TWO_PHOTON: (2, 400, True),
 }
 
 OPERATING_MODE_BYTES = 16
+# Record version 2 = the two-mode table. Version 1 (never flashed on a controller) had four
+# modes, with 1 = Dim and 3 = 2P imaging: its records are refused, not renamed.
+OPERATING_MODE_VERSION = 2
 METRONOME_BYTES = 52
 SAMPLES_HEADER_BYTES = 11
 SAMPLE_BYTES = 7
@@ -62,7 +62,7 @@ def rate_valid(metronome_hz: int, refresh_hz: int, pairs: int) -> bool:
 @dataclass
 class OperatingMode:
     version: int
-    mode: int               # 0 to 3, or MODE_CUSTOM
+    mode: int               # 0 or 1, or MODE_CUSTOM
     selected: int           # the mode last selected
     panel_disp_mode: int
     refresh_hz: int
@@ -92,10 +92,34 @@ def parse_operating_mode(payload) -> OperatingMode:
     if len(p) != OPERATING_MODE_BYTES:
         raise ValueError(f"operating mode record: {len(p)} bytes, expected {OPERATING_MODE_BYTES}")
     ver, mode, sel, disp, refresh, tick, flags, hz, tpf, pairs, all_on, rmax, board = struct.unpack("<BBBBHBBHHBBBB", p)
-    if ver != 1:
-        raise ValueError(f"operating mode record version {ver}")
+    if ver != OPERATING_MODE_VERSION:
+        raise ValueError(f"operating mode record version {ver}, expected {OPERATING_MODE_VERSION}"
+                         + (" (version 1 is the four-mode table: mode 1 was Dim)" if ver == 1 else ""))
     return OperatingMode(ver, mode, sel, disp, refresh, tick, bool(flags & 1), bool(flags & 2), hz, tpf, pairs,
                          all_on, rmax, board)
+
+
+def mode_row_mismatch(m: OperatingMode, mode: int) -> list[str]:
+    """What in record `m` is not the row of `mode` in MODE_TABLE; empty when the controller is in
+    that mode. Check this before lighting the arena and again after a run: 0x1B and 0x16 from any
+    other tool change the row while the display runs."""
+    if mode not in MODE_TABLE:
+        return [f"mode {mode} is not in the table"]
+    disp, refresh, dark = MODE_TABLE[mode]
+    out = []
+    if m.selected != mode:
+        out.append(f"selected mode {m.selected}, wanted {mode}")
+    if m.mode != mode:
+        out.append(f"mode reads {m.name}, wanted {MODE_NAMES[mode]}")
+    if m.panel_disp_mode != disp:
+        out.append(f"panel display mode {m.panel_disp_mode}, wanted {disp}")
+    if m.refresh_hz != refresh:
+        out.append(f"refresh {m.refresh_hz} /s, wanted {refresh}")
+    if m.dark_on_error != dark:
+        out.append(f"dark on error {m.dark_on_error}, wanted {dark}")
+    if m.tick_source != 0:
+        out.append(f"tick source {m.tick_source}, wanted 0")
+    return out
 
 
 @dataclass

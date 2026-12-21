@@ -18,8 +18,8 @@ enum ArenaCommands : uint8_t {
   SET_PANEL_DISPLAY_MODE_CMD  = 0x1B,  // [02 1B mode] 0=oneshot 1=persist 2=triggered 3=gated; sticky. After boot: persist (blocking builds), the boot operating mode's one-shot (metronome builds)
   GET_PANEL_DISPLAY_MODE_CMD  = 0x1C,  // [01 1C] returns current panel display mode as single byte
   // Operating mode (src/OperatingMode.h, feature bit 15, metronome builds): one command sets the panel display mode and the refresh rate together.
-  SET_OPERATING_MODE_CMD      = 0x1D,  // [02 1D mode] 0 Standard, 1 Dim, 2 High brightness, 3 2P imaging; only while the display is stopped; reply as 0x1E
-  GET_OPERATING_MODE_CMD      = 0x1E,  // [01 1E] → [ver=1, mode now (0xFF = custom), mode selected, panel display mode, refresh u16, tick source, flags (bit0 display running, bit1 dark on error), metronome Hz u16, ticks per frame u16, pairs per frame, all-on range, largest range, board id (constants.h board_id_*)] (16 B)
+  SET_OPERATING_MODE_CMD      = 0x1D,  // [02 1D mode] 0 Standard, 1 2P imaging; only while the display is stopped; reply as 0x1E
+  GET_OPERATING_MODE_CMD      = 0x1E,  // [01 1E] → [ver=2, mode now (0xFF = custom), mode selected, panel display mode, refresh u16, tick source, flags (bit0 display running, bit1 dark on error), metronome Hz u16, ticks per frame u16, pairs per frame, all-on range, largest range, board id (constants.h board_id_*)] (16 B)
   STOP_DISPLAY_CMD            = 0x30,  // Stop: the display goes dark AND every output goes off (Analog Out 0 V, Digital IO 1-4 low, PWM off)
   STREAM_FRAME_CMD            = 0x32,
   GET_FRAMES_SENT_CMD         = 0x33,  // returns uint32 LE frames pushed to panels since boot/reset

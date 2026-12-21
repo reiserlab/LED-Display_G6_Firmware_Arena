@@ -17,13 +17,13 @@ from . import metronome_codec as mc
 
 
 def _mode_bytes(mode=0, selected=0, disp=0, refresh=400, tick=0, flags=0, hz=8000, tpf=20, pairs=10,
-                all_on=0, rmax=6, board=0):
-    return struct.pack("<BBBBHBBHHBBBB", 1, mode, selected, disp, refresh, tick, flags, hz, tpf, pairs, all_on, rmax,
+                all_on=0, rmax=6, board=0, version=mc.OPERATING_MODE_VERSION):
+    return struct.pack("<BBBBHBBHHBBBB", version, mode, selected, disp, refresh, tick, flags, hz, tpf, pairs, all_on, rmax,
                        board)
 
 
 def test_parse_operating_mode():
-    m = mc.parse_operating_mode(_mode_bytes(mode=0xFF, selected=3, disp=1, refresh=100, flags=3, hz=12000, tpf=120,
+    m = mc.parse_operating_mode(_mode_bytes(mode=0xFF, selected=1, disp=1, refresh=100, flags=3, hz=12000, tpf=120,
                                             pairs=15, all_on=6))
     assert (m.mode, m.selected, m.panel_disp_mode, m.refresh_hz) == (mc.MODE_CUSTOM, mc.MODE_TWO_PHOTON, 1, 100)
     assert m.display_running and m.dark_on_error
@@ -37,7 +37,7 @@ def test_parse_operating_mode():
     with pytest.raises(ValueError):
         mc.parse_operating_mode(_mode_bytes()[:-1])
     with pytest.raises(ValueError):
-        mc.parse_operating_mode(b"\x02" + _mode_bytes()[1:])
+        mc.parse_operating_mode(_mode_bytes(version=3))
 
 
 def test_parse_metronome():
@@ -77,15 +77,48 @@ def test_parse_analog_samples():
 
 
 def test_slot_rule_matches_the_plan():
-    # 8 kHz: 20 panels every second tick, 30 panels three ticks in four; Dim one tick in eight.
+    # 8 kHz: 20 panels every second tick, 30 panels three ticks in four; at 100 frames/s
+    # (a rate set with 0x16) one tick in eight.
     assert [mc.slot_tick(k, 20, 10) for k in range(10)] == list(range(0, 20, 2))
     assert [mc.slot_tick(k, 20, 15) for k in range(15)] == [t for t in range(20) if t % 4 != 3]
     assert [mc.slot_tick(k, 80, 10) for k in range(10)] == list(range(0, 80, 8))
     assert mc.rate_valid(8000, 400, 15) and mc.rate_valid(12000, 400, 20) and mc.rate_valid(8000, 100, 15)
     assert not mc.rate_valid(8000, 60, 10) and not mc.rate_valid(8000, 800, 15) and not mc.rate_valid(8000, 0, 10)
-    for disp, refresh, _dark in mc.MODE_TABLE.values():
-        assert disp in (0, 1, 2) and mc.rate_valid(8000, refresh, 20) and mc.rate_valid(12000, refresh, 20)
+    for _disp, refresh, _dark in mc.MODE_TABLE.values():
+        assert mc.rate_valid(8000, refresh, 20) and mc.rate_valid(12000, refresh, 20)
     assert [m for m, row in mc.MODE_TABLE.items() if row[2]] == [mc.MODE_TWO_PHOTON]
+
+
+def test_two_modes_only():
+    # Decision of 2026-12-21: Standard (one-shot) and 2P imaging (triggered), both at 400 frames/s.
+    assert mc.MODE_TABLE == {0: (0, 400, False), 1: (2, 400, True)}
+    assert mc.MODE_NAMES == {0: "Standard", 1: "2P imaging", 0xFF: "custom"}
+    two_p = mc.parse_operating_mode(_mode_bytes(mode=1, selected=1, disp=2, flags=2))
+    assert two_p.name == "2P imaging" and mc.mode_row_mismatch(two_p, mc.MODE_TWO_PHOTON) == []
+    assert mc.mode_row_mismatch(mc.parse_operating_mode(_mode_bytes()), mc.MODE_STANDARD) == []
+
+
+def test_four_mode_record_is_refused():
+    # The record a four-mode build (version 1) returns for its mode 1, Dim: one-shot at 100 /s.
+    # It must not be read as 2P imaging.
+    old_dim = _mode_bytes(mode=1, selected=1, disp=0, refresh=100, tpf=80, version=1)
+    with pytest.raises(ValueError, match="version 1"):
+        mc.parse_operating_mode(old_dim)
+    # And if it were read, the row check says no before anything is lit.
+    as_v2 = mc.parse_operating_mode(_mode_bytes(mode=1, selected=1, disp=0, refresh=100, tpf=80))
+    assert len(mc.mode_row_mismatch(as_v2, mc.MODE_TWO_PHOTON)) == 3      # display mode, rate, dark on error
+
+
+def test_mode_row_mismatch_sees_a_low_level_change():
+    # 0x1B to Persistent while 2P imaging is selected: custom, and not the mode's row.
+    m = mc.parse_operating_mode(_mode_bytes(mode=0xFF, selected=1, disp=1, flags=2))
+    assert mc.mode_row_mismatch(m, mc.MODE_TWO_PHOTON) == ["mode reads custom, wanted 2P imaging",
+                                                           "panel display mode 1, wanted 2"]
+    # 0x16 to 100 /s while Standard is selected.
+    m = mc.parse_operating_mode(_mode_bytes(mode=0xFF, selected=0, refresh=100, tpf=80))
+    assert mc.mode_row_mismatch(m, mc.MODE_STANDARD) == ["mode reads custom, wanted Standard",
+                                                         "refresh 100 /s, wanted 400"]
+    assert mc.mode_row_mismatch(m, 3) == ["mode 3 is not in the table"]
 
 
 def test_summarize_samples():

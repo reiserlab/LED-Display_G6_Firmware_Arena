@@ -1,0 +1,12 @@
+controller snapshot before-flash 2026-12-21 17:12:57 port /dev/cu.usbmodem208523401
+0xC2 controller info: status 0 echo 0xC2 13 B 01e304e9e51fd17204ff0f0000
+  feature bits set: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+0xCB build: status 0 echo 0xCB 46 B 02040afd3862316566363933323032362d31322d3231666561742f70616e656c2d747269672d6964656e74697479
+  build record v2: 4 rows x 10 cols, flags 0xFD, sha 8b1ef693, date 2026-12-21, branch feat/panel-trig-identity
+0xD2 active rows: status 0 echo 0xD2 4 B 04040a01
+  active rows 4 of 4, 10 cols, source 1 (0 default, 1 stored, 2 damaged)
+0x1C panel display mode: status 0 echo 0x1C 1 B 01
+0x17 refresh rate: status 0 echo 0x17 2 B 9001
+  refresh rate 400 /s
+0xCA health: status 0 echo 0xCA 140 B 06037def7c00622a4acc15d71200f6000000ec0000005e03000000020000000ff3150008ec15000600000000000001000000000000000000000000000004e28612000000000000000000000000000009008590f003e3374acc20250000e03500007f000000bc010000013c000000000000002f00e70300000b00040004001c0000000fe30600e803ee1f0000
+  health v6: arena state 0, uptime 8187.8 s, flags 0x03, reset cause 0x1, frames sent 1438479

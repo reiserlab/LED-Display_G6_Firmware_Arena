@@ -9,7 +9,8 @@
 //
 //   8 kHz, 400 frames/s (20 ticks):  10 pairs = every second tick,
 //                                    15 pairs = three ticks in four
-//   8 kHz, 100 frames/s (80 ticks):  10 pairs = one tick in eight
+//   8 kHz, 100 frames/s (80 ticks):  10 pairs = one tick in eight (no mode
+//                                    has this rate; it is set with 0x16)
 //
 // The frame clock never slips: a frame boundary is every ticks_per_frame
 // ticks, counted from the last configure(). What happens when a send is late:

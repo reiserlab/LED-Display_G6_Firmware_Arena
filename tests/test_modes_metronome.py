@@ -10,15 +10,21 @@ On a controller (non-blocking builds; skipped when feature bit 15 is clear):
   M2  each_mode_sets_its_row    : 0x1D sets display mode and refresh rate together
   M3  refused_while_running     : 0x1D while a display runs is refused, nothing changes
   M4  custom_read_back          : 0x1B or 0x16 makes the mode read custom; 0x1D ends it
-  M5  bad_requests_refused      : mode 4, wrong length; a refresh rate the metronome cannot make
+  M5  bad_requests_refused      : modes 2 and 3 (there are two), wrong length; a refresh rate the
+                                  metronome cannot make
   M6  counters_advance          : ticks at the metronome rate; frames only while a display runs
-  M7  no_late_or_skipped_slots  : all-on in Standard and in Dim, last-frame length as the spread says
+  M7  no_late_or_skipped_slots  : all-on in Standard, in 2P imaging (dark without a trigger; the frames
+                                  are sent the same way) and at 100 frames/s set with 0x16 (no mode has
+                                  that rate; the spread is then over 10 ms); last-frame length as the
+                                  spread says
   M8  clear_counters            : 0x94 bit 0
   M9  samples_latest            : 0x97 with first = 0xFFFFFFFF
   M10 samples_continuous        : a 1 s record read in 26-sample replies has no gap, 1000 samples a second,
                                   with the display stopped and with all-on running
   M11 two_photon_dark_on_error  : a pattern that does not exist shows the error glyph in Standard (0.75 s, on
                                   every panel) and leaves the display dark in 2P imaging
+  M12 dark_on_error_in_custom   : the same after 0x1B: the glyph or the dark display follows the mode last
+                                  selected, not the panel display mode
 
 All-on is shown at range 6 (1/64) so the arena draws little current.
 
@@ -37,6 +43,7 @@ import time
 import pytest
 
 from . import metronome_codec as mc
+from .test_health import STATE_ALL_OFF, read_health
 from .commands import (
     ALL_ON_CMD,
     FEATURE_MODES_METRONOME,
@@ -66,15 +73,29 @@ def modes(transport):
     assert st == 0
     if not controller_features(info) & (1 << FEATURE_MODES_METRONOME):
         pytest.skip("firmware has no operating modes (feature bit 15): a blocking build")
-    transport.command(STOP_DISPLAY_CMD)
+    # Read first: a build with another mode record (version 1, the four-mode table) is refused
+    # here, before the display is stopped or a setting is changed. (On a bench build, 0xC2 above
+    # ends a running LED scan: it is not in the firmware's list of reads a scan allows.)
     before = _get_mode(transport)
+    st, _, p, _ = transport.command(STOP_DISPLAY_CMD)
+    assert st == 0, f"Stop before the tests: {bytes(p)!r}"      # status 1 = Analog Out did not take its 0 V
     yield transport
-    transport.command(STOP_DISPLAY_CMD)
-    transport.command(SET_OPERATING_MODE_CMD, bytes([before.selected]))
+    # Stop, and restore the settings only once the display is known to be stopped: 0x1B on a
+    # display that still runs changes its light. (Stop's status 1 = stopped, Analog Out silent.)
+    stop_st, _, stop_p, _ = transport.command(STOP_DISPLAY_CMD)
+    if _get_mode(transport).display_running:
+        stop_st, _, stop_p, _ = transport.command(STOP_DISPLAY_CMD)
+    assert not _get_mode(transport).display_running, "the display did not stop: the settings were not restored"
+    st, _, p, _ = transport.command(SET_OPERATING_MODE_CMD, bytes([before.selected]))
+    assert st == 0, f"restore the operating mode: {bytes(p)!r}"
     if before.mode == mc.MODE_CUSTOM:
         # The mode's row was changed with 0x1B / 0x16: put those values back.
-        transport.command(SET_PANEL_DISPLAY_MODE_CMD, bytes([before.panel_disp_mode]))
-        transport.command(SET_REFRESH_RATE_CMD, struct.pack("<H", before.refresh_hz))
+        st, _, _, _ = transport.command(SET_PANEL_DISPLAY_MODE_CMD, bytes([before.panel_disp_mode]))
+        assert st == 0, "restore the panel display mode"
+        st, _, _, _ = transport.command(SET_REFRESH_RATE_CMD, struct.pack("<H", before.refresh_hz))
+        assert st == 0, "restore the refresh rate"
+    # Last, so the settings are back first: Stop's status 1 = Analog Out did not take its 0 V.
+    assert stop_st == 0, f"Stop: {bytes(stop_p)!r}"
 
 
 def _get_mode(t) -> mc.OperatingMode:
@@ -86,7 +107,11 @@ def _get_mode(t) -> mc.OperatingMode:
 def _set_mode(t, mode: int) -> mc.OperatingMode:
     st, _, p, _ = t.command(SET_OPERATING_MODE_CMD, bytes([mode]))
     assert st == 0, f"SET_OPERATING_MODE {mode} status {st}: {bytes(p)!r}"
-    return mc.parse_operating_mode(p)
+    m = mc.parse_operating_mode(p)
+    # The row this file expects, not the one the controller says it has: nothing is lit in
+    # another mode than the one asked for.
+    assert not mc.mode_row_mismatch(m, mode), f"SET_OPERATING_MODE {mode}: {mc.mode_row_mismatch(m, mode)}"
+    return m
 
 
 def _counters(t) -> mc.MetronomeCounters:
@@ -143,13 +168,13 @@ def test_m3_refused_while_running(modes):
     _all_on_dim(modes)
     try:
         assert _get_mode(modes).display_running
-        st, _, p, _ = modes.command(SET_OPERATING_MODE_CMD, bytes([mc.MODE_DIM]))
+        st, _, p, _ = modes.command(SET_OPERATING_MODE_CMD, bytes([mc.MODE_TWO_PHOTON]))
         assert st == 1 and b"stop the display first" in bytes(p)
         m = _get_mode(modes)
-        assert (m.mode, m.refresh_hz) == (mc.MODE_STANDARD, 400)
+        assert (m.mode, m.panel_disp_mode, m.refresh_hz) == (mc.MODE_STANDARD, 0, 400)
     finally:
         modes.command(STOP_DISPLAY_CMD)
-    assert _set_mode(modes, mc.MODE_DIM).mode == mc.MODE_DIM
+    assert _set_mode(modes, mc.MODE_TWO_PHOTON).mode == mc.MODE_TWO_PHOTON
     _set_mode(modes, mc.MODE_STANDARD)
 
 
@@ -169,7 +194,7 @@ def test_m4_custom_read_back(modes):
 
 def test_m5_bad_requests_refused(modes):
     before = _get_mode(modes)
-    for args in (bytes([4]), bytes([0xFF]), b"", bytes([0, 0])):
+    for args in (bytes([2]), bytes([3]), bytes([0xFF]), b"", bytes([0, 0])):
         st, _, _, _ = modes.command(SET_OPERATING_MODE_CMD, args)
         assert st == 1, f"SET_OPERATING_MODE {args!r} must be refused"
     # 7 frames a second divides neither 8 kHz nor 12 kHz.
@@ -200,9 +225,20 @@ def test_m6_counters_advance(modes):
     assert b.conversions > a.conversions
 
 
-@pytest.mark.parametrize("mode", [mc.MODE_STANDARD, mc.MODE_DIM])
-def test_m7_no_late_or_skipped_slots(modes, mode):
+@pytest.mark.parametrize("mode,rate", [(mc.MODE_STANDARD, None), (mc.MODE_TWO_PHOTON, None), (mc.MODE_STANDARD, 100)],
+                         ids=["Standard", "2P imaging", "100 per second (0x16)"])
+def test_m7_no_late_or_skipped_slots(modes, mode, rate):
     row = _set_mode(modes, mode)
+    refresh = mc.MODE_TABLE[mode][1]
+    if rate is not None:
+        st, _, p, _ = modes.command(SET_REFRESH_RATE_CMD, struct.pack("<H", rate))
+        assert st == 0, f"SET_REFRESH_RATE {rate}: {bytes(p)!r}"
+        row, refresh = _get_mode(modes), rate
+        # Everything but the rate is still the mode's row, checked before anything is lit.
+        assert (row.mode, row.selected, row.panel_disp_mode, row.tick_source, row.dark_on_error) == (
+            mc.MODE_CUSTOM, mode, mc.MODE_TABLE[mode][0], 0, mc.MODE_TABLE[mode][2])
+    # Expected from this file's table, not from the controller's reply.
+    assert row.refresh_hz == refresh and row.ticks_per_frame == row.metronome_hz // refresh
     _all_on_dim(modes)
     try:
         time.sleep(0.2)
@@ -211,11 +247,15 @@ def test_m7_no_late_or_skipped_slots(modes, mode):
         time.sleep(1.0)
         b = _counters(modes)
         dt = time.monotonic() - t0
+        end = _get_mode(modes)
     finally:
         modes.command(STOP_DISPLAY_CMD)
-    assert b.sending and b.ticks_per_frame == row.ticks_per_frame
+    # Still the display that was started: the same settings, running.
+    assert (end.selected, end.panel_disp_mode, end.refresh_hz, end.display_running) == (
+        mode, row.panel_disp_mode, refresh, True)
+    assert b.sending and b.ticks_per_frame == b.metronome_hz // refresh
     frames = b.frames - a.frames
-    assert 0.9 * row.refresh_hz * dt < frames < 1.1 * row.refresh_hz * dt, f"{frames} frames in {dt:.2f} s"
+    assert 0.9 * refresh * dt < frames < 1.1 * refresh * dt, f"{frames} frames in {dt:.2f} s"
     assert b.skipped_frames == 0 and b.skipped_slots == 0, f"skipped: {b.skipped_frames} frames, {b.skipped_slots} slots"
     assert b.late_slots == 0, f"{b.late_slots} late slots"
     assert b.ticks_lost == 0, f"{b.ticks_lost} metronome ticks were lost"
@@ -271,22 +311,49 @@ def test_m10_samples_continuous(modes, display):
         modes.command(STOP_DISPLAY_CMD)
     assert 950 * dt < nxt - start < 1050 * dt, f"{nxt - start} samples in {dt:.2f} s"
     assert got == nxt - start
-    assert held <= got // 100, f"{held} of {got} samples had an input with no conversion ({display})"
+    assert 100 * held < got, f"{held} of {got} samples had an input with no conversion ({display}); under 1 % passes"
+
+
+STATE_ALL_ON, STATE_ERROR_DISPLAY = 1, 7          # ArenaState (src/CommandProcessor.h), 0xCA offset 43
+MISSING_PATTERN = struct.pack("<H", 0xFFF0)       # no card holds this many patterns
+
+
+def _error_outcome(t, glyph: bool):
+    """From all-on, ask for a pattern that does not exist. The load must fail (not be refused for
+    another reason), and the arena must then show the glyph (state 7) or be dark (state 0): from
+    all-on (state 1) neither is what a request that never reached the error path leaves."""
+    _all_on_dim(t)
+    assert read_health(t).state == STATE_ALL_ON
+    st, _, p, _ = t.command(SET_PATTERN_ID_CMD, MISSING_PATTERN)
+    assert st == 1 and b"load failed" in bytes(p), f"expected a failed load, got status {st} {bytes(p)!r}"
+    state = read_health(t).state
+    assert state == (STATE_ERROR_DISPLAY if glyph else STATE_ALL_OFF), f"arena state {state}"
 
 
 def test_m11_two_photon_dark_on_error(modes):
     """Where the controller would show its error glyph, 2P imaging leaves the display dark."""
-    missing = struct.pack("<H", 0xFFF0)          # no card holds this many patterns
     try:
         _set_mode(modes, mc.MODE_STANDARD)
-        st, _, _, _ = modes.command(SET_PATTERN_ID_CMD, missing)
-        assert st != 0, "a pattern that does not exist must be refused"
-        assert _get_mode(modes).display_running, "Standard: the error glyph is showing (0.75 s)"
+        _error_outcome(modes, glyph=True)            # the glyph shows for 0.75 s
         modes.command(STOP_DISPLAY_CMD)
         assert _set_mode(modes, mc.MODE_TWO_PHOTON).dark_on_error
-        st, _, _, _ = modes.command(SET_PATTERN_ID_CMD, missing)
-        assert st != 0, "the error is still in the reply"
-        assert not _get_mode(modes).display_running, "2P imaging: no glyph, the display is dark"
+        _error_outcome(modes, glyph=False)
+    finally:
+        modes.command(STOP_DISPLAY_CMD)
+        _set_mode(modes, mc.MODE_STANDARD)
+
+
+@pytest.mark.parametrize("mode,disp,glyph", [(mc.MODE_STANDARD, 2, True), (mc.MODE_TWO_PHOTON, 0, False)],
+                         ids=["Standard then triggered", "2P imaging then one-shot"])
+def test_m12_dark_on_error_in_custom(modes, mode, disp, glyph):
+    """In custom, the glyph or the dark display follows the mode last selected, not 0x1B."""
+    try:
+        _set_mode(modes, mode)
+        st, _, _, _ = modes.command(SET_PANEL_DISPLAY_MODE_CMD, bytes([disp]))
+        assert st == 0
+        m = _get_mode(modes)
+        assert (m.mode, m.selected, m.panel_disp_mode, m.dark_on_error) == (mc.MODE_CUSTOM, mode, disp, not glyph)
+        _error_outcome(modes, glyph)
     finally:
         modes.command(STOP_DISPLAY_CMD)
         _set_mode(modes, mc.MODE_STANDARD)

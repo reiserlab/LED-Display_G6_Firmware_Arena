@@ -103,7 +103,7 @@ static void test_spread() {
       CHECK(used[4 * q] && used[4 * q + 1] && used[4 * q + 2] && !used[4 * q + 3]);
     }
   }
-  for (int k = 0; k < 10; ++k) CHECK(slot_tick((uint16_t)k, 80, 10) == 8 * k);          // Dim: one tick in eight
+  for (int k = 0; k < 10; ++k) CHECK(slot_tick((uint16_t)k, 80, 10) == 8 * k);          // 100 frames/s (0x16): one tick in eight
   for (int k = 0; k < 10; ++k) CHECK(slot_tick((uint16_t)k, 30, 10) == 3 * k);          // 12 kHz, 20 panels
   for (int k = 0; k < 15; ++k) CHECK(slot_tick((uint16_t)k, 30, 15) == 2 * k);          // 12 kHz, 30 panels
   CHECK(slot_tick(3, 20, 0) == 0);
@@ -138,7 +138,8 @@ static void test_spread() {
     CHECK(r.pair_tick.empty() && s.counters().frames == 0);
   }
 
-  // Standard, 20 and 30 panels at 8 kHz; Dim; both at 12 kHz, where a pair
+  // 400 frames/s (both modes), 20 and 30 panels at 8 kHz; 100 frames/s (a
+  // rate set with 0x16); both at 12 kHz, where a pair
   // (93 us) is longer than a tick (83 us). No late or skipped slots.
   struct Case { uint16_t tpf, pairs; uint32_t pair_x10; };
   for (const Case c : { Case{20, 10, 8}, Case{20, 15, 8}, Case{80, 10, 8}, Case{80, 15, 8},
@@ -224,7 +225,7 @@ static void test_spread() {
   // frame start is counted as dropped while no frame is wanted.
   {
     Spread::Scheduler s;
-    s.configure(80);                           // Dim: one pair every 8 ticks
+    s.configure(80);                           // 100 frames/s: one pair every 8 ticks
     uint32_t sent = 0, ticks = 0;
     bool ended = false;
     for (int t = 0; t < 12; ++t, ++ticks) {    // pairs 0 and 1 sent (ticks 0, 8)
@@ -361,10 +362,9 @@ static void test_ms_average() {
 // ---- Operating modes (OperatingMode.h) ----
 static void test_operating_mode() {
   using namespace OpMode;
-  CHECK(kCount == 4 && kBootMode == kStandard);
+  // Two modes, ids 0 and 1 (decision of 2026-12-21: no Dim, no High brightness).
+  CHECK(kCount == 2 && kBootMode == kStandard && kStandard == 0 && kTwoPhoton == 1);
   CHECK(table[kStandard].panel_disp_mode == kDispOneshot && table[kStandard].refresh_hz == 400);
-  CHECK(table[kDim].panel_disp_mode == kDispOneshot && table[kDim].refresh_hz == 100);
-  CHECK(table[kHighBrightness].panel_disp_mode == kDispPersist && table[kHighBrightness].refresh_hz == 400);
   CHECK(table[kTwoPhoton].panel_disp_mode == kDispTriggered && table[kTwoPhoton].refresh_hz == 400);
   for (uint8_t m = 0; m < kCount; ++m) {
     CHECK(valid(m));
@@ -372,14 +372,20 @@ static void test_operating_mode() {
     CHECK(table[m].dark_on_error == (m == kTwoPhoton));        // only 2P imaging goes dark on an error
     CHECK(effective(m, table[m].panel_disp_mode, table[m].refresh_hz) == m);
     CHECK(effective(m, (uint8_t)(table[m].panel_disp_mode ^ 1), table[m].refresh_hz) == kCustom);
+    // Persistent and Gated are reached only with 0x1B, and read back as custom.
+    CHECK(effective(m, kDispPersist, table[m].refresh_hz) == kCustom);
+    CHECK(effective(m, kDispGated, table[m].refresh_hz) == kCustom);
     CHECK(effective(m, table[m].panel_disp_mode, table[m].refresh_hz + 100) == kCustom);
     // The panel display modes are the low two bits of a display opcode.
     CHECK(G6::disp_opcode_with_mode(G6::cmd_disp_16lvl_oneshot, table[m].panel_disp_mode) ==
           (uint8_t)(G6::cmd_disp_16lvl_oneshot | table[m].panel_disp_mode));
   }
-  CHECK(!valid(kCount) && !valid(kCustom));
+  CHECK(!valid(kCount) && !valid(3) && !valid(kCustom));        // 2 and 3 were modes until 2026-12-21
   CHECK(effective(kCustom, kDispOneshot, 400) == kCustom && effective(9, kDispOneshot, 400) == kCustom);
-  // Standard and Dim differ only in the rate: a rate change moves neither into the other.
+  // The two modes differ only in the panel display mode: a change of it with
+  // 0x1B reads custom, not the other mode, and so does any other rate.
+  CHECK(effective(kStandard, kDispTriggered, 400) == kCustom);
+  CHECK(effective(kTwoPhoton, kDispOneshot, 400) == kCustom);
   CHECK(effective(kStandard, kDispOneshot, 100) == kCustom);
 }
 

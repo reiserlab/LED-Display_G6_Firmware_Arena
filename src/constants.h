@@ -227,7 +227,10 @@ constexpr uint32_t refresh_rate_gs2_default  = 1200;
 #endif
 constexpr uint32_t metronome_hz = METRONOME_HZ;
 // Reply records of the mode and metronome commands (commands.h 0x1E, 0x95, 0x97).
-constexpr uint8_t  operating_mode_reply_version    = 1;
+// Version 2 (2026-12-21): the two-mode table. In version 1, which was never
+// flashed on a controller, mode 1 was Dim and 2P imaging was 3: a host must
+// not read a version 1 record with the version 2 table.
+constexpr uint8_t  operating_mode_reply_version    = 2;
 constexpr uint8_t  operating_mode_reply_byte_count = 16;
 constexpr uint8_t  metronome_reply_version         = 1;
 constexpr uint8_t  metronome_reply_byte_count      = 52;
@@ -417,8 +420,7 @@ constexpr uint8_t do2_dir_pin  = 34;  // DO2 U3 direction (D34, Teensy pad 26)
 //   arena_10-14    J29          J30                 J31      (v1.0)
 // Code and docs name the BNCs by their silkscreen label, not the designator.
 // Analog Out level that Stop (0x30) sets: the ONE place that says what "off"
-// means for Analog Out. 0 V today. Open (2026-12-21, not decided): a rig whose
-// LED driver is dark at 5 V needs another level, or a level per rig.
+// means for Analog Out. 0 V, decided 2026-12-21: no off level per rig.
 constexpr uint16_t stop_analog_out_mv   = 0;
 constexpr uint8_t  mcp4725_i2c_addr     = 0x60;   // "Analog Out" DAC on Wire (A0 strapped to GND)
 constexpr uint8_t  mcp4725_cmd_write_dac_eeprom = 0x60;  // C2:C0 = 011, PD1:PD0 = 00 (same value as the address, different meaning)
