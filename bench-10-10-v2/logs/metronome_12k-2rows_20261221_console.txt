@@ -1,0 +1,6 @@
+metronome 12000 Hz, 10 panel pairs, all-on range 4, 60 s per condition
+stopped          AI1    155.1 mV sd  38.07 pp    122 | AI2    154.1 mV sd  38.18 pp    123 | supply    929 mA | frames 0 late 0 skipped 0 | conv 720025 skipped 0 missed 0 held 0.000% | tick isr max 1 us, frame 1674 us
+Standard         AI1    154.5 mV sd  38.38 pp    132 | AI2    147.4 mV sd  35.03 pp    130 | supply   1169 mA | frames 24001 late 0 skipped 0 | conv 480021 skipped 240011 missed 0 held 0.000% | tick isr max 4 us, frame 2341 us
+2P imaging       AI1    147.8 mV sd  34.07 pp    133 | AI2    153.5 mV sd  38.58 pp    128 | supply    954 mA | frames 24003 late 0 skipped 0 | conv 480065 skipped 240032 missed 0 held 0.000% | tick isr max 4 us, frame 2340 us
+wrote bench-10-10-v2/logs/metronome_12k-2rows_20261221_175850.csv and bench-10-10-v2/logs/metronome_12k-2rows_20261221_175850_raw.csv
+all limits met

@@ -1,8 +1,10 @@
 # Bench request: metronome, operating modes, range byte (controller stage 1), 2026-12-21
 
-From the firmware session on branch `claude/fw-modes-range-54bd3d`. Nothing on this branch has run
-on a controller: it was built and host-tested only. This request says what to flash, what to
-measure and what passes. The wire contract is
+From the firmware session on branch `claude/fw-modes-range-54bd3d`. This request says what to
+flash, what to measure and what passes. It was written before anything on the branch had run on
+a controller. The parts that need no instrument were run on the 10-10 v2 bench arena on
+2026-12-21: `debug/metronome-modes-bench-results-2026-12-21.md` has the results and says what
+is still open (sections 4 and 5, the Analog In noise with terminated inputs, 6.3). The wire contract is
 `controller-modes-range-contract-2026-12-21.md` in the planning session's notes folder; the
 firmware side is described in README.md, "Operating modes and the metronome".
 
@@ -31,7 +33,10 @@ the same steps and the 10-14 environments.
 3. Hosts that still send a duty (Studio, YAML runs, old scripts) get status 1 on every stream
    frame and on all-on with a byte above 6. Use the scripts named below.
 4. Pattern files on the SD card that store a duty are refused (error glyph 12) unless the trial
-   names a range. `0x88` flags bit 0 marks such a file.
+   names a range. `0x88` flags bit 0 marks such a file. Every pattern on the 10-10 v2 bench
+   arena's card was such a file on 2026-12-21, and so are the files in `tests/data`.
+   `python3 bench-10-10-v2/pat_to_range.py <in.pat> <out.pat> <range>` writes the same frames
+   with a range in every block (block parity and frame CRC recomputed).
 
 ## 1. What to flash
 
@@ -59,7 +64,8 @@ commit e05a268: do not use it with these scripts), the metronome rate of the bui
 panel pairs** for the 20-panel arena, and in byte 15 the board the build is for (2 on a 10-10 v2
 build, 3 on a 10-14 build; the id comes from the build flags, not from the hardware). A controller with no stored row count sends all rows of
 its build (20 pairs on a 10-10 build): set the active rows (`0xD3`) first, or every timing limit
-below is for the wrong panel count.
+below is for the wrong panel count. `pixi run python -u bench-10-10-v2/active_rows.py <device> [rows]`
+reads or stores the row count (a write discards the controller's panel inventory).
 
 ## 2. Protocol tests (about 2 minutes per build, no instrument)
 
@@ -126,6 +132,12 @@ shows as a failed command or as sample numbers that start again from 0.
 Then one long run per build with the display the experiments use: Standard, a moving pattern from
 the SD card in Mode 2 for 10 minutes, with a Studio page or a script polling `0x97` 40 times a
 second. Read `0x95` before and after.
+`pixi run python -u bench-10-10-v2/pattern_run.py <device> --label 8k` does this (it clears the
+counters, plays the first pattern on the card that fits the arena and stores a range, polls, and
+checks the limits of the table below except the Analog In noise). The frame count it checks is
+frame starts: a display that repeats one frame would pass it, so the script also reads the frame
+position about four times a second (every 263.7 ms, a period that is no multiple of a short
+pattern's cycle) and fails when it is the same for 10 s.
 
 What passes (defaults; the script's exit status covers every row but the supply current):
 
@@ -194,13 +206,29 @@ not a pass limit: the answer decides how the line-clock tick (a later stage) mus
 ## 5b. Open-loop frame sequence (telemetry, no instrument)
 
 In Standard, play a pattern open loop at 400 frames/s for a timed trial of 250 ms (100 frames)
-and read the FRAME telemetry records (`tests/test_lab385_open_loop_frames.py` shows how). Passes
-when: 100 records, the indices 0 to 99 in order with none repeated or missing, every interval
+and read the FRAME telemetry records: `pixi run python -u bench-10-10-v2/open_loop_trial.py <device>`
+(60 trials with `--trials 60`; every second trial is replaced while it shows, which the script
+reads from telemetry, not from its own timing). Passes
+when: 100 records, the indices 0 to 99 in order with none repeated or missing (with a shorter
+pattern: the index modulo its frame count; the 20-frame test pattern wraps five times, so use a
+pattern of 100 frames or more to see 100 different indices), every interval
 between records 2.500 ms (the first one too: the first frame is not shown twice), `superseded`
-0 in every record of the trial and in the first record of the next trial, and the last index
-of the trial is recorded.
+0 in every record of a trial and in the first record of a trial that follows one that ended by
+itself, and the last index of the trial is recorded. A trial that replaces one still showing
+has as many records as fit before the next trial's command, and the trial after it may count 1
+in its first record: the replaced trial's next frame was read and never sent. **This exception
+was added after the first run** (11 of 29 trial changes at 8 kHz, 2026-12-21); the firmware
+counts that frame on purpose (`noteSendStopped`), but whether the count belongs in the next
+trial's first record is a question for the wire contract.
 
-## 6. Checks of the first commit (range, Stop, trigger edge): also not yet run on hardware
+## 6. Checks of the first commit (range, Stop, trigger edge)
+
+`pixi run python -u bench-10-10-v2/stage1_checks.py <device>` runs parts 1 and 4 as far as the
+controller's own read-backs go (statuses, arena state, telemetry error records), and with
+`--outputs` part 2 (Analog Out register, port levels, PWM timer). Give `--outputs` only when
+nothing drives the Digital IO 1, 3 and 4 BNCs from outside: the script makes them outputs. The
+light and the voltages on the BNCs still need a person or an instrument. Analog Out set to
+2500 mV reads back 2499 (12-bit DAC).
 
 1. Range refusals: `[02 FF 07]` returns status 1 and the display does not change; a stream frame
    with one block ending in 7 returns status 1 and the frame on display stays; `0x3A` with range
@@ -218,6 +246,10 @@ of the trial is recorded.
    panel's flags (byte [2]) had bit 3 set in step 0.2 (no table set, the windows are derived),
    an action 0 write sets a table for this session; a power cycle of the panel puts it back,
    so note it in the report.
+   `pixi run python -u bench-10-10-v2/trig_edge_read.py <device>` does the part that changes
+   nothing: it writes down the Triggered page of every panel and checks that a flags byte with
+   another bit set is refused with nothing sent (`--pages-only` leaves that request out). The
+   display must be stopped already.
 4. 2P imaging: select mode 1 (`[02 1D 01]`), start a trial with a pattern id that does not exist. The reply is
    status 1, the arena stays dark (no glyph), and telemetry holds an error record with arg 1. In
    Standard the same request shows the glyph. (M11 of section 2 checks the reply and the state;

@@ -117,7 +117,8 @@ mismatch shows up as a failed `status == 0` assertion on the first
 it, even when you only wanted the offline tests of a mixed file. To run
 without touching a controller, name only files that have no hardware tests
 (`tests/test_stage1_host.py`, `tests/test_metronome_codec.py`,
-`tests/test_panel_tail_codec.py`, `tests/test_panel_reply_codec.py`), or pass
+`tests/test_panel_tail_codec.py`, `tests/test_panel_reply_codec.py`,
+`tests/test_bench_tools.py`), or pass
 `--transport=tcp` with no `--ip` (the hardware tests then fail before any port
 is opened).
 
