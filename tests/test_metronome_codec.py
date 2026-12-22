@@ -23,11 +23,11 @@ def _mode_bytes(mode=0, selected=0, disp=0, refresh=400, tick=0, flags=0, hz=800
 
 
 def test_parse_operating_mode():
-    m = mc.parse_operating_mode(_mode_bytes(mode=0xFF, selected=1, disp=1, refresh=100, flags=3, hz=12000, tpf=120,
+    m = mc.parse_operating_mode(_mode_bytes(mode=0xFF, selected=1, disp=1, refresh=100, flags=3, hz=16000, tpf=160,
                                             pairs=15, all_on=6))
     assert (m.mode, m.selected, m.panel_disp_mode, m.refresh_hz) == (mc.MODE_CUSTOM, mc.MODE_TWO_PHOTON, 1, 100)
     assert m.display_running and m.dark_on_error
-    assert (m.metronome_hz, m.ticks_per_frame, m.pairs, m.all_on_range, m.range_max) == (12000, 120, 15, 6, 6)
+    assert (m.metronome_hz, m.ticks_per_frame, m.pairs, m.all_on_range, m.range_max) == (16000, 160, 15, 6, 6)   # the parser takes any rate
     assert m.name == "custom"
     assert (m.board_id, m.board) == (0, "board not reported")
     assert mc.parse_operating_mode(_mode_bytes(board=2)).board == "arena_10-10 v2"
@@ -82,10 +82,10 @@ def test_slot_rule_matches_the_plan():
     assert [mc.slot_tick(k, 20, 10) for k in range(10)] == list(range(0, 20, 2))
     assert [mc.slot_tick(k, 20, 15) for k in range(15)] == [t for t in range(20) if t % 4 != 3]
     assert [mc.slot_tick(k, 80, 10) for k in range(10)] == list(range(0, 80, 8))
-    assert mc.rate_valid(8000, 400, 15) and mc.rate_valid(12000, 400, 20) and mc.rate_valid(8000, 100, 15)
+    assert mc.rate_valid(8000, 400, 15) and mc.rate_valid(8000, 400, 20) and mc.rate_valid(8000, 100, 15)
     assert not mc.rate_valid(8000, 60, 10) and not mc.rate_valid(8000, 800, 15) and not mc.rate_valid(8000, 0, 10)
     for _disp, refresh, _dark in mc.MODE_TABLE.values():
-        assert mc.rate_valid(8000, refresh, 20) and mc.rate_valid(12000, refresh, 20)
+        assert mc.rate_valid(mc.METRONOME_HZ, refresh, 20)
     assert [m for m, row in mc.MODE_TABLE.items() if row[2]] == [mc.MODE_TWO_PHOTON]
 
 

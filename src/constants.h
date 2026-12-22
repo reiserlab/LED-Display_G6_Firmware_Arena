@@ -219,13 +219,15 @@ constexpr uint32_t refresh_rate_gs2_default  = 1200;
 // -----------------------------------------------------------------------------
 // The metronome (src/Metronome.h): the one timer of the non-blocking builds.
 // Frames, panel sends and analog conversions all happen on its ticks. The
-// rate is this ONE build constant: 8 kHz, or -DMETRONOME_HZ=12000 for the
-// second candidate. It must be a whole number of ticks per millisecond.
+// rate is this ONE build constant, 8 kHz, and this is the only place it is
+// set (fixed 2026-12-21; a 12 kHz build was tried on the bench and dropped:
+// 40 panels do not fit at 400 frames/s). It must be a whole number of ticks
+// per millisecond (checked in Metronome.h).
 // -----------------------------------------------------------------------------
-#ifndef METRONOME_HZ
-#define METRONOME_HZ 8000
+#ifdef METRONOME_HZ
+#error "-DMETRONOME_HZ is no longer read: the metronome rate is fixed (metronome_hz below)"
 #endif
-constexpr uint32_t metronome_hz = METRONOME_HZ;
+constexpr uint32_t metronome_hz = 8000;
 // Reply records of the mode and metronome commands (commands.h 0x1E, 0x95, 0x97).
 // Version 2 (2026-12-21): the two-mode table. In version 1, which was never
 // flashed on a controller, mode 1 was Dim and 2P imaging was 3: a host must

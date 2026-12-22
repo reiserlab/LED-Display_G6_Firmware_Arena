@@ -24,6 +24,8 @@ MODE_CUSTOM = 0xFF          # read-back only
 # from the hardware. src/constants.h board_id_*.
 BOARD_NAMES = {1: "arena_10-10 v1.1.7", 2: "arena_10-10 v2", 3: "arena_10-14", 4: "arena_12-18", 5: "G6_2x10"}
 MODE_NAMES = {MODE_STANDARD: "Standard", MODE_TWO_PHOTON: "2P imaging", MODE_CUSTOM: "custom"}
+# The metronome rate: one build constant of the firmware (src/constants.h metronome_hz).
+METRONOME_HZ = 8000
 # (panel display mode, refresh rate, dark on error) of each row: OpMode::table.
 MODE_TABLE = {
     MODE_STANDARD: (0, 400, False),

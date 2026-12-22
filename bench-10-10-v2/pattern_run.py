@@ -17,8 +17,8 @@ dark when that old deadline passes. Wait, or start a trial (a new trial sets its
 
 Passes when: no late slot, no skipped slot or frame, no lost tick, no missed conversion, under
 1 % of the 1 ms samples with a held input (counted over this run only), no sample lost by the
-poller and at least 98 % of the run covered by samples, the longest tick interrupt under 40 us
-(8 kHz) or 30 us (12 kHz), frames within 1 % of 400 times the run time, the frame position
+poller and at least 98 % of the run covered by samples, the metronome at 8 kHz, the longest tick
+interrupt under 40 us, frames within 1 % of 400 times the run time, the frame position
 moving for the whole run (never the same value for 10 s), and the controller still playing in
 Standard at the end. Writes
 bench-10-10-v2/logs/pattern_run_<label>_<time>.txt. Exit status: 0 pass, 1 a limit not met,
@@ -37,6 +37,7 @@ from tests.commands import (GET_ANALOG_SAMPLES_CMD, GET_FRAME_POSITION_CMD, GET_
                             TRIAL_PARAMS_CMD)
 
 RATE_HZ = 400
+ISR_LIMIT_US = 40            # longest tick interrupt, of the 125 us tick
 POLL_S = 0.025
 POS_S = 0.2637               # frame position read period: 105.48 frames at 400 frames/s
 STALL_READS = 38             # this many equal positions in a row (10 s) = the pattern stands still
@@ -73,9 +74,15 @@ def evaluate(c0, c1, n_samples, n_held, lost, elapsed, positions, playing, n_fra
         bad.append(f"only {n_samples} samples read in {elapsed:.1f} s")
     if abs(stored / 1000.0 - elapsed) > 0.01 * elapsed + 0.1:
         bad.append(f"the controller stored {stored / 1000.0:.2f} s of samples in {elapsed:.2f} s")
-    limit = 40 if c1.metronome_hz <= 8000 else 30
-    if c1.isr_max_us >= limit:
-        bad.append(f"longest tick interrupt {c1.isr_max_us} us (limit {limit} us)")
+    # preflight() refuses another rate before anything is changed; this is the same check on the
+    # two counter records the verdict is made from.
+    for when, c in (("start", c0), ("end", c1)):
+        if c.metronome_hz != mc.METRONOME_HZ:
+            bad.append(f"metronome at {c.metronome_hz} Hz at the {when}, not {mc.METRONOME_HZ} Hz: the limits are for that rate")
+        elif c.ticks_per_frame != mc.METRONOME_HZ // RATE_HZ:
+            bad.append(f"{c.ticks_per_frame} ticks per frame at the {when}, not {mc.METRONOME_HZ // RATE_HZ}")
+    if c1.isr_max_us >= ISR_LIMIT_US:
+        bad.append(f"longest tick interrupt {c1.isr_max_us} us (limit {ISR_LIMIT_US} us)")
     if abs(frames - RATE_HZ * elapsed) > 0.01 * RATE_HZ * elapsed:
         bad.append(f"{frames} frames in {elapsed:.1f} s")
     run = longest = 0
@@ -104,7 +111,7 @@ def main():
     if not 2 <= a.seconds <= 640:
         raise SystemExit("--seconds must be 2 to 640 (the trial's own duration is a 16-bit count of 10 ms)")
     with Session(a.port, f"pattern run {a.label}, {a.seconds:.0f} s", f"pattern_run_{a.label}") as s:
-        s.preflight()
+        s.preflight(expect_hz=mc.METRONOME_HZ)
         s.stop()
         m = s.select(mc.MODE_STANDARD)
         pat, info, name = s.find_pattern(a.pattern)

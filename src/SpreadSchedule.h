@@ -45,12 +45,14 @@ constexpr uint16_t slot_tick(uint16_t k, uint16_t ticks_per_frame, uint16_t pair
 
 // A refresh rate the metronome can produce for `pairs` panel pairs: a whole
 // number of ticks per frame, at least one tick per pair. This counts ticks,
-// not time. A pair that is on the wire for longer than one tick (12 kHz: 93 us
-// against 83 us; any rate with a slow SPI clock) takes two or more ticks, and
-// a frame whose pairs then need more ticks than the frame period has loses
-// frame starts (skipped_frames). At 400 frames/s that is the case for 40
-// panels at 12 kHz (20 pairs x 2 ticks > 30), not for 20 or 30 panels at
-// either rate, and not for 40 panels at 8 kHz.
+// not time. A pair that is on the wire for longer than one tick (93 us at the
+// build's 25 MHz SPI clock against the 125 us tick, so only with a slower
+// clock set with 0xC5) takes two or more ticks, and a frame whose pairs then
+// need more ticks than the frame period has loses frame starts
+// (skipped_frames). At 8 kHz, 25 MHz and 400 frames/s, 20, 30 and 40 panels
+// fit; 40 panels use every tick. (Measured on the bench 2026-12-21: a 12 kHz
+// metronome, 83 us a tick, sent 40 panels at 200 frames/s; that rate was
+// dropped.)
 constexpr bool rate_valid(uint32_t metronome_hz, uint32_t refresh_hz, uint16_t pairs) {
   return refresh_hz != 0 && metronome_hz % refresh_hz == 0 &&
          metronome_hz / refresh_hz >= pairs && metronome_hz / refresh_hz <= 0xFFFFu;

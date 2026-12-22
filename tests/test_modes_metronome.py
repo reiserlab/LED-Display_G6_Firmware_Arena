@@ -77,6 +77,8 @@ def modes(transport):
     # here, before the display is stopped or a setting is changed. (On a bench build, 0xC2 above
     # ends a running LED scan: it is not in the firmware's list of reads a scan allows.)
     before = _get_mode(transport)
+    # The rate is one build constant. Another rate is an old build: refused here too, before Stop.
+    assert before.metronome_hz == mc.METRONOME_HZ, f"metronome at {before.metronome_hz} Hz, not {mc.METRONOME_HZ} Hz"
     st, _, p, _ = transport.command(STOP_DISPLAY_CMD)
     assert st == 0, f"Stop before the tests: {bytes(p)!r}"      # status 1 = Analog Out did not take its 0 V
     yield transport
@@ -139,7 +141,7 @@ def _samples(t, first=mc.SAMPLES_LATEST, count=mc.SAMPLES_MAX) -> mc.AnalogSampl
 
 def test_m1_mode_record(modes):
     m = _get_mode(modes)
-    assert m.metronome_hz in (8000, 12000)
+    assert m.metronome_hz == mc.METRONOME_HZ
     assert m.selected in mc.MODE_TABLE and m.mode in (*mc.MODE_TABLE, mc.MODE_CUSTOM)
     assert not m.display_running
     assert m.range_max == RANGE_MAX and 0 <= m.all_on_range <= RANGE_MAX
@@ -197,7 +199,7 @@ def test_m5_bad_requests_refused(modes):
     for args in (bytes([2]), bytes([3]), bytes([0xFF]), b"", bytes([0, 0])):
         st, _, _, _ = modes.command(SET_OPERATING_MODE_CMD, args)
         assert st == 1, f"SET_OPERATING_MODE {args!r} must be refused"
-    # 7 frames a second divides neither 8 kHz nor 12 kHz.
+    # 7 frames a second does not divide 8 kHz.
     st, _, _, _ = modes.command(SET_REFRESH_RATE_CMD, struct.pack("<H", 7))
     assert st == 1
     # 0 is not a rate.

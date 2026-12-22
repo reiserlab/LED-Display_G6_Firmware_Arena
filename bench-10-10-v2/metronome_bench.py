@@ -5,7 +5,7 @@ Request: debug/metronome-modes-bench-request-2026-12-21.md. Needs firmware with 
 and starts displays: run it only on the arena the bench session owns.
 
   pixi run python -u bench-10-10-v2/metronome_bench.py <port> --label 8k
-  pixi run python -u bench-10-10-v2/metronome_bench.py <port> --label 12k --seconds 60 --range 4
+  pixi run python -u bench-10-10-v2/metronome_bench.py <port> --label terminated --seconds 60 --range 4 --raw
 
 For "stopped" and then for each operating mode (Standard, 2P imaging) it
   1. selects the mode with the display stopped,
@@ -43,6 +43,7 @@ from tests.transport import SerialTransport  # noqa: E402
 STATE_ALL_OFF, STATE_ALL_ON = 0, 1
 
 CONDITIONS = [("stopped", None), ("Standard", mc.MODE_STANDARD), ("2P imaging", mc.MODE_TWO_PHOTON)]
+ISR_LIMIT_US = 40            # longest tick interrupt, of the 125 us tick
 
 
 def cmd(t, op, args=b"", what=""):
@@ -90,7 +91,7 @@ def record(t, seconds):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("port")
-    ap.add_argument("--label", required=True, help="goes into the file name and every row, e.g. 8k or 12k")
+    ap.add_argument("--label", required=True, help="goes into the file name and every row, e.g. 8k or terminated")
     ap.add_argument("--seconds", type=float, default=30.0, help="record length per condition")
     ap.add_argument("--range", type=int, default=4, help="all-on range 0 (full) to 6 (1/64); default 4")
     ap.add_argument("--raw", action="store_true", help="also write every 1 ms sample")
@@ -119,9 +120,14 @@ def main():
         if not controller_features(cmd(t, GET_CONTROLLER_INFO_CMD)) & (1 << FEATURE_MODES_METRONOME):
             raise SystemExit("this firmware has no operating modes (feature bit 15); nothing was changed")
         try:
-            before = mc.parse_operating_mode(cmd(t, GET_OPERATING_MODE_CMD))
+            found = mc.parse_operating_mode(cmd(t, GET_OPERATING_MODE_CMD))
         except ValueError as e:
             raise SystemExit(f"{e}: this script is for the two-mode firmware; only 0xC2 and 0x1E were sent") from None
+        if found.metronome_hz != mc.METRONOME_HZ:
+            # Raised with `before` still unset: the cleanup below then sends nothing.
+            raise SystemExit(f"metronome at {found.metronome_hz} Hz: the rate is fixed at {mc.METRONOME_HZ} Hz and the limits "
+                             "are for that rate; only 0xC2 and 0x1E were sent")
+        before = found
         cmd(t, STOP_DISPLAY_CMD)
         print(f"metronome {before.metronome_hz} Hz, {before.pairs} panel pairs, all-on range {a.range}, {a.seconds:g} s per condition")
         raw = open(raw_path, "w", newline="") if a.raw else None
@@ -130,7 +136,7 @@ def main():
             raw_w.writerow(["label", "condition", "sample_no", "ai1_mv", "ai2_mv", "supply_ma", "flags"])
         sd_stopped = {}
 
-        def control_problems(name, mode, m_end, c, state_end):
+        def control_problems(name, mode, m_end, c0, c, state_end):
             """What shows that this run no longer controls the display: another tool's 0x1B, 0x16,
             0xD3, Stop or display during the record makes it a record of something else. Then
             nothing more is lit and no setting is written: the run ends there."""
@@ -154,14 +160,16 @@ def main():
                     control.append(f"{name}: the settings changed during the record (mode, selected, panel display "
                                    f"mode, refresh: {found} -> {now})")
             geometry = (before.pairs, before.metronome_hz, before.board_id)
-            if (m_end.pairs, m_end.metronome_hz, m_end.board_id) != geometry or (c.pairs, c.metronome_hz) != geometry[:2]:
+            if ((m_end.pairs, m_end.metronome_hz, m_end.board_id) != geometry or (c.pairs, c.metronome_hz) != geometry[:2]
+                    or (c0.pairs, c0.metronome_hz) != geometry[:2]):
                 control.append(f"{name}: panel pairs, metronome rate or board changed during the run "
-                               f"({geometry} -> {(m_end.pairs, m_end.metronome_hz, m_end.board_id)}, counters {(c.pairs, c.metronome_hz)})")
+                               f"({geometry} -> {(m_end.pairs, m_end.metronome_hz, m_end.board_id)}, counters at the start "
+                               f"{(c0.pairs, c0.metronome_hz)}, at the end {(c.pairs, c.metronome_hz)})")
             if mode is not None:
                 want_tpf = before.metronome_hz // mc.MODE_TABLE[mode][1]
-                if (m_end.ticks_per_frame, c.ticks_per_frame) != (want_tpf, want_tpf):
-                    control.append(f"{name}: {m_end.ticks_per_frame} / {c.ticks_per_frame} ticks per frame while running, "
-                                   f"{want_tpf} expected")
+                if (m_end.ticks_per_frame, c0.ticks_per_frame, c.ticks_per_frame) != (want_tpf, want_tpf, want_tpf):
+                    control.append(f"{name}: {m_end.ticks_per_frame} / {c0.ticks_per_frame} / {c.ticks_per_frame} ticks per frame "
+                                   f"while running (mode record, counters at the start and at the end), {want_tpf} expected")
             return control
 
         # Any command that fails or is refused inside a condition leaves the controller in a state
@@ -208,7 +216,7 @@ def main():
                     if len(health) == HEALTH_LEN:
                         hh = Health._make(struct.unpack(HEALTH_FMT, health))
                         state_end = hh.state if hh.ver == HEALTH_VER else -1   # -1 = a health record this script does not know
-                    control = control_problems(name, mode, m_end, c, state_end)
+                    control = control_problems(name, mode, m_end, c0, c, state_end)
                 except (Exception, SystemExit) as e:  # noqa: BLE001 - a timeout, a refusal, a record that does not parse
                     problem = f"{name}: the reads at the end of the record failed ({e})"
                 if problem or control:
@@ -290,9 +298,8 @@ def main():
                     failures.append(f"{name}: {c.conv_missed} conversions missed")
                 if c.ticks_lost:
                     failures.append(f"{name}: {c.ticks_lost} metronome ticks lost (255 = or more)")
-                isr_limit = 40 if c.metronome_hz <= 8000 else 30
-                if c.isr_max_us >= isr_limit:
-                    failures.append(f"{name}: longest tick interrupt {c.isr_max_us} us (limit {isr_limit} us)")
+                if c.isr_max_us >= ISR_LIMIT_US:
+                    failures.append(f"{name}: longest tick interrupt {c.isr_max_us} us (limit {ISR_LIMIT_US} us)")
                 # The controller's clock against the host's: its 1 ms samples over the same span.
                 span_s = (c.samples - c0.samples) / 1000.0
                 if abs(span_s - host_s) > 0.01 * host_s + 0.05:

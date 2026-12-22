@@ -1,8 +1,8 @@
 // The metronome: ONE timer that paces everything periodic in the non-blocking
 // builds (PERF_ASYNC_FRAME).
 //
-// It ticks at AC::constants::metronome_hz (a build constant: 8 kHz, or 12 kHz
-// with -DMETRONOME_HZ=12000) from boot and is never stopped. On every tick,
+// It ticks at AC::constants::metronome_hz (one build constant, 8 kHz, set in
+// constants.h) from boot and is never stopped. On every tick,
 // in this order:
 //   1. the conversion started in the tick before is collected;
 //   2. the spread send (SpiManager, SpreadSchedule.h) puts this tick's panel

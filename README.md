@@ -13,7 +13,7 @@ Current capabilities:
 - **`get-firmware-version` (0xCB)** compiled-in **build identity** (git SHA, branch, dirty flag, UTC build date, arena rows×cols) so any controller can be pinned to the exact build it runs — see [Build identity](#build-identity-get-firmware-version-0xcb).
 - **Telemetry ring (`SET_TELEMETRY` 0xA8 / `GET_TELEMETRY_BLOCK` 0xA9)** — a 64 KiB reset-surviving OCRAM event log (every command with its receive time + reply status, every displayed frame change with SD-load and SPI times, every state change / error glyph / slow SD read; overwrite-oldest, heap-guarded) drained live over USB-CDC with framed chunks and an ack cursor — the last seconds before a hang, without touching the SD card — see [Telemetry ring](#telemetry-ring-set_telemetry-0xa8--get_telemetry_block-0xa9).
 - **Arena hardcoded to G6_2x10** — the panel-set table and CS pin map are baked in. Multi-arena lookup via [`g6_arena_configs.h`](https://github.com/reiserlab/Modular-LED-Display/blob/main/docs/development/g6_arena_configs.h) is deferred.
-- **10 MHz SPI**, MSB-first, **CPOL=1 / CPHA=1 (Mode 3)** per [`g6_01-panel-protocol.md`](https://github.com/reiserlab/Modular-LED-Display/blob/main/docs/development/g6_01-panel-protocol.md) § SPI framing. (Panels accept up to 30 MHz; the clock is held at 10 MHz during bring-up — see `spi_clock_speed` in `constants.h`.)
+- **25 MHz SPI**, MSB-first, **CPOL=1 / CPHA=1 (Mode 3)** per [`g6_01-panel-protocol.md`](https://github.com/reiserlab/Modular-LED-Display/blob/main/docs/development/g6_01-panel-protocol.md) § SPI framing. (Panels accept up to 30 MHz; the build's clock is `spi_clock_speed` in `constants.h`, and `0xC5` sets another one, 1 to 30 MHz, until the next restart.)
 - **G6 v2 `.pat` format** ([`g6_04-pattern-file-format.md`](https://github.com/reiserlab/Modular-LED-Display/blob/main/docs/development/g6_04-pattern-file-format.md)) is the on-disk file format the SD reader consumes.
 - **No CIPO confirmation validation.** Panel echoes are clocked out on every transfer but not inspected.
 
@@ -85,7 +85,7 @@ All source files live in `src/`.
 | `NetworkManager.h/.cpp` | TCP server, G4 binary protocol parsing, response buffer |
 | `SerialManager.h/.cpp` | USB-CDC command source (same framing as TCP) |
 | `SpiManager.h/.cpp` | Dual SPI bus setup, panel-set table iteration, parallel transfers |
-| `Metronome.h/.cpp` | Non-blocking builds: the one timer (8 or 12 kHz) that paces the spread send and converts Analog In and the supply current between sends; 1 ms averages (`MsAverage.h`) |
+| `Metronome.h/.cpp` | Non-blocking builds: the one timer (8 kHz) that paces the spread send and converts Analog In and the supply current between sends; 1 ms averages (`MsAverage.h`) |
 | `SpreadSchedule.h` | Where each panel pair of a frame goes on the metronome's ticks; late and skipped slot counts (pure logic, host-tested) |
 | `OperatingMode.h` | The operating-mode table: panel display mode, refresh rate and tick source per mode (`0x1D` / `0x1E`) |
 | `SdManager.h/.cpp` | SD mount, `/patterns/*.pat` listing, v2 header + frame CRC validation |
@@ -201,8 +201,8 @@ Mode is selected by the `TRIAL_PARAMS` payload (`mode`, `pattern_id`, `frame_rat
 ### Operating modes and the metronome (non-blocking builds, feature bit 15)
 
 The non-blocking builds (`PERF_ASYNC_FRAME`) have one timer, the metronome
-(`src/Metronome.h`): 8 kHz, or 12 kHz in the `-12k` environments
-(`-DMETRONOME_HZ=12000`). Everything periodic happens on its ticks.
+(`src/Metronome.h`). Its rate is one build constant, 8 kHz
+(`metronome_hz` in `src/constants.h`). Everything periodic happens on its ticks.
 
 - **Spread send.** A frame period is a whole number of ticks. A frame's panel
   pairs (one chip select = one panel on each SPI bus) go out on evenly spaced
@@ -221,10 +221,15 @@ The non-blocking builds (`PERF_ASYNC_FRAME`) have one timer, the metronome
   refresh period ahead of the frame boundaries, so each frame is read from
   the SD card and handed over before the boundary it is due at.
   The rule counts
-  ticks, not time: a pair that is on the wire for longer than a tick (12 kHz,
-  or a slow SPI clock) takes two or more, and a frame that then does not fit
-  its period loses frame starts (counted). At 400 frames/s, 20 and 30 panels
-  fit at both rates; 40 panels fit at 8 kHz and not at 12 kHz.
+  ticks, not time: a pair that is on the wire for longer than a tick takes
+  two or more, and a frame that then does not fit its period loses frame
+  starts (counted in `0x95`; the display command is still accepted). At the
+  build's SPI clock (25 MHz) a pair is on the wire for about 93 us of the
+  125 us tick, and 20, 30 and 40 panels fit at 400 frames/s (16-level blocks
+  of 203 bytes; 40 panels use every tick). With a slower clock set with
+  `0xC5` (below about 16 MHz by arithmetic, not measured, a pair is longer
+  than a tick) 40 panels do not fit: every second frame start is dropped
+  while a pair takes two ticks, more at still slower clocks.
 - **Analog In and supply current.** Converted between sends, never during one,
   and averaged into one sample per millisecond, whether or not a display runs.
   `0xA4`, `0xA5`, Mode 4 and the `0x90` log use these samples;

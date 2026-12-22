@@ -214,8 +214,8 @@ bool begin() {
   cycles_rem_ = F_CPU_ACTUAL % kHz;
   cycles_per_us_ = F_CPU_ACTUAL / 1000000u;
   adc_budget_cycles_ = cycles_per_us_ * kAdcBudgetUs;
-  // A float period: 1e6 / 12000 is not a whole number of microseconds, and
-  // the timer takes the exact count (24 MHz / kHz) from it.
+  // A float period: the timer takes the exact count (24 MHz / kHz) from it,
+  // also for a rate whose period is not a whole number of microseconds.
   if (!timer_.begin(tickISR, 1000000.0f / (float)kHz)) { begin_error_ = kBeginNoTimer; return false; }
   Health::wrapPitVector();   // begin() re-attached the core's PIT vector
   // After begin(), which sets the timer interrupt's priority. Not equal: the

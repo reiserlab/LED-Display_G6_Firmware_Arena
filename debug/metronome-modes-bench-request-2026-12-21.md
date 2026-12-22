@@ -13,6 +13,11 @@ one-shot) and 2P imaging (value 1, triggered), both at 400 frames/s. Dim and Hig
 are gone, so this request has no Dim light measurement and no Persistent noise measurement. The
 brightness range 0 to 6 is the one way to dim.
 
+**One metronome rate (decision of 2026-12-21, after the first run).** The rate is fixed at
+8 kHz and the 12 kHz builds are gone: with 40 panels at 400 frames/s the 12 kHz build sent 200
+frames/s (results document). This request no longer compares two rates. The Analog In noise
+measurement of section 3 is still wanted, at 8 kHz.
+
 Rig: the arena_10-10 v2 bench arena (20 panels, USB-C power input). The 10-14 arena follows with
 the same steps and the 10-14 environments.
 
@@ -47,27 +52,25 @@ attached do not use that command** (it ignores the port and can program either b
 which sends only the named board to its bootloader. The 10-10 v2 bench board's Teensy has USB
 serial 20852340 (`bench-10-10-v2/validation-record.md`).
 
-| Step | Environment | Metronome |
+| Build | Environment | Metronome |
 |---|---|---|
 | A | `teensy41-10-10-v2-async-performance` | 8 kHz |
-| B | `teensy41-10-10-v2-async-performance-12k` | 12 kHz |
 
-If the bench arena runs the PD-at-boot bench build today, use `teensy41-10-10-async-pd-boot` and
-`teensy41-10-10-async-pd-boot-12k` in place of A and B (same code plus PD at boot and the bench
-panel commands). For the 10-14 arena: `teensy41-10-14-async-performance` and
-`teensy41-10-14-async-performance-12k`. Never flash a v2 build on a v1.1.7 board.
+If the bench arena runs the PD-at-boot bench build today, use `teensy41-10-10-async-pd-boot`
+in place of A (same code plus PD at boot and the bench panel commands). For the 10-14 arena:
+`teensy41-10-14-async-performance`. Never flash a v2 build on a v1.1.7 board.
 
 After each flash read `0xC2`: feature bits 14 and 15 must be set (and 16 on the v2 board), and
 `0x1E` must report record version 2 (byte 0; version 1 is a build of the four-mode table,
-commit e05a268: do not use it with these scripts), the metronome rate of the build (8000 or
-12000), mode 0 (Standard), **10
+commit e05a268: do not use it with these scripts), the metronome rate 8000, mode 0
+(Standard), **10
 panel pairs** for the 20-panel arena, and in byte 15 the board the build is for (2 on a 10-10 v2
 build, 3 on a 10-14 build; the id comes from the build flags, not from the hardware). A controller with no stored row count sends all rows of
 its build (20 pairs on a 10-10 build): set the active rows (`0xD3`) first, or every timing limit
 below is for the wrong panel count. `pixi run python -u bench-10-10-v2/active_rows.py <device> [rows]`
 reads or stores the row count (a write discards the controller's panel inventory).
 
-## 2. Protocol tests (about 2 minutes per build, no instrument)
+## 2. Protocol tests (about 2 minutes, no instrument)
 
 ```
 pixi run pytest tests/test_modes_metronome.py --transport=serial --port <device>
@@ -94,7 +97,7 @@ line.
 `tests/test_analog_sampler.py` can be run the same way: in these builds the sampling flag of
 `0x91` is set from boot and the mask only selects the logged channels.
 
-## 3. Analog In noise, late slots, conversions: per mode, at 8 and at 12 kHz
+## 3. Analog In noise, late slots, conversions: per mode
 
 Setup: put both analog inputs at a quiet, known level. Best: a 50 ohm terminator or a short on
 each BNC (0 V). An open input reads the positive end of the range and the numbers are void (the
@@ -102,11 +105,10 @@ script says so). For one extra run, feed Analog In 1 from a battery (about 1.5 V
 noise away from 0 V. Do not use the Analog Out loopback as the quiet source: Analog Out follows
 the 5 V rail.
 
-Run, for build A and then build B:
+Run:
 
 ```
-pixi run python -u bench-10-10-v2/metronome_bench.py <device> --label 8k  --seconds 60 --range 4 --raw
-pixi run python -u bench-10-10-v2/metronome_bench.py <device> --label 12k --seconds 60 --range 4 --raw
+pixi run python -u bench-10-10-v2/metronome_bench.py <device> --label 8k --seconds 60 --range 4 --raw
 ```
 
 The script records 60 s of the 1 ms samples (`0x97`) with the display stopped and then with
@@ -129,7 +131,7 @@ supply and board that the bench session has since verified against a full-load r
 otherwise take the brightest range that record allows, and say which. A restart during the run
 shows as a failed command or as sample numbers that start again from 0.
 
-Then one long run per build with the display the experiments use: Standard, a moving pattern from
+Then one long run with the display the experiments use: Standard, a moving pattern from
 the SD card in Mode 2 for 10 minutes, with a Studio page or a script polling `0x97` 40 times a
 second. Read `0x95` before and after.
 `pixi run python -u bench-10-10-v2/pattern_run.py <device> --label 8k` does this (it clears the
@@ -143,19 +145,18 @@ What passes (defaults; the script's exit status covers every row but the supply 
 
 | Quantity | Passes when |
 |---|---|
-| Analog In noise | SD of the 1 ms samples with a display running, in every mode, is at most 1.5 times the SD with the display stopped, or at most 2 mV, whichever is larger. Report the SD and peak-to-peak of all three conditions for both builds. |
+| Analog In noise | SD of the 1 ms samples with a display running, in every mode, is at most 1.5 times the SD with the display stopped, or at most 2 mV, whichever is larger. Report the SD and peak-to-peak of all three conditions. |
 | Held samples | Under 1 % of the 1 ms samples have an input (either one) without a conversion. |
 | Conversions | `conversions missed` = 0. `conversions skipped` is reported, not judged: it shows how often a pair left no room. |
 | Late slots | 0 in the 60 s runs (nothing else talks to the panels). In the 10 minute run with a poller: 0. |
 | Skipped slots and frames | 0 always. One skipped frame is a failed run. |
 | Frames | `frames` = refresh rate times the run time, within 1 %. |
 | Lost ticks | 0 always (`0x95` offset 7). A lost tick means the tick interrupt started a whole period late: keep the `0x95` and `0xCA` records and say what else ran (USB traffic, SD reads, Ethernet). If it is not 0 with the display stopped and nothing else going on, suspect the counter itself (it compares the timer with the CPU cycle counter) and report that. |
-| Tick interrupt | `longest tick interrupt` under 40 us at 8 kHz and under 30 us at 12 kHz. Report it. It times the handler body only (not the interrupt entry, the health bookkeeping around it or the DMA-complete interrupts), so it is a lower bound of the time taken from each tick. |
+| Tick interrupt | `longest tick interrupt` under 40 us (of the 125 us tick). Report it. It times the handler body only (not the interrupt entry, the health bookkeeping around it or the DMA-complete interrupts), so it is a lower bound of the time taken from each tick. |
 | Supply current | Present on the v2 board (flag bit 2 of `0x97`); mean within 5 % of the bench supply's reading. |
 
-Which rate wins: the one with the lower Analog In SD in Standard at the experiment's range, as
-long as it has no late or skipped slots and no missed conversions. If both pass and the SDs differ
-by less than 10 %, keep 8 kHz (more room per tick).
+The scripts stop with a message when the controller reports a metronome rate other than 8000:
+the limits are for that rate.
 
 Also compare with the firmware that was on the arena before: read `0xA4` 1000 times with the
 display stopped and with all-on on the old build before step 1, and the same on build A. The new
@@ -173,11 +174,10 @@ imaging (both 400 frames/s):
 | 2.500 ms | 2.25 ms plus one pair (about 0.09 ms): 2.3 to 2.4 ms |
 
 Passes when the period is as listed with edge-to-edge jitter under 20 us peak to peak over 10 s,
-the high time is in the window, and the line is low with the display stopped. The same numbers
-hold at 12 kHz (the last pair starts on tick 27 of 30).
+the high time is in the window, and the line is low with the display stopped.
 
 With a second channel on a chip-select line of the first panel pair and of the last: the first
-goes low within 20 us of the rising edge, the last about 2.25 ms after it. At 8 kHz the chip
+goes low within 20 us of the rising edge, the last about 2.25 ms after it. The chip
 selects of consecutive pairs are 250 us apart.
 
 ## 5. Light: spread, Stop and trial change (photodetector on a panel that runs a range image)
@@ -189,9 +189,9 @@ Passes when:
 
 1. There is one light burst per 2.500 ms (one-shot frames).
 2. Two panels in different panel pairs light at different times: the offset between them is the
-   difference of their slots times 250 us (20 panels at 8 kHz). Move the detector, or use two.
+   difference of their slots times 250 us (20 panels). Move the detector, or use two.
 3. Stop makes the panel dark within one frame period and it stays dark. (Stop first sends the
-   rest of the frame in flight, one pair per tick: at most 1.25 ms for 10 pairs at 8 kHz.)
+   rest of the frame in flight, one pair per tick: at most 1.25 ms for 10 pairs.)
 4. A trial change (start a second trial while the first shows): the last frame of the first
    trial is finished at once (its remaining pairs one per tick), and the first frame of the
    second trial starts within 2.5 ms of the command's reply plus the time to load the frame.

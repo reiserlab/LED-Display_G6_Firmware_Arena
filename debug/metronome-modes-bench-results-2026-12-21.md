@@ -4,6 +4,11 @@ Answers `debug/metronome-modes-bench-request-2026-12-21.md` as far as it needs n
 no person at the arena. Run by the firmware session (branch `claude/fw-modes-range-54bd3d`)
 after Michael's "Flash and run", 17:12 to 18:21 EST.
 
+**After this run (2026-12-21, evening): the metronome rate is fixed at 8 kHz** (Michael's
+decision; finding 1 below is the reason) and the `-12k` environments are no longer on the
+branch. The 12 kHz rows and logs stay here as the record of that comparison. Still open at
+8 kHz: the Analog In noise with terminated inputs.
+
 ## Setup
 
 - Controller: arena_10-10 v2 bench board, Teensy USB serial 20852340, on USB-C power with a PD
@@ -178,7 +183,7 @@ import from the test modules. Review records: `.codex-review/` in the worktree (
 ## Not done
 
 Sections 4 and 5 (scope, photodetector), the 2P trigger-phase measurement, the Analog In noise
-limit and the 8 against 12 kHz noise comparison (terminators), the run at the brightest range,
+limit (terminators; the 8 against 12 kHz noise comparison is retired with the 12 kHz build), the run at the brightest range,
 the battery run, the comparison with the old firmware's `0xA4`, setting a trigger edge (6.3),
 looking at the arena during M11/M12 (glyph, then dark), the 10-14 arena.
 

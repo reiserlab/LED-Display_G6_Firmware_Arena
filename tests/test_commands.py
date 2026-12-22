@@ -78,7 +78,7 @@ def test_round_trip_refresh_rate(transport):
     before = struct.unpack("<H", p0)[0]
     try:
         # 200 Hz: a rate every build takes. The metronome builds refuse a rate
-        # that does not divide the metronome rate (8 or 12 kHz), such as 60.
+        # that does not divide the metronome rate (8 kHz), such as 60.
         target = 200
         transport.command(SET_REFRESH_RATE_CMD, struct.pack("<H", target))
         st, _, payload, _ = transport.command(GET_REFRESH_RATE_CMD)

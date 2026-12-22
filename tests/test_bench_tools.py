@@ -251,10 +251,24 @@ def test_pattern_run_held_counts_this_run_only():
     assert any("held input" in b for b in _eval(*_good(), n_held=12_000))
 
 
-@pytest.mark.parametrize("hz,isr,fails", [(8000, 39, False), (8000, 40, True), (12000, 29, False), (12000, 30, True)])
-def test_pattern_run_tick_interrupt_limit(hz, isr, fails):
-    c0, c1 = _good(isr_max_us=isr, metronome_hz=hz)
+@pytest.mark.parametrize("isr,fails", [(39, False), (40, True)])
+def test_pattern_run_tick_interrupt_limit(isr, fails):
+    c0, c1 = _good(isr_max_us=isr)
     assert any("tick interrupt" in b for b in _eval(c0, c1)) == fails
+
+
+def test_pattern_run_other_metronome_rate():
+    # The rate is one build constant, 8 kHz: a counter record with another one, at either end, fails.
+    c0, c1 = _good(metronome_hz=12000)
+    assert any("metronome at 12000 Hz at the end" in b for b in _eval(c0, c1))
+    c0, c1 = _good()
+    c0 = dataclasses.replace(c0, metronome_hz=12000)
+    assert any("metronome at 12000 Hz at the start" in b for b in _eval(c0, c1))
+    c0, c1 = _good(ticks_per_frame=30)
+    assert any("30 ticks per frame at the end" in b for b in _eval(c0, c1))
+    c0, c1 = _good()
+    c0 = dataclasses.replace(c0, ticks_per_frame=30)
+    assert any("30 ticks per frame at the start" in b for b in _eval(c0, c1))
 
 
 @pytest.mark.parametrize("end,text", [
@@ -307,14 +321,15 @@ def _info(features):
     return bytes([1, 0x80]) + bytes(6) + bytes([4]) + features.to_bytes(4, "little")
 
 
-def _mode(running=False, version=mc.OPERATING_MODE_VERSION):
-    return struct.pack("<BBBBHBBHHBBBB", version, 0, 0, 0, 400, 0, 1 if running else 0, 8000, 20, 10, 6, 6, 2)
+def _mode(running=False, version=mc.OPERATING_MODE_VERSION, hz=mc.METRONOME_HZ):
+    return struct.pack("<BBBBHBBHHBBBB", version, 0, 0, 0, 400, 0, 1 if running else 0, hz, hz // 400, 10, 6, 6, 2)
 
 
 class FakeTransport:
-    def __init__(self, features=1 << 15, version=mc.OPERATING_MODE_VERSION, stop_works=True, stop_status=0):
+    def __init__(self, features=1 << 15, version=mc.OPERATING_MODE_VERSION, stop_works=True, stop_status=0,
+                 hz=mc.METRONOME_HZ, running=False):
         self.sent, self.features, self.version, self.stop_works = [], features, version, stop_works
-        self.running, self.stop_status, self.args = False, stop_status, []
+        self.running, self.stop_status, self.args, self.hz = running, stop_status, [], hz
         self.restart_after_restore = False
 
     def open(self):
@@ -331,7 +346,7 @@ class FakeTransport:
         if op in (GET_OPERATING_MODE_CMD, SET_OPERATING_MODE_CMD):
             if op == SET_OPERATING_MODE_CMD and self.restart_after_restore:
                 self.running = True                  # another client starts the display again
-            return 0, op, _mode(self.running, self.version), []
+            return 0, op, _mode(self.running, self.version, self.hz), []
         if op == GET_ACTIVE_ROWS_CMD:
             return 0, op, bytes([2, 4, 10, 1]), []
         if op == STOP_DISPLAY_CMD:
@@ -401,13 +416,49 @@ def test_session_failed_check(session):
 @pytest.mark.parametrize("kw,sent", [
     (dict(features=0x0FFF), [GET_CONTROLLER_INFO_CMD]),                              # no operating modes
     (dict(version=1), [GET_CONTROLLER_INFO_CMD, GET_OPERATING_MODE_CMD]),            # the four-mode record
+    (dict(hz=12000, running=True), [GET_CONTROLLER_INFO_CMD, GET_OPERATING_MODE_CMD]),   # an old 12 kHz build, display on
 ])
 def test_session_other_firmware_gets_reads_only(session, kw, sent):
     s, fake, tmp = session(**kw)
     with s:
-        s.preflight()
+        s.preflight(expect_hz=mc.METRONOME_HZ)
         s.finished()
     assert fake.sent == sent and s.exit_code == 2 and "ABORTED" in _log(tmp)
+    assert fake.running == kw.get("running", False)          # a display that ran still runs
+
+
+def test_session_read_only_script_takes_another_rate(session):
+    # A script with no rate-dependent limit (trig_edge_read.py --pages-only) still reads an old 12 kHz build.
+    s, fake, tmp = session(hz=12000, running=True)
+    s.read_only = True
+    with s:
+        assert s.preflight().metronome_hz == 12000
+        s.finished()
+    assert s.exit_code == 0 and fake.running
+    assert fake.sent == [GET_CONTROLLER_INFO_CMD, GET_OPERATING_MODE_CMD, GET_ACTIVE_ROWS_CMD]
+
+
+def test_pattern_run_other_rate_gets_reads_only(session, monkeypatch):
+    # The whole script, on a 12 kHz controller with a display running: two reads, nothing stopped.
+    s, fake, tmp = session(hz=12000, running=True)
+    monkeypatch.setattr(pattern_run, "Session", lambda *a, **k: s)
+    monkeypatch.setattr(sys, "argv", ["pattern_run.py", "fake", "--label", "t", "--seconds", "2"])
+    with pytest.raises(SystemExit) as e:
+        pattern_run.main()
+    assert fake.sent == [GET_CONTROLLER_INFO_CMD, GET_OPERATING_MODE_CMD] and fake.running
+    assert e.value.code == 2 and "12000 Hz" in _log(tmp)
+
+
+def test_metronome_bench_other_rate_gets_reads_only(tmp_path, monkeypatch):
+    metronome_bench = importlib.import_module("metronome_bench")
+    for kw, text in ((dict(hz=12000, running=True), "12000 Hz"), (dict(version=1, running=True), "0xC2 and 0x1E")):
+        fake = FakeTransport(**kw)
+        monkeypatch.setattr(metronome_bench, "SerialTransport", lambda port: fake)
+        monkeypatch.setattr(sys, "argv", ["metronome_bench.py", "fake", "--label", "t", "--out", str(tmp_path / "m.csv")])
+        with pytest.raises(SystemExit) as e:
+            metronome_bench.main()
+        assert text in str(e.value)
+        assert fake.sent == [GET_CONTROLLER_INFO_CMD, GET_OPERATING_MODE_CMD] and fake.running
 
 
 def test_session_read_only_sends_nothing_at_the_end(session):

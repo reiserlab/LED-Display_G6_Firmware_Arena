@@ -106,8 +106,8 @@ static void test_spread() {
     }
   }
   for (int k = 0; k < 10; ++k) CHECK(slot_tick((uint16_t)k, 80, 10) == 8 * k);          // 100 frames/s (0x16): one tick in eight
-  for (int k = 0; k < 10; ++k) CHECK(slot_tick((uint16_t)k, 30, 10) == 3 * k);          // 12 kHz, 20 panels
-  for (int k = 0; k < 15; ++k) CHECK(slot_tick((uint16_t)k, 30, 15) == 2 * k);          // 12 kHz, 30 panels
+  for (int k = 0; k < 10; ++k) CHECK(slot_tick((uint16_t)k, 40, 10) == 4 * k);          // 200 frames/s, 20 panels
+  for (int k = 0; k < 20; ++k) CHECK(slot_tick((uint16_t)k, 40, 20) == 2 * k);          // 200 frames/s, 40 panels
   CHECK(slot_tick(3, 20, 0) == 0);
 
   // Rates the metronome can produce.
@@ -115,16 +115,13 @@ static void test_spread() {
   CHECK(!rate_valid(8000, 400, 21));           // fewer ticks than pairs
   CHECK(rate_valid(8000, 100, 15) && rate_valid(8000, 800, 10) && !rate_valid(8000, 800, 15));
   CHECK(!rate_valid(8000, 300, 10) && !rate_valid(8000, 1200, 10) && !rate_valid(8000, 0, 10));
-  CHECK(rate_valid(12000, 400, 20) && rate_valid(12000, 1200, 10) && rate_valid(12000, 300, 15));
   CHECK(rate_valid(8000, 1, 10));              // 8000 ticks per frame fit the 16-bit count
   CHECK(!rate_valid(96000, 1, 10));            // 96000 do not
-  // Every row of the mode table passes the rule at both metronome rates, up
-  // to 40 panels. The rule counts ticks, not time: whether the pairs also fit
-  // depends on how long a pair is on the wire (the 40-panel case below).
+  // Every row of the mode table passes the rule at the metronome rate, up to
+  // 40 panels. The rule counts ticks, not time: whether the pairs also fit
+  // depends on how long a pair is on the wire (the slow-clock case below).
   for (uint8_t m = 0; m < OpMode::kCount; ++m) {
-    for (uint32_t hz : { 8000u, 12000u }) {
-      for (uint16_t pairs : { (uint16_t)10, (uint16_t)15, (uint16_t)20 }) CHECK(rate_valid(hz, OpMode::table[m].refresh_hz, pairs));
-    }
+    for (uint16_t pairs : { (uint16_t)10, (uint16_t)15, (uint16_t)20 }) CHECK(rate_valid(8000, OpMode::table[m].refresh_hz, pairs));
   }
 
   // Nothing is sent before configure(), or with no frame ready.
@@ -140,12 +137,13 @@ static void test_spread() {
     CHECK(r.pair_tick.empty() && s.counters().frames == 0);
   }
 
-  // 400 frames/s (both modes), 20 and 30 panels at 8 kHz; 100 frames/s (a
-  // rate set with 0x16); both at 12 kHz, where a pair
-  // (93 us) is longer than a tick (83 us). No late or skipped slots.
+  // 400 frames/s (both modes), 20 and 30 panels: a pair (93 us) is shorter
+  // than a tick (125 us). 100 frames/s (a rate set with 0x16). Then 200 and
+  // 100 frames/s with a slow SPI clock, where a pair (1.2 ticks) is longer
+  // than a tick and takes two. No late or skipped slots.
   struct Case { uint16_t tpf, pairs; uint32_t pair_x10; };
   for (const Case c : { Case{20, 10, 8}, Case{20, 15, 8}, Case{80, 10, 8}, Case{80, 15, 8},
-                        Case{30, 10, 12}, Case{30, 15, 12}, Case{120, 15, 12} }) {
+                        Case{40, 10, 12}, Case{40, 15, 12}, Case{80, 15, 12} }) {
     Spread::Scheduler s;
     s.configure(c.tpf);
     const uint32_t frames = 7;
@@ -164,11 +162,11 @@ static void test_spread() {
     for (uint32_t f = 0; f < r.frame_end.size(); ++f) CHECK(r.frame_end[f] < (f + 1) * c.tpf);
   }
 
-  // 40 panels (20 pairs) at 400 frames/s. 8 kHz: a pair (0.75 tick) on every
-  // tick, nothing late. 12 kHz: a pair (1.1 ticks) takes two ticks, 20 pairs
-  // take 40 ticks and the frame period is 30: every second frame start is
-  // dropped. rate_valid() passes both; the second is a known limit of the
-  // 12 kHz rate (40 panels are not in stage 1), and it shows in the counters.
+  // 40 panels (20 pairs) at 400 frames/s: a pair (0.75 tick) on every tick,
+  // nothing late. With a pair longer than a tick (1.2 ticks: a slow SPI
+  // clock) each pair takes two ticks, 20 pairs take 40 ticks and the frame
+  // period is 20: every second frame start is dropped. rate_valid() passes
+  // both (it counts ticks, not time); the second shows in the counters.
   {
     Spread::Scheduler s;
     s.configure(20);
@@ -178,8 +176,8 @@ static void test_spread() {
   }
   {
     Spread::Scheduler s;
-    s.configure(30);
-    run_spread(s, 8 * 30, 20, 12);
+    s.configure(20);
+    run_spread(s, 8 * 20, 20, 12);
     CHECK(s.counters().frames == 4 && s.counters().skipped_frames == 4);
     CHECK(s.counters().skipped_slots == 4 * 20);
     CHECK(s.counters().late_slots > 0);

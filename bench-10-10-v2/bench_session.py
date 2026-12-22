@@ -110,9 +110,13 @@ class Session:
             raise BenchError(f"mode {mode_id} was not set: " + "; ".join(wrong))
         return m
 
-    def preflight(self):
-        """Reads only. Raises BenchError before anything is changed on firmware without the
-        operating modes or with another mode record version."""
+    def preflight(self, expect_hz=None):
+        """Reads only (0xC2, 0x1E, 0xD2). Raises BenchError before a display is stopped or a
+        setting is changed on firmware without the operating modes, with another mode record
+        version or, when `expect_hz` is given (a script whose limits are for that metronome
+        rate), with another rate. Until it returns, `before` is unset and the cleanup sends
+        nothing. One thing these reads do change: on a bench build, 0xC2 ends a running LED scan
+        (it is not in the firmware's list of reads a scan allows)."""
         self.features = controller_features(self.cmd(GET_CONTROLLER_INFO_CMD))
         if not self.features & (1 << FEATURE_MODES_METRONOME):
             raise BenchError("this firmware has no operating modes (feature bit 15): only 0xC2 was sent")
@@ -120,6 +124,9 @@ class Session:
             before = self.mode()
         except ValueError as e:
             raise BenchError(f"{e}: only 0xC2 and 0x1E were sent") from None
+        if expect_hz is not None and before.metronome_hz != expect_hz:
+            raise BenchError(f"metronome at {before.metronome_hz} Hz: the rate is fixed at {expect_hz} Hz and the "
+                             "limits of this script are for that rate: only 0xC2 and 0x1E were sent")
         rows = self.cmd(GET_ACTIVE_ROWS_CMD)
         self.rows, self.cols = rows[0], rows[2]
         self.panels = self.rows * self.cols
