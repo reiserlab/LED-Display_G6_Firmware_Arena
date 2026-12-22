@@ -89,6 +89,19 @@ def test_slot_rule_matches_the_plan():
     assert [m for m, row in mc.MODE_TABLE.items() if row[2]] == [mc.MODE_TWO_PHOTON]
 
 
+def test_slow_slots_meet_every_tick_of_the_frame():
+    # Every seventh tick is a slow slot: one per sample, one slot earlier each millisecond, and
+    # two (0 and 7) in one sample of seven.
+    assert [mc.slow_slots(n) for n in range(1, 9)] == [[0, 7], [6], [5], [4], [3], [2], [1], [0, 7]]
+    # Against a frame they take every tick in turn, each once in 7 frames, at any frame length.
+    for frame in (20, 32, 80, 10, 16, 64, 160):
+        ticks = [mc.slot_tick_no(n, s) % frame for n in range(1, 7 * frame // 8 + 2) for s in mc.slow_slots(n)
+                 if 8 <= mc.slot_tick_no(n, s) < 8 + 7 * frame]
+        assert sorted(ticks) == list(range(frame)), frame
+    # A fixed slot of the millisecond would use 5 of the 20 ticks of a 400 frames/s frame.
+    assert len({(8 * n + 3 - 1) % 20 for n in range(1, 41)}) == 5
+
+
 def test_two_modes_only():
     # Decision of 2026-12-21: Standard (one-shot) and 2P imaging (triggered), both at 400 frames/s.
     assert mc.MODE_TABLE == {0: (0, 400, False), 1: (2, 400, True)}

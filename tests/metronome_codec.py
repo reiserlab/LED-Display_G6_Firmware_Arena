@@ -55,6 +55,22 @@ def slot_tick(k: int, ticks_per_frame: int, pairs: int) -> int:
     return 0 if pairs == 0 else (k * ticks_per_frame) // pairs
 
 
+SLOW_PERIOD = 7            # every seventh metronome tick is a slow slot (MsAvg::kSlowPeriod)
+
+
+def slot_tick_no(sample_no: int, slot: int, slots: int = 8) -> int:
+    """Metronome tick (counted from the tick sample 0's millisecond started with) of conversion
+    slot `slot` of 1 ms sample `sample_no`. Slot 0 is the last tick of the millisecond before."""
+    return slots * sample_no + slot - 1
+
+
+def slow_slots(sample_no: int, slots: int = 8) -> list[int]:
+    """The slow slots of 1 ms sample `sample_no` (MsAvg::is_slow_slot): the conversion slots in
+    which the supply current is converted and both analog inputs rest. One, or two (0 and 7) in
+    one sample of seven."""
+    return [s for s in range(slots) if slot_tick_no(sample_no, s, slots) % SLOW_PERIOD == 0]
+
+
 def rate_valid(metronome_hz: int, refresh_hz: int, pairs: int) -> bool:
     """A refresh rate the metronome can produce for `pairs` panel pairs (Spread::rate_valid)."""
     return (refresh_hz != 0 and metronome_hz % refresh_hz == 0

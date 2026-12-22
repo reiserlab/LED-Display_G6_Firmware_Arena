@@ -338,6 +338,77 @@ static void test_ms_average() {
   c = w.close();
   CHECK(c.s.mean_x16[0] == 65520);
 
+  // Slow slots: slot s of window w is the conversion of tick 8 w + s - 1
+  // (slot 0 is the last tick of the millisecond before: its conversion is
+  // collected in this window), and every seventh tick is a slow slot.
+  {
+    uint32_t total = 0;
+    for (uint32_t w2 = 1; w2 <= 7 * 40; ++w2) {
+      int slow = 0;
+      for (uint8_t slot = 0; slot < 8; ++slot) {
+        const bool is = MsAvg::is_slow_slot(w2, slot, 8);
+        CHECK(is == ((8 * w2 + slot - 1) % 7 == 0));
+        slow += is;
+      }
+      // One slow slot in a window, two (slots 0 and 7) in one window of seven:
+      // the supply current has a value every millisecond, the inputs 7 or 6.
+      CHECK(slow == (w2 % 7 == 1 ? 2 : 1));
+      if (slow == 2) CHECK(MsAvg::is_slow_slot(w2, 0, 8) && MsAvg::is_slow_slot(w2, 7, 8));
+      total += (uint32_t)slow;
+    }
+    CHECK(total == 8 * 40);                                    // 8 slow slots in 7 ms
+    // The same rule far from 0: window numbers are 32-bit.
+    CHECK(MsAvg::is_slow_slot(0xFFFFFFFFu, 2, 8) == ((8ull * 0xFFFFFFFFull + 2 - 1) % 7 == 0));
+    CHECK(MsAvg::is_slow_slot(0xFFFFFFF0u, 5, 8) == ((8ull * 0xFFFFFFF0ull + 5 - 1) % 7 == 0));
+  }
+  // Against the frame: the slow slots take every tick of a frame in turn, each
+  // exactly once in 7 frames, at every frame length the metronome can have
+  // (20 ticks = 400 frames/s; 32 = 250; 80 = 100; 10 = 800; 16 = 500 ...). A
+  // fixed slot of the millisecond would take 5 of the 20 ticks only.
+  for (uint32_t frame : { 20u, 32u, 80u, 10u, 16u, 40u, 64u, 160u, 8000u }) {
+    std::vector<int> hits(frame, 0);
+    // 7 frames = 7 * frame ticks, from tick 8 (window 1, slot 1) on.
+    for (uint32_t t = 8; t < 8 + 7 * frame; ++t) {
+      const uint32_t w2 = (t + 1) / 8;
+      const uint8_t slot = (uint8_t)((t + 1) % 8);
+      if (MsAvg::is_slow_slot(w2, slot, 8)) ++hits[t % frame];
+    }
+    for (uint32_t t = 0; t < frame; ++t) CHECK(hits[t] == 1);
+  }
+  // The supply mean of a window, weighted with its conversion count
+  // (Closed::sup_n, as the 0x9B window does), gives every conversion and so
+  // every tick of the frame the same weight. Unweighted, the two conversions
+  // of a two-slot window would count half (at 250 frames/s always the same 8
+  // of the 32 ticks). Probe: the supply reads 1000 at one tick of the frame
+  // and 0 elsewhere; over 56 frames (a whole number of windows) every tick is
+  // met 8 times.
+  for (uint32_t frame : { 20u, 32u, 80u }) {
+    for (uint32_t probe = 0; probe < frame; ++probe) {
+      MsAvg::Window win(0, 0xFFFF);
+      uint32_t weighted = 0, count = 0, plain_x16 = 0, plain_n = 0;
+      for (uint32_t w2 = 1; w2 <= 7 * frame; ++w2) {
+        for (uint8_t slot = 0; slot < 8; ++slot) {
+          const uint32_t t = 8 * w2 + slot - 1;
+          if (MsAvg::is_slow_slot(w2, slot, 8)) win.add(MsAvg::kChSupply, t % frame == probe ? 1000 : 0);
+        }
+        const MsAvg::Closed c = win.close();
+        CHECK(c.sup_n == (w2 % 7 == 1 ? 2 : 1));
+        weighted += (uint32_t)c.s.mean_x16[MsAvg::kChSupply] * c.sup_n / 16;
+        count += c.sup_n;
+        plain_x16 += c.s.mean_x16[MsAvg::kChSupply];
+        ++plain_n;
+      }
+      CHECK(count == 8 * frame && weighted == 8 * 1000);         // the same for every tick of the frame
+      if (frame == 32) CHECK(plain_n == 7 * frame && (plain_x16 / 16 == 8000 || plain_x16 / 16 == 4000));
+    }
+  }
+  {
+    int fixed[20] = {}, used = 0;
+    for (uint32_t w2 = 1; w2 <= 40; ++w2) ++fixed[(8 * w2 + 3 - 1) % 20];
+    for (int t = 0; t < 20; ++t) used += fixed[t] != 0;
+    CHECK(used == 5);
+  }
+
   // The store: numbered from 0, the oldest are overwritten, a read is clamped.
   static MsAvg::Sample buf[8];
   MsAvg::Store<8> st(buf);

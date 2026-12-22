@@ -20,9 +20,11 @@ namespace {
 constexpr uint8_t kPgPin   = 38;
 constexpr uint8_t kImonPin = 20;  // A6
 // A6 is input 15 of both converters of the processor (GPIO_AD_B1_10: ADC1_IN15
-// and ADC2_IN15). IMON is converted on ADC2, which nothing else in the
-// firmware uses: analogRead() and the analog-in sampler (AinSampler) work on
-// ADC1, so IMON and the 1 kHz analog-in sampling never wait for each other.
+// and ADC2_IN15). IMON is converted on ADC2. In the blocking builds nothing
+// else uses ADC2 (analogRead() and the analog-in sampler work on ADC1). In
+// the metronome builds ADC2 also converts Analog In 2, and IMON has every
+// seventh conversion slot (one a millisecond, two in one millisecond of
+// seven: Metronome.h); the LED scan takes ADC2 with Metronome::supplyHold().
 // The core switches ADC2 on, calibrates it at startup and gives it the same
 // resolution and averaging as ADC1 (analogReadResolution / analogReadAveraging).
 constexpr uint8_t kImonAdc2Channel = 15;
@@ -187,16 +189,20 @@ void serviceWindow(uint32_t now) {
   }
 #ifdef PERF_ASYNC_FRAME
   // Metronome builds: the readings are the metronome's 1 ms means, each taken
-  // once (a main-loop pass longer than 1 ms leaves some out). During the LED
-  // scan the path below runs, as in the blocking builds.
+  // once (a main-loop pass longer than 1 ms leaves some out) and counted with
+  // the number of conversions behind it, so that the window mean weights
+  // every conversion the same. Minimum and maximum are of the 1 ms means.
+  // During the LED scan the path below runs, as in the blocking builds.
   if (Metronome::running() && !fast_on_) {
     uint16_t mean;
     uint32_t no;
-    if (!Metronome::latestSupply(mean, &no) || (win_no_valid_ && no == win_last_no_)) return;
+    uint8_t n = 1;
+    if (!Metronome::latestSupply(mean, &no, &n) || (win_no_valid_ && no == win_last_no_)) return;
     win_last_no_ = no;
     win_no_valid_ = true;
-    ++win_n_;
-    win_sum_ += mean;
+    if (n == 0) n = 1;
+    win_n_ += n;
+    win_sum_ += (uint32_t)mean * n;
     if (mean < win_min_) win_min_ = mean;
     if (mean > win_max_) win_max_ = mean;
     return;

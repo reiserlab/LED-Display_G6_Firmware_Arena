@@ -500,6 +500,42 @@ constexpr uint16_t ain_over_range_guard_counts = 32;  // "at an end" = within th
 constexpr int      ai_cal_eeprom_addr         = 64;
 constexpr int      ai_cal_eeprom_addr_b       = 128;
 constexpr uint8_t  ai_cal_record_version      = 2;      // "AIC2": two driven points
+// The record's adc_bits byte. Bits 0 to 6: the raw scale the points were
+// taken at (12). Bit 7: the points of Analog In 2 were taken on ADC2. The
+// metronome builds sample Analog In 2 on ADC2 (from 2026-12-22); every other
+// build, and every build before, reads it on ADC1. The two converters differ
+// by a few counts, so a build drops the Analog In 2 points of a record made
+// on the other converter (the deadbands and Analog In 1 stay), and that input
+// reads as not calibrated until it is calibrated again. A build from before
+// this bit sees another raw scale in a record with the bit set and drops the
+// points of both inputs. On the wire (0xA7) and in the SD mirror the byte is
+// the raw scale alone.
+constexpr uint8_t  ai_cal_adc_bits_mask       = 0x7F;
+constexpr uint8_t  ai_cal_ch2_on_adc2_bit     = 0x80;
+#ifdef PERF_ASYNC_FRAME
+constexpr uint8_t  ai_cal_adc_tag             = adc_resolution_bits | ai_cal_ch2_on_adc2_bit;
+#else
+constexpr uint8_t  ai_cal_adc_tag             = adc_resolution_bits;
+#endif
+// What a build with tag `tag` does with the points of a stored record whose
+// byte is `stored`.
+enum : uint8_t { ai_cal_points_keep = 0, ai_cal_points_drop_ch2 = 1, ai_cal_points_drop_all = 2 };
+constexpr uint8_t ai_cal_points_action(uint8_t stored, uint8_t tag) {
+  return (stored & ai_cal_adc_bits_mask) != (tag & ai_cal_adc_bits_mask) ? ai_cal_points_drop_all
+       : stored != tag                                                   ? ai_cal_points_drop_ch2
+                                                                         : ai_cal_points_keep;
+}
+static_assert(ai_cal_points_action(12, 12) == ai_cal_points_keep &&
+              ai_cal_points_action(0x8C, 0x8C) == ai_cal_points_keep,
+              "a record of the same kind of build keeps its points");
+static_assert(ai_cal_points_action(12, 0x8C) == ai_cal_points_drop_ch2 &&
+              ai_cal_points_action(0x8C, 12) == ai_cal_points_drop_ch2,
+              "Analog In 2 points taken on the other converter are dropped, Analog In 1 stays");
+static_assert(ai_cal_points_action(10, 0x8C) == ai_cal_points_drop_all &&
+              ai_cal_points_action(0x8A, 12) == ai_cal_points_drop_all &&
+              ai_cal_points_action(10, 12) == ai_cal_points_drop_all,
+              "another raw scale drops the points of both inputs");
+static_assert((adc_resolution_bits & ai_cal_ch2_on_adc2_bit) == 0, "the raw scale must fit bits 0 to 6");
 // One calibration point = ai_cal_sample_count conversions spread evenly over
 // ai_cal_sample_window_us (200 ms = a whole number of 50 Hz and 60 Hz cycles).
 constexpr uint16_t ai_cal_sample_count        = 1024;

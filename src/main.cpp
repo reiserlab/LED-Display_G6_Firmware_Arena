@@ -148,8 +148,8 @@ void setup() {
   spi.begin();  // waits out panel_power_settle_ms before driving any CS line
 #ifdef PERF_ASYNC_FRAME
   // The metronome: the one timer behind the spread send and the analog
-  // sampling. From here on it owns ADC1 (Analog In) and, on boards with the
-  // power input, ADC2 (supply current). A failure (no free timer channel)
+  // sampling. From here on it owns ADC1 (Analog In 1) and ADC2 (Analog In 2
+  // and, on boards with the power input, the supply current). A failure (no free timer channel)
   // leaves the display unable to start: armRefreshTimer() then refuses and
   // records STATE(timer_fail).
   if (!Metronome::begin()) {

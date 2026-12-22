@@ -232,6 +232,22 @@ The non-blocking builds (`PERF_ASYNC_FRAME`) have one timer, the metronome
   while a pair takes two ticks, more at still slower clocks.
 - **Analog In and supply current.** Converted between sends, never during one,
   and averaged into one sample per millisecond, whether or not a display runs.
+  The two analog inputs are converted at the same moment (Analog In 1 on
+  ADC1, Analog In 2 on ADC2), once per tick, and taken as a pair. On a board
+  with the supply-current input every seventh tick is a slow slot: both
+  inputs rest and the supply current is converted (a second slow signal, such
+  as a supply voltage, has room there on ADC1). So a 1 ms sample is the mean
+  of 7 conversions of each input (6 in one millisecond of seven) and of one
+  of the supply current (two in one of seven); without a slow signal, of 8.
+  Seven, because no frame length is a multiple of it: the slow slots take
+  every tick of a frame in turn, each once in 7 frames at any refresh rate,
+  and not always the same point of the load ripple (`src/MsAverage.h`). That
+  is the schedule: a slot whose conversion is skipped (a panel pair too long
+  for its tick) is not made up for. The
+  calibration record says which converter its Analog In 2 points were taken
+  on; points from before this scheme (2026-12-22, taken on ADC1) are dropped
+  when the record is loaded, and that input is to be calibrated again
+  (`docs/analog-in-sampling.md`).
   `0xA4`, `0xA5`, Mode 4 and the `0x90` log use these samples;
   `GET_ANALOG_SAMPLES` (0x97) reads the last 4096 of them. Sampling never
   stops: the `0x90` mask selects only the channels that are logged. The

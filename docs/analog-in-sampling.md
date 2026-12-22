@@ -13,10 +13,39 @@ owns the ADC, and these points differ from the text below:
   mask of `0x90` selects only the channels that are logged; mask 0 stops the
   logging. Flag bit 0 (sampling) of `0x91` is always set.
 - A sample is the mean of that millisecond's conversions, not one conversion.
-  The inputs are converted in turn between panel sends, so the number of
-  conversions per millisecond varies and the two channels are not a fixed
-  0.5 ms apart. `0xA5` returns the latest 1 ms mean; the minimum and maximum
-  of a log sample are single conversions.
+  The two inputs are converted at the same moment, Analog In 1 on ADC1 and
+  Analog In 2 on ADC2, once per metronome tick between panel sends: 7
+  conversions a millisecond each on a board with the supply-current input
+  (every seventh tick is used for the supply current instead, so one
+  millisecond in seven has 6), 8 on the others. A conversion that would fall
+  inside a panel send is not taken, and when one of the two converters did
+  not finish neither result is taken, so the number can be lower. `0xA5`
+  returns the latest 1 ms mean; the minimum and maximum of a log sample are
+  single conversions.
+- **Calibration.** The calibration (0xA6) reads each input on the converter
+  that samples it. The two converters differ by a few counts, so the stored
+  record says which converter its Analog In 2 points were taken on. A record
+  made on a blocking build, or on a metronome build from before 2026-12-22
+  (both read Analog In 2 on ADC1), loses its Analog In 2 points when a
+  metronome build loads it: that input reads as not calibrated (nominal
+  scale) until it is calibrated again. Analog In 1 and both deadbands stay.
+  The other way round is the same (a blocking build drops Analog In 2 points
+  taken on ADC2); a build from before this change drops the points of both
+  inputs of such a record. The stored record keeps the old points until the
+  next save (a calibration or a deadband change of either input); from then
+  on they are gone, also for a build that could have used them.
+- **LED scan (bench builds).** While it runs it has ADC2: Analog In 2 and the
+  supply current are not converted, and Analog In 1 is still sampled. `0x97`
+  flags the held values; `0xA4`, `0xA5` and the log repeat the last Analog
+  In 2 value without a flag. ADC2 changes hands between two 1 ms samples.
+- **Without the sampler** (the metronome did not start) `0xA4` and `0xA5`
+  convert on request, each input on its own converter. When a converter gives
+  no reading they answer status 1; they do not read the input on the other
+  converter.
+- **Supply-current mean.** The window of `0x9B` takes every 1 ms value once
+  and counts it with the number of conversions behind it (two in one
+  millisecond of seven), so every conversion has the same weight in the
+  window mean (sum / count). Its minimum and maximum are of the 1 ms values.
 - A millisecond in which an input had no conversion repeats its previous
   value (counted; `0x97` flags it per sample).
 - The 1 ms samples themselves are read with `GET_ANALOG_SAMPLES` (0x97).

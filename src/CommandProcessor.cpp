@@ -142,6 +142,22 @@ void CommandProcessor::serviceIdentity() {
   }
 }
 
+// One conversion of analog input `input` (0, 1) when no sampler runs. Metronome
+// builds: on the converter the metronome samples that input with (Analog In 2:
+// ADC2), which is the one its calibration was made on. False when that
+// converter gave no reading: there is no second try on the other converter,
+// whose counts the calibration does not fit.
+static bool ainReadDirect(uint8_t input, int &raw) {
+#ifdef PERF_ASYNC_FRAME
+  uint16_t r = 0;
+  if (!Metronome::readInputDirect(input, r)) return false;
+  raw = (int)r;
+#else
+  raw = analogRead(input ? ain2_pin : mode4_ain_pin);
+#endif
+  return true;
+}
+
 // Bipolar BNC volts from an ADC reading: the OPA2277 front-end maps ±10 V at
 // the BNC to 0..3.3 V at the ADC with midscale = 0 V (nominal; per-board
 // calibration is F2). Shared by GET_ANALOG_IN and the Mode 4 loop so both
@@ -343,7 +359,8 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
   // A running LED scan owns the panels: only plain status reads leave it running.
   if (LedScan::running() && command_byte != GET_LED_SCAN_CMD && command_byte != LED_SCAN_CMD
       && command_byte != GET_POWER_INPUT_CMD && command_byte != GET_ANALOG_IN_CONFIG_CMD
-      && command_byte != GET_ANALOG_IN_CMD && command_byte != GET_HEALTH_CMD
+      && command_byte != GET_ANALOG_IN_CMD && command_byte != GET_ANALOG_IN_RAW_CMD
+      && command_byte != GET_HEALTH_CMD
       && command_byte != GET_FIRMWARE_VERSION_CMD && command_byte != GET_PANEL_IDENTITY_CMD
       && command_byte != GET_OPERATING_MODE_CMD && command_byte != GET_METRONOME_CMD
       && command_byte != GET_ANALOG_SAMPLES_CMD) {
@@ -1688,7 +1705,6 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // latest lightly filtered sample and nothing is converted here; the
       // over-range test uses the latest single conversion.
       int16_t mv[2];
-      const uint8_t pins[2] = { mode4_ain_pin, ain2_pin };
       uint8_t flags = ainFlags();
       AinSampler::Latest latest;
       const bool sampled = AinSampler::latest(latest);
@@ -1698,8 +1714,13 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         current_source_->sendResponse(command_byte, 1, "analog-in sampler starting: try again");
         break;
       }
+      int direct[2] = {0, 0};
+      if (!sampled && !(ainReadDirect(0, direct[0]) && ainReadDirect(1, direct[1]))) {
+        current_source_->sendResponse(command_byte, 1, "analog in: a converter gave no reading");
+        break;
+      }
       for (int i = 0; i < 2; ++i) {
-        const int raw = sampled ? (int)latest.raw[i] : analogRead(pins[i]);
+        const int raw = sampled ? (int)latest.raw[i] : direct[i];
         // At an end of the ADC range the input is clipped (an open input reads
         // +10 V, above the +9.8 V the front end can pass): tell the host.
         // Tested on the lowest and highest single conversion behind the
@@ -1732,7 +1753,8 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       // [01 A5] → [raw1 u16 LE][raw2 u16 LE] — one averaged conversion each, the
       // counts the calibration UI shows next to the mV so a user can see the
       // points being sampled.
-      // With the background sampler running: its latest single conversions.
+      // With the background sampler running: its latest single conversions
+      // (metronome builds: the latest 1 ms means).
       uint16_t r1, r2;
       AinSampler::Latest latest;
       if (AinSampler::latest(latest)) {
@@ -1742,8 +1764,13 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         current_source_->sendResponse(command_byte, 1, "analog-in sampler starting: try again");
         break;
       } else {
-        r1 = (uint16_t)analogRead(mode4_ain_pin);
-        r2 = (uint16_t)analogRead(ain2_pin);
+        int d1 = 0, d2 = 0;
+        if (!(ainReadDirect(0, d1) && ainReadDirect(1, d2))) {
+          current_source_->sendResponse(command_byte, 1, "analog in: a converter gave no reading");
+          break;
+        }
+        r1 = (uint16_t)d1;
+        r2 = (uint16_t)d2;
       }
       uint8_t payload[4] = { (uint8_t)r1, (uint8_t)(r1 >> 8), (uint8_t)r2, (uint8_t)(r2 >> 8) };
       current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
@@ -1805,8 +1832,12 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
           ain_pending_mask_[ch - 1] &= (uint8_t)~(1u << pt);
           AinSampleStats st;
           AinSampler::pause();    // the calibration converts on the ADC itself
-          ainSampleStats(pin, st);
+          const bool converted = ainSampleStats(pin, st);
           AinSampler::resume();
+          if (!converted) {
+            current_source_->sendResponse(command_byte, 1, "the converter of this input did not answer: point not taken");
+            return;
+          }
           if (st.min < ai_cal_clip_guard_counts ||
               st.max > (uint16_t)(adc_full_scale_counts - ai_cal_clip_guard_counts)) {
             // At or near an end of the ADC range the mean is biased (an open
@@ -1902,7 +1933,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
           return;
       }
       if (save) {
-        ain_cal_.adc_bits = adc_resolution_bits;
+        ain_cal_.adc_bits = ai_cal_adc_tag;
         if (!ainCalSave()) {
           // Nothing changes on a failed save: the calibration in force and the
           // held points stay as they were, so the host can retry.
@@ -3677,7 +3708,7 @@ void CommandProcessor::serviceOpenLoop() {
 void CommandProcessor::ainCalDefaults() {
   memcpy(ain_cal_.magic, "AIC2", 4);
   ain_cal_.version  = ai_cal_record_version;
-  ain_cal_.adc_bits = adc_resolution_bits;
+  ain_cal_.adc_bits = ai_cal_adc_tag;
   for (int i = 0; i < 2; ++i) {
     ain_cal_.ch[i] = AinCalChannel{};
     ain_cal_.ch[i].deadband_mv = ai_cal_deadband_default_mv;
@@ -3740,13 +3771,27 @@ void CommandProcessor::ainCalLoad() {
          r.crc == ainCalCrc(&r, body);
     if (ok) break;
   }
-  if (ok && r.adc_bits != adc_resolution_bits) {
+  const uint8_t points = ok ? ai_cal_points_action(r.adc_bits, ai_cal_adc_tag) : ai_cal_points_keep;
+  if (points == ai_cal_points_drop_all) {
     // Points were taken at another raw scale: the mV math would be wrong, so
     // drop the points but keep the deadbands.
     DBG_PRINTF("[ain] cal record is %u-bit, firmware is %u-bit — points discarded\n",
-               (unsigned)r.adc_bits, (unsigned)adc_resolution_bits);
+               (unsigned)(r.adc_bits & ai_cal_adc_bits_mask), (unsigned)adc_resolution_bits);
     for (int i = 0; i < 2; ++i) r.ch[i].valid = 0;
-    r.adc_bits = adc_resolution_bits;
+    r.adc_bits = ai_cal_adc_tag;
+  } else if (points == ai_cal_points_drop_ch2) {
+    // Same raw scale, but the Analog In 2 points were taken on the other
+    // converter than this build samples that input with (constants.h,
+    // ai_cal_adc_tag): they would be a few counts off. Dropped, in memory
+    // only: the stored record stays as it is until the next save, and the
+    // input reads as not calibrated until it is calibrated again. The points
+    // and their time are cleared (the deadband stays), so that a later save
+    // does not store them under this build's converter.
+    DBG_PRINTF("[ain] cal ch2 was taken on the other converter — its points discarded\n");
+    const uint16_t deadband = r.ch[1].deadband_mv;
+    r.ch[1] = AinCalChannel{};
+    r.ch[1].deadband_mv = deadband;
+    r.adc_bits = ai_cal_adc_tag;
   }
   if (ok) {
     // A stored record is only as trustworthy as its points: re-check each pair
@@ -3822,8 +3867,9 @@ FLASHMEM bool CommandProcessor::ainCalMirrorSd() {
   SD.remove(ai_cal_sd_path);
   File f = SD.open(ai_cal_sd_path, FILE_WRITE);
   if (!f) return false;
-  bool ok = f.printf("{\"version\":%u,\"adc_bits\":%u,\"raw_scale\":16,\"channels\":[",
-                     (unsigned)ain_cal_.version, (unsigned)ain_cal_.adc_bits) > 0;
+  bool ok = f.printf("{\"version\":%u,\"adc_bits\":%u,\"ch2_converter\":%u,\"raw_scale\":16,\"channels\":[",
+                     (unsigned)ain_cal_.version, (unsigned)(ain_cal_.adc_bits & ai_cal_adc_bits_mask),
+                     (unsigned)((ain_cal_.adc_bits & ai_cal_ch2_on_adc2_bit) ? 2 : 1)) > 0;
   for (int i = 0; i < 2; ++i) {
     const AinCalChannel &c = ain_cal_.ch[i];
     ok &= f.printf("%s{\"ch\":%d,\"valid\":%u,\"raw_a_x16\":%u,\"mv_a\":%d,\"raw_b_x16\":%u,\"mv_b\":%d,"
@@ -3872,9 +3918,11 @@ const char *CommandProcessor::ainCalPairProblem(const AinCalPoint &a, const AinC
   return nullptr;
 }
 
-void CommandProcessor::ainSampleStats(uint8_t pin, AinSampleStats &out) const {
+bool CommandProcessor::ainSampleStats(uint8_t pin, AinSampleStats &out) const {
   // ai_cal_sample_count conversions paced evenly over ai_cal_sample_window_us.
   // Blocks for the window (200 ms): only called with the display stopped.
+  // Metronome builds: each input is read on the converter the metronome
+  // samples it with (Analog In 2: ADC2), so the calibration fits the samples.
   const uint32_t period_us = ai_cal_sample_window_us / ai_cal_sample_count;
   uint32_t sum = 0;
   uint64_t sum_sq = 0;
@@ -3882,7 +3930,9 @@ void CommandProcessor::ainSampleStats(uint8_t pin, AinSampleStats &out) const {
   const uint32_t t0 = micros();
   for (uint16_t i = 0; i < ai_cal_sample_count; ++i) {
     while ((uint32_t)(micros() - t0) < (uint32_t)i * period_us) {}
-    const uint16_t r = (uint16_t)analogRead(pin);
+    int direct = 0;
+    if (!ainReadDirect(pin == ain2_pin ? 1 : 0, direct)) return false;
+    const uint16_t r = (uint16_t)direct;
     sum += r;
     sum_sq += (uint32_t)r * r;
     if (r < mn) mn = r;
@@ -3899,6 +3949,7 @@ void CommandProcessor::ainSampleStats(uint8_t pin, AinSampleStats &out) const {
   out.min = mn;
   out.max = mx;
   out.n = ai_cal_sample_count;
+  return true;
 }
 
 float CommandProcessor::ainMv(uint8_t ch, int raw) const {
@@ -3975,7 +4026,7 @@ uint8_t CommandProcessor::ainFlags() const {
 void CommandProcessor::ainCalReply(uint8_t command_byte) {
   uint8_t p[ai_cal_reply_byte_count];
   p[0] = ain_cal_.version;
-  p[1] = ain_cal_.adc_bits;
+  p[1] = (uint8_t)(ain_cal_.adc_bits & ai_cal_adc_bits_mask);   // the converter bit is not on the wire
   p[2] = ain_cal_source_;
   p[3] = (uint8_t)((ain_cal_mirror_ok_ ? ai_cal_flag_sd_mirror_ok : 0) |
                    (ain_cal_one_copy_ ? ai_cal_flag_one_eeprom_copy : 0) |
@@ -4024,8 +4075,8 @@ void CommandProcessor::serviceClosedLoop() {
     // after Analog In 1 here (about 40 us without the sampler), so a fast
     // signal common to both inputs does not cancel completely
     // (docs/analog-in-sampling.md). Metronome builds: each value is the mean
-    // of one millisecond's conversions, the two inputs converted on
-    // alternate ticks of that millisecond.
+    // of one millisecond's conversions, the two inputs converted at the
+    // same moments (one on each converter).
     v_raw = ainMv(1, (int)latest.raw[0]) / 1000.0f;
     if (loop_input_ == mode4_input_ain1_minus_ain2) v_raw -= ainMv(2, (int)latest.raw[1]) / 1000.0f;
   } else {

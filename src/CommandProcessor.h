@@ -144,7 +144,7 @@ class CommandProcessor {
   struct __attribute__((packed)) AinCalRecord {
     char     magic[4];     // "AIC2"
     uint8_t  version;
-    uint8_t  adc_bits;     // raw scale the points were taken at
+    uint8_t  adc_bits;     // raw scale the points were taken at, and bit 7: Analog In 2 on ADC2 (constants.h ai_cal_adc_tag)
     AinCalChannel ch[2];
     uint16_t crc;          // crc16_ccitt_false over the bytes before this field
   };
@@ -161,7 +161,7 @@ class CommandProcessor {
   bool     ainCalMirrorSd();
   static const char *ainCalPairProblem(const AinCalPoint &a, const AinCalPoint &b,
                                        uint8_t method);  // nullptr = usable
-  void     ainSampleStats(uint8_t pin, AinSampleStats &out) const;
+  bool     ainSampleStats(uint8_t pin, AinSampleStats &out) const;   // false: a converter did not answer
   float    ainMv(uint8_t ch, int raw) const;   // calibrated mV when valid, nominal otherwise
   float    ainMvX16(uint8_t ch, float raw_x16) const;  // the same, from counts x 16 (filtered or averaged)
   void     ainConfigReply(uint8_t command_byte);       // send the 0x91 record
