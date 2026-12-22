@@ -27,6 +27,7 @@ from .commands import (
     GET_ACTIVE_ROWS_CMD,
     GET_CONTROLLER_INFO_CMD,
     GET_PANEL_BANK_WINDOWS_CMD,
+    GET_PANEL_IDENTITY_CMD,
     GET_PANEL_INVENTORY_CMD,
     GET_PANEL_REPLY_STATS_CMD,
     SET_PANEL_BANK_WINDOWS_CMD,
@@ -46,6 +47,13 @@ def _wait_for_fingerprints(transport, timeout=120.0):
     while bytes(transport.command(GET_PANEL_INVENTORY_CMD)[2])[2] & INVENTORY_FP_IN_PROGRESS:
         assert time.monotonic() < deadline, "the fingerprint sweep did not end"
         time.sleep(0.5)
+    # A bench build starts an identity sweep after the boot fingerprints: it refuses panel queries too.
+    while True:
+        st, _, s, _ = transport.command(GET_PANEL_IDENTITY_CMD)
+        if st != 0 or not bytes(s)[1] & 2:
+            break
+        assert time.monotonic() < deadline, "the identity sweep did not end"
+        time.sleep(0.2)
 
 
 @pytest.fixture
@@ -131,7 +139,7 @@ def test_get_panel_out_of_range(stopped):
         assert st == 1 and bytes(msg).startswith(b"Panel number out of range"), f"panel {panel}"
 
 
-@pytest.mark.parametrize("payload", [b"", bytes([1, 0])])
+@pytest.mark.parametrize("payload", [b"", bytes([1, 3]), bytes([1, 0, 0])])   # [panel, page 0..2] is valid
 def test_get_wrong_length(stopped, payload):
     st, _, msg, _ = stopped.command(GET_PANEL_BANK_WINDOWS_CMD, payload)
     assert st == 1 and bytes(msg).startswith(b"Expected [02 DC panel]")

@@ -110,6 +110,30 @@ void CommandProcessor::serviceInventory() {
     SentinelPrint diag;
     inventory_.printFingerprints(diag);
 #endif
+#ifdef PANEL_IDENTITY_AT_BOOT
+    startIdentitySweep();   // bench builds: every panel's identity and tables, after the boot fingerprints
+#endif
+  }
+}
+
+FLASHMEM void CommandProcessor::startIdentitySweep() {
+  identity_.start(ArenaRows::panels(), [this](uint8_t i) { return inventory_.responding(i); });
+}
+
+// One page of one panel per pass (about 5 ms). Same gate as the fingerprint
+// sweep, and after it: both address the panels.
+void CommandProcessor::serviceIdentity() {
+  if (!identity_.active()) return;
+  if (state_ != ArenaState::ALL_OFF || dl_active_ || ul_active_ || ar_active_) return;
+  if (inventory_.fingerprintActive()) return;
+#ifdef LED_SCAN_ENABLED
+  if (LedScan::running()) return;
+#endif
+  if (identity_.step(isp_)) {
+#ifdef DEBUG_SERIAL
+    SentinelPrint diag;
+    identity_.print(diag);
+#endif
   }
 }
 
@@ -304,7 +328,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
   if (LedScan::running() && command_byte != GET_LED_SCAN_CMD && command_byte != LED_SCAN_CMD
       && command_byte != GET_POWER_INPUT_CMD && command_byte != GET_ANALOG_IN_CONFIG_CMD
       && command_byte != GET_ANALOG_IN_CMD && command_byte != GET_HEALTH_CMD
-      && command_byte != GET_FIRMWARE_VERSION_CMD) {
+      && command_byte != GET_FIRMWARE_VERSION_CMD && command_byte != GET_PANEL_IDENTITY_CMD) {
     LedScan::stop(isp_);
   }
 #endif
@@ -888,6 +912,10 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         current_source_->sendResponse(command_byte, 1, "SD transfer in progress");
         break;
       }
+      if (identity_.active()) {   // a reflash between two pages would mix two firmwares in one record
+        current_source_->sendResponse(command_byte, 1, "Panel identity sweep in progress");
+        break;
+      }
       handleProgramPanel(cmd);
       break;
 
@@ -955,12 +983,37 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
     }
 
     case GET_PANEL_BANK_WINDOWS_CMD:
-      if (claimed_len != 2) {
-        current_source_->sendResponse(command_byte, 1, "Expected [02 DC panel]");
+      if ((claimed_len != 2 && claimed_len != 3) || (claimed_len == 3 && buf[pos + 1] > G6::bank_page_identity)) {
+        current_source_->sendResponse(command_byte, 1, "Expected [02 DC panel] or [03 DC panel page], page 0..2");
         break;
       }
-      handleGetPanelBankWindows(buf[pos]);
+      handleGetPanelBankWindows(buf[pos], claimed_len == 3 ? buf[pos + 1] : 0);
       break;
+
+    case SET_PANEL_TRIG_WINDOWS_CMD:
+    case SET_PANEL_INFO_CMD:
+      if (claimed_len != 12) {
+        current_source_->sendResponse(command_byte, 1,
+                                      command_byte == SET_PANEL_TRIG_WINDOWS_CMD
+                                          ? "Expected [0C DF first last action 4 x u16 ns]"
+                                          : "Expected [0C D9 first last action type u16 serial u32 date u16]");
+        break;
+      }
+      handleSetPanelRecord(command_byte, buf + pos);
+      break;
+
+    case GET_PANEL_IDENTITY_CMD: {
+      // [01 DE] sweep summary, [02 DE panel] one panel's record (src/PanelIdentity.h). No panel traffic.
+      uint8_t out[PanelIdentity::kRecordBytes];
+      if (claimed_len == 1) {
+        current_source_->sendResponse(command_byte, 0, out, identity_.summary(out));
+      } else if (claimed_len == 2 && buf[pos] <= ArenaRows::panels() && identity_.record(buf[pos], out)) {
+        current_source_->sendResponse(command_byte, 0, out, PanelIdentity::kRecordBytes);
+      } else {
+        current_source_->sendResponse(command_byte, 1, "Expected [01 DE] or [02 DE panel]");
+      }
+      break;
+    }
 
     case SET_PANEL_BANK_WINDOWS_CMD:
       if (claimed_len != 13) {
@@ -993,8 +1046,8 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         current_source_->sendResponse(command_byte, CE_DISPLAY_ACTIVE, "Stop display first");
         break;
       }
-      if (inventory_.fingerprintActive()) {
-        current_source_->sendResponse(command_byte, 1, "Panel fingerprint sweep in progress");
+      if (inventory_.fingerprintActive() || identity_.active()) {
+        current_source_->sendResponse(command_byte, 1, "Panel fingerprint or identity sweep in progress");
         break;
       }
       uint8_t raw[32] = {0};
@@ -1034,6 +1087,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
           break;
         }
         if (inventory_.fingerprintActive()) err = "Panel fingerprint sweep in progress";
+        else if (identity_.active()) err = "Panel identity sweep in progress";
         else err = LedScan::start(arg[0], arg[1], arg[2], arg[3], arg[4], arg[5], arg[6]);
       } else {
         err = "Expected [02 DB 00] or [04..08 DB mode first last hold lit dark settle]";
@@ -1131,7 +1185,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       PanelReply::forgetAll();
       // A different panel set: the inventory is void until a host rescans
       // (0xD0). A command that leaves the rows as they were keeps it.
-      if (ArenaRows::panels() != panels_before) inventory_.invalidate();
+      if (ArenaRows::panels() != panels_before) { inventory_.invalidate(); identity_.clear(); }
       uint8_t payload[4] = { ArenaRows::rows(), ArenaRows::kMaxRows, ArenaRows::kCols, ArenaRows::source() };
       current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
       DBG_PRINTF("[cmd] set-active-rows %u of %u\n", (unsigned)ArenaRows::rows(), (unsigned)ArenaRows::kMaxRows);
@@ -4472,6 +4526,7 @@ void CommandProcessor::handleProgramPanel(const ParsedCommand &cmd) {
     current_source_->sendResponse(G6_PROGRAM_PANEL_CMD, 1, "panel numbers are 1-based (1..N)");
     return;
   }
+  identity_.forget(panel_number, panel_number);   // new firmware: its stored identity is void
   uint8_t panel_index = (uint8_t)(panel_number - 1);
   DBG_PRINTF("[cmd] g6-program-panel panel=%u (idx=%u) — starting ISP\n",
              (unsigned)panel_number, (unsigned)panel_index);
@@ -4521,9 +4576,9 @@ FLASHMEM void CommandProcessor::sendInventoryPage(uint8_t echo_cmd, uint8_t firs
 }
 
 FLASHMEM void CommandProcessor::handlePanelInventoryScan(uint8_t action) {
-  if (action > 1) {
+  if (action > 2) {
     current_source_->sendResponse(PANEL_INVENTORY_SCAN_CMD, 1,
-                                  "action must be 0 presence, 1 presence+fingerprint");
+                                  "action must be 0 presence, 1 presence+fingerprint, 2 presence+identity");
     return;
   }
   if (state_ != ArenaState::ALL_OFF) {
@@ -4537,6 +4592,10 @@ FLASHMEM void CommandProcessor::handlePanelInventoryScan(uint8_t action) {
   }
   inventory_.scanPresence();
   if (action == 1) inventory_.startFingerprints(/*log_when_done=*/false);
+  // Action 2: read every answering panel's identity and tables (0xDE), one
+  // page per loop pass, after a fingerprint sweep that may still run. Only
+  // for panel firmware with the v3 queries: older firmware shows PE04.
+  if (action == 2) startIdentitySweep();
   sendInventoryPage(PANEL_INVENTORY_SCAN_CMD, 0);
 }
 
@@ -4568,8 +4627,8 @@ FLASHMEM void CommandProcessor::handleGetPanelDiag(uint8_t panel_number) {
                                   "Stop display before querying a panel");
     return;
   }
-  if (inventory_.fingerprintActive()) {
-    current_source_->sendResponse(GET_PANEL_DIAG_CMD, 1, "Panel fingerprint sweep in progress");
+  if (inventory_.fingerprintActive() || identity_.active()) {
+    current_source_->sendResponse(GET_PANEL_DIAG_CMD, 1, "Panel fingerprint or identity sweep in progress");
     return;
   }
   uint8_t reply[G6::panel_diag_reply_byte_count];
@@ -4597,6 +4656,10 @@ FLASHMEM bool CommandProcessor::panelQueryAllowed(uint8_t command_byte) {
     current_source_->sendResponse(command_byte, 1, "Panel fingerprint sweep in progress");
     return false;
   }
+  if (identity_.active()) {
+    current_source_->sendResponse(command_byte, 1, "Panel identity sweep in progress");
+    return false;
+  }
   return true;
 }
 
@@ -4611,7 +4674,11 @@ FLASHMEM bool CommandProcessor::panelQueryAllowed(uint8_t command_byte) {
 //             bit1 a stored record exists, bit2 active == stored, bit3 active
 //             == build default, bit4 the last store or erase failed.
 //   status 1: an ASCII reason, then for "no valid reply" the 24 bytes in hex.
-FLASHMEM void CommandProcessor::handleGetPanelBankWindows(uint8_t panel_number) {
+// [03 DC panel page] reads another page of the same panel command: 1 = the
+// Triggered table (format 2), 2 = chip id, panel label and configuration
+// checksum (format 3); layouts in G6PanelProtocol.h. Panel firmware without
+// pages answers every page with page 0: check the format byte.
+FLASHMEM void CommandProcessor::handleGetPanelBankWindows(uint8_t panel_number, uint8_t page) {
   if (panel_number < 1 || panel_number > ArenaRows::panels()) {
     current_source_->sendResponse(GET_PANEL_BANK_WINDOWS_CMD, 1, "Panel number out of range");
     return;
@@ -4621,7 +4688,7 @@ FLASHMEM void CommandProcessor::handleGetPanelBankWindows(uint8_t panel_number) 
   uint8_t raw[G6::panel_diag_read_byte_count];
   const char *err = "";
   if (isp_.readPanelRecord((uint8_t)(panel_number - 1), G6::cmd_panel_get_bank_windows,
-                           reply, raw, &err)) {
+                           reply, raw, &err, page)) {
     current_source_->sendResponse(GET_PANEL_BANK_WINDOWS_CMD, 0, reply, sizeof(reply) - 1);
     return;
   }
@@ -4710,7 +4777,9 @@ FLASHMEM void CommandProcessor::handleSetPanelBankWindows(const uint8_t *args) {
   for (uint8_t i = 0; i < count; ++i) {
     sent[i] = isp_.sendPanelBankWindows((uint8_t)(first - 1 + i), action, mode, w);
     Health::watchdogKick();
+    PowerInput::service();   // each send takes 2 ms or more: a range must not hold PD off for its whole length
   }
+  identity_.forget(first, last);   // the stored identity no longer describes these panels
   // Nothing may reach a panel while it writes flash.
   const uint32_t wait_ms = (action == G6::bank_action_apply) ? kApplyWaitMs : kFlashWaitMs;
   auto keepAway = [&](uint32_t ms) {
@@ -4719,6 +4788,7 @@ FLASHMEM void CommandProcessor::handleSetPanelBankWindows(const uint8_t *args) {
     for (uint32_t t0 = millis(); millis() - t0 < ms;) {
       Health::watchdogKick();
       serviceAnalogIn();
+      PowerInput::service();   // USB-C PD must be answered within about 15 ms (PowerInput.h)
       delay(1);
     }
   };
@@ -4761,6 +4831,7 @@ FLASHMEM void CommandProcessor::handleSetPanelBankWindows(const uint8_t *args) {
     if (result[i] == 5) retry_scan = true;
     Health::watchdogKick();
     serviceAnalogIn();
+    PowerInput::service();
   }
   if (retry_flash || retry_scan) {
     // No valid reply after a store or erase: the panel may still be writing
@@ -4774,6 +4845,136 @@ FLASHMEM void CommandProcessor::handleSetPanelBankWindows(const uint8_t *args) {
       }
       Health::watchdogKick();
       serviceAnalogIn();
+      PowerInput::service();
+    }
+  }
+  uint8_t ok = 0;
+  for (uint8_t i = 0; i < count; ++i) if (result[i] == 0) ++ok;
+  payload[2] = ok;
+  current_source_->sendResponse(kCmd, 0, payload, (size_t)3 + count);
+}
+
+// SET_PANEL_TRIG_WINDOWS (0xDF): [0C DF first last action w0 w1 w2 w3], the
+// Triggered (2P line sync) table of panels first..last: four on-times, u16 LE
+// in ns at duty 255, used for Triggered patterns in bank-window mode; 0 keeps
+// that bank dark. action 0 = this session only, 1 = apply and store, 2 =
+// erase (the panel goes back to its standard table / 3; send zeros).
+// SET_PANEL_INFO (0xD9): [0C D9 first last action type u16 serial u32 date
+// u16], the panel label: action 1 = store (one panel: first == last), 2 =
+// erase (a range is allowed; send zeros). date = days since 2000-01-01.
+// Both go the way of SET_PANEL_BANK_WINDOWS (0xDD): the controller checks the
+// request (windows: one at most 45000 ns, the four at most 48000 ns: the
+// scan's limits; a rig's line period is the HOST's to check), adds the check
+// byte, sends, keeps away while the panels write flash, reads every panel
+// back (panel command 0x06 page 1 or 2) and compares.
+//   status 0: [first, last, panels OK, one result byte per panel], results as
+//             0xDD: 0 as requested, 1 no valid reply, 2 read back but not as
+//             requested, 3 the panel reports a failed store or erase, 4 a
+//             non-zero panel status or the wrong page format (panel firmware
+//             without the command), 5 (0xDF) the table is held but not applied.
+//   status 1: a refused request; nothing was sent.
+FLASHMEM void CommandProcessor::handleSetPanelRecord(uint8_t kCmd, const uint8_t *args) {
+  constexpr uint32_t kFlashWaitMs = 400, kApplyWaitMs = 20, kRetryWaitMs = 1500;   // as 0xDD
+  const bool trig = (kCmd == SET_PANEL_TRIG_WINDOWS_CMD);
+  const uint8_t first = args[0], last = args[1], action = args[2];
+  uint8_t body[10] = { action, 0 };
+  if (action != G6::bank_action_erase) memcpy(body + 2, args + 3, 8);
+  const uint8_t *data = body + 2;
+  if (first < 1 || last < first || last > ArenaRows::panels()) {
+    current_source_->sendResponse(kCmd, 1, "Panel range out of range");
+    return;
+  }
+  if (action > G6::bank_action_erase || (!trig && action == G6::bank_action_apply)) {
+    current_source_->sendResponse(kCmd, 1, trig ? "Action must be 0 (session), 1 (store) or 2 (erase)"
+                                                : "Action must be 1 (store) or 2 (erase)");
+    return;
+  }
+  if (!trig && action == G6::bank_action_store && last != first) {
+    current_source_->sendResponse(kCmd, 1, "A label is stored on one panel: first must equal last");
+    return;
+  }
+  if (trig && action != G6::bank_action_erase) {
+    uint32_t total = 0;
+    bool too_long = false;
+    for (uint8_t k = 0; k < G6::bank_window_count; ++k) {
+      const uint16_t w = (uint16_t)(data[2 * k] | (data[2 * k + 1] << 8));
+      total += w;
+      if (w > G6::bank_window_max_ns) too_long = true;
+    }
+    if (too_long || total > G6::bank_window_total_max_ns) {
+      current_source_->sendResponse(kCmd, 1, too_long ? "A window is longer than 45000 ns"
+                                                      : "The four windows total more than 48000 ns");
+      return;
+    }
+  }
+  if (!panelQueryAllowed(kCmd)) return;
+
+  const uint8_t panel_cmd = trig ? G6::cmd_panel_set_trig_windows : G6::cmd_panel_set_info;
+  const uint8_t page      = trig ? G6::bank_page_trig : G6::bank_page_identity;
+  const uint8_t format    = trig ? G6::trig_reply_format : G6::identity_reply_format;
+  const uint8_t count = (uint8_t)(last - first + 1);
+  uint8_t payload[3 + AC::constants::panel_count_per_frame];
+  payload[0] = first;
+  payload[1] = last;
+  uint8_t *result = payload + 3;
+  bool sent[AC::constants::panel_count_per_frame];
+  for (uint8_t i = 0; i < count; ++i) {
+    sent[i] = isp_.sendPanelSetRecord((uint8_t)(first - 1 + i), panel_cmd, body);
+    Health::watchdogKick();
+    PowerInput::service();   // as 0xDD
+  }
+  identity_.forget(first, last);   // the stored identity no longer describes these panels
+  auto keepAway = [&](uint32_t ms) {   // nothing may reach a panel while it writes flash
+    for (uint32_t t0 = millis(); millis() - t0 < ms;) {
+      Health::watchdogKick();
+      serviceAnalogIn();
+      PowerInput::service();   // USB-C PD must be answered within about 15 ms (PowerInput.h)
+      delay(1);
+    }
+  };
+  keepAway(action == G6::bank_action_apply ? kApplyWaitMs : kFlashWaitMs);
+
+  auto readBack = [&](uint8_t i) -> uint8_t {
+    uint8_t reply[G6::panel_diag_reply_byte_count];
+    uint8_t raw[G6::panel_diag_read_byte_count];
+    const char *err = "";
+    if (!sent[i] || !isp_.readPanelRecord((uint8_t)(first - 1 + i), G6::cmd_panel_get_bank_windows,
+                                          reply, raw, &err, page)) {
+      return 1;
+    }
+    if (reply[0] != 0 || reply[1] != format) return 4;
+    const uint8_t flags = reply[2];
+    if (action != G6::bank_action_apply && (flags & G6::bank_flag_store_failed)) return 3;
+    const bool stored = (flags & G6::bank_flag_stored_valid) != 0;   // bit1 on both pages
+    if (!trig) {
+      // Page 2: flags, chip id (8), then type, serial, date = reply[11..18].
+      if (action == G6::bank_action_erase) return stored ? 2 : 0;
+      return (stored && memcmp(reply + 11, data, 8) == 0) ? 0 : 2;
+    }
+    // Page 1: flags, 00, active windows = reply[4..11], 00|FF, stored windows = reply[13..20].
+    const uint8_t done = (flags & G6::bank_flag_applied) ? 0 : 5;
+    const bool derived = (flags & G6::trig_flag_derived) != 0;
+    if (action == G6::bank_action_erase) return (!stored && derived) ? done : 2;
+    if (derived || memcmp(reply + 4, data, 8) != 0) return 2;
+    if (action == G6::bank_action_store && !(stored && memcmp(reply + 13, data, 8) == 0)) return 2;
+    return done;
+  };
+
+  bool retry = false;
+  for (uint8_t i = 0; i < count; ++i) {
+    result[i] = readBack(i);
+    if ((result[i] == 1 && sent[i] && action != G6::bank_action_apply) || result[i] == 5) retry = true;
+    Health::watchdogKick();
+    serviceAnalogIn();
+    PowerInput::service();
+  }
+  if (retry) {   // still writing (a first store formats the filesystem), or not applied yet: once more
+    keepAway(action == G6::bank_action_apply ? 100 : kRetryWaitMs);
+    for (uint8_t i = 0; i < count; ++i) {
+      if ((result[i] == 1 && sent[i] && action != G6::bank_action_apply) || result[i] == 5) result[i] = readBack(i);
+      Health::watchdogKick();
+      serviceAnalogIn();
+      PowerInput::service();
     }
   }
   uint8_t ok = 0;

@@ -1,0 +1,30 @@
+T1  D  10000.0 us  W1 100.0000 Hz  550000 samples
+T1  D  10100.0 us  W1 99.0099 Hz  550000 samples
+T1  D  10200.0 us  W1 98.0392 Hz  550000 samples
+T1  D  10300.0 us  W1 97.0874 Hz  550000 samples
+T1  D  10400.0 us  W1 96.1538 Hz  550000 samples
+T1  D  10500.0 us  W1 95.2381 Hz  550000 samples
+T1  D  10600.0 us  W1 94.3396 Hz  550000 samples
+T1  D  10700.0 us  W1 93.4579 Hz  550000 samples
+T1  D  10800.0 us  W1 92.5926 Hz  550000 samples
+T1  D  10900.0 us  W1 91.7431 Hz  550000 samples
+T1  D  11000.0 us  W1 90.9091 Hz  550000 samples
+T1  D  11100.0 us  W1 90.0901 Hz  550000 samples
+T1  D  11200.0 us  W1 89.2857 Hz  550000 samples
+T1  std_fall_sweep                   table std     edge fall  2000 Hz  550000 of 550000 in 6.5 s  detector +nan .. +nan V  lost 0 corrupted 0
+T2  D  10000.0 us  W1 100.0000 Hz  550000 samples
+T2  D  10100.0 us  W1 99.0099 Hz  550000 samples
+T2  D  10200.0 us  W1 98.0392 Hz  550000 samples
+T2  D  10300.0 us  W1 97.0874 Hz  550000 samples
+T2  D  10400.0 us  W1 96.1538 Hz  550000 samples
+T2  D  10500.0 us  W1 95.2381 Hz  550000 samples
+T2  D  10600.0 us  W1 94.3396 Hz  550000 samples
+T2  D  10700.0 us  W1 93.4579 Hz  550000 samples
+T2  D  10800.0 us  W1 92.5926 Hz  550000 samples
+T2  D  10900.0 us  W1 91.7431 Hz  550000 samples
+T2  D  11000.0 us  W1 90.9091 Hz  550000 samples
+T2  D  11100.0 us  W1 90.0901 Hz  550000 samples
+T2  D  11200.0 us  W1 89.2857 Hz  550000 samples
+T2  std_fall_sweep_fps200            table std     edge fall  2000 Hz  550000 of 550000 in 6.5 s  detector +nan .. +nan V  lost 0 corrupted 0
+END panel 3 scan_faults 0; changes against A0: none
+cleanup done: dark, derived table read back, AD3 off

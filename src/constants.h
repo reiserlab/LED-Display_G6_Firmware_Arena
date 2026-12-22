@@ -272,8 +272,9 @@ constexpr uint8_t feature_bit_dio34_pwm       = 9;  // 0x92/0x93 PWM on Digital 
                                                     // whether THIS board has the ports
 constexpr uint8_t feature_bit_panel_bank_windows = 10;  // 0xDC/0xDD read and set the panels' bank-window table
                                                         // (panel firmware with commands 0x05/0x06)
+constexpr uint8_t feature_bit_panel_identity  = 11;  // 0xDE panel identity sweep (0xD0 action 2), 0xDC pages 1 and 2,
+                                                     // 0xDF Triggered table, 0xD9 panel label (panel commands 0x06 pages, 0x07, 0x08)
 constexpr uint8_t feature_bit_boot_scan_flag  = 12;  // 0xD0/0xD1 flags bit 0x20 reports the pending boot panel scan
-                                                    // (bit 11 is the panel identity sweep, on its own branch)
 constexpr uint8_t feature_bit_pattern_block_read = 13;  // 0x8C reads a pattern file, or a manifest file (idx 0xFF00, 0xFF01), in small framed blocks
 constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
                                                (qwiic_present ? (1u << feature_bit_qwiic_i2c) : 0u) |
@@ -286,6 +287,7 @@ constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventor
                                                (1u << feature_bit_panel_tail) |
                                                (1u << feature_bit_dio34_pwm) |
                                                (1u << feature_bit_panel_bank_windows) |
+                                               (1u << feature_bit_panel_identity) |
                                                (1u << feature_bit_boot_scan_flag) |
                                                (1u << feature_bit_pattern_block_read);
 

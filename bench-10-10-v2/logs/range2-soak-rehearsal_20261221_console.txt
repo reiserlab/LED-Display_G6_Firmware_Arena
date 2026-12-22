@@ -1,0 +1,20 @@
+-> bench-10-10-v2/logs/range2-soak-rehearsal_20261221.csv, bench-10-10-v2/logs/range2-soak-rehearsal_20261221_readbacks.jsonl, bench-10-10-v2/logs/range2-soak-rehearsal_20261221_summary.json; lit panels 1-20; sensor on panel 3; seed 20261220; git 3e72dde script 5f6ceb6994fab084
+baseline: checksums ['0x3d29', '0x5790']; errors_shown [0, 1]; queue_drops [0]; scan_faults [0]
+  REF Persistent range 0: VIS 1.0845 (1.0000 of the halving), 57 % FS
+  REF Persistent range 1: VIS 0.53976 (0.9954 of the halving), 28 % FS
+  REF Persistent range 2: VIS 0.27516 (1.0149 of the halving), 38 % FS
+  REF Persistent range 3: VIS 0.14041 (1.0357 of the halving), 20 % FS
+  REF Persistent range 4: VIS 0.068251 (1.0069 of the halving), 38 % FS
+  REF pattern 1 / pattern 0 = 1.0030; level 1 x 15 / level 15 = 1.0048
+  REF Triggered: T8000_0 0.1345, T8000_1 0.06733, T8000_2 0.03328, T16000_0 0.2622, T16000_1 0.131, T16000_2 0.06487, TB 0.09651
+  C1 after the references: 20 panels answer; pages, checksums, fault counters as the baseline; temperature 29.5 to 36.0 C
+cycle 1 00:30:54
+  C1 start of the cycle: 20 panels answer; pages, checksums, fault counters as the baseline; temperature 29.5 to 36.0 C
+  C2 first cycle ladder: range 2 x 4 / range 0 = 1.0204; range 4 x 16 = 1.0105; level 1 x 15 = 1.0083; One-shot 200 x 5 = 1.0077
+  C2 P r0 L15 1.000; P r2 L15 1.000; P r4 L15 1.000; P r0 L1 1.000; P r4 L1 1.000; O200 r0 L15 1.000; O200 r4 L15 1.000; all-off dark
+  C3 8 trials, 0 repeated and then inside the limit
+  cycle 1 took 3.2 min; trials so far 8, failures none
+shutdown procedure: arena dark, every panel answers
+  C1 end of the run: 20 panels answer; pages, checksums, fault counters as the baseline; temperature 29.9 to 36.5 C
+END: 1 cycles, trials {'persist2': 2, 'gated': 2, 'oneshot': 3, 'persist': 1}, repeats 0, failures none
+cleanup done

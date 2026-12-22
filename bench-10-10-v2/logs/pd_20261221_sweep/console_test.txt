@@ -1,0 +1,4 @@
+A0  panel 3: page 1 00020900070ae40cf714b70eff0000000000000000 page 2 000301b3ea0a711f247dd400000000000000009057 checksum 0x5790; all panels: scan_faults 0, queue_drops 0
+T1  D  10000.0 us  W1 100.0000 Hz  550000 samples
+T1  std_fall_sweep                   table std     edge fall  2000 Hz  550000 of 550000 in 6.5 s  detector +nan .. +nan V  lost 0 corrupted 0
+cleanup done: dark, derived table read back, AD3 off

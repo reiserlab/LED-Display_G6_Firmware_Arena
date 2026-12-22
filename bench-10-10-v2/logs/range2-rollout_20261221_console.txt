@@ -1,0 +1,105 @@
+=== upload bankon-v04-range2.bin 00:20:23
+image 144784 bytes CRC 0x7E4C0779, file 144816 bytes
+status 0 file CRC 0x8B3E1E55 OK
+magic b'G6PANFW\x00' name b'v04-range2' image CRC 0x7E4C0779 size 144784
+--- panel 11 attempt 1 00:20:24
+status 0 after 5.0 s: panel 11 flashed via OTA (144784 bytes) in 5.0 s (stream 681 + verify 52 + commit 2024 + boot 2258 ms, 566 pages)
+status 0 after 0.1 s: panel 11 running-app CRC=0x7E4C0779 expected=0x7E4C0779 -> MATCH (this firmware is installed)
+=== rollout v04 done 00:20:30
+B1 panel 11 page 0 status 0 flags 0x09 01 80 0c 94 11 d8 27 cc 74 ff 00 00 00 00 00 00 00 00
+B1 panel 11 page 1 status 0 flags 0x09 00 2b 04 dc 05 48 0d ef 26 ff 00 00 00 00 00 00 00 00
+B1 panel 11 page 2 status 0 flags 0x01 2f dd e7 91 52 ee df 92 00 00 00 00 00 00 00 00 29 3d
+B1 panel 11 diag PanelDiag(status=0, format=1, temp_avg_c=34.2, temp_last_c=34.2, samples=4, msg_count=12, queue_drops=0, errors_shown=0, frames_skipped=0, sample_us_max=8, scan_faults=0)
+=== B1 panel 11 lit alone (sensor on panel 3 sees stray light only) 00:20:40
+-> bench-10-10-v2/logs/range2-panel11_20261221.csv
+panel 11: page 0 flags 0x09 mode 1 table (3200, 4500, 10200, 29900); page 1 (9, (1067, 1500, 3400, 9967), None); counters [(0, 0, 0, 0), (0, 1, 0, 0)]; steps ['RG2', 'RG4']; image range
+display stopped; Triggered table as at the start; AD3 off; no 0xDD sent
+reference C15 missing in bench-10-10-v2/logs/range2-panel11-refs_20261221.json
+B1 exit 1
+=== B1 again, with the panel 3 references only so the script runs (expected values do not apply) 00:20:47
+-> bench-10-10-v2/logs/range2-panel11_20261221.csv
+panel 11: page 0 flags 0x09 mode 1 table (3200, 4500, 10200, 29900); page 1 (9, (1067, 1500, 3400, 9967), None); counters [(0, 0, 0, 0), (0, 1, 0, 0)]; steps ['RG2', 'RG4']; image range
+RG2   0x31 lvl 15 last byte   0 AD3    off  VIS   0.0087162   0.009379 B15  x0.0095 of expected  net   3176  gain 128 x 2847 ms, 4.8 % FS  ch 0.002289 0.004781 0.005176 0.002569
+     RG2 range 0 / range 0 x 1: VIS 1.0000; channels 1.0000 1.0000 1.0000 1.0000
+RG2   0x31 lvl 15 last byte   1 AD3    off  VIS   0.0044587   0.004798 B15  x0.0097 of expected  net   1625  gain 128 x 2847 ms, 2.5 % FS  ch 0.001169 0.002423 0.002668 0.001323
+     RG2 range 1 / range 0 x 2: VIS 1.0231; channels 1.0216 1.0138 1.0308 1.0299
+RG2   0x31 lvl 15 last byte   2 AD3    off  VIS   0.0022065   0.002374 B15  x0.0096 of expected  net    804  gain 128 x 2847 ms, 1.2 % FS  ch 0.0005352 0.001183 0.001339 0.0006641
+     RG2 range 2 / range 0 x 4: VIS 1.0126; channels 0.9353 0.9897 1.0350 1.0342
+RG2   0x31 lvl 15 last byte   3 AD3    off  VIS   0.0011069   0.001191 B15  x0.0096 of expected  net    403  gain 128 x 2847 ms, 0.6 % FS  ch 0.0002635 0.0005846 0.0006779 0.0003348
+     RG2 range 3 / range 0 x 8: VIS 1.0160; channels 0.9209 0.9782 1.0477 1.0427
+RG2   0x31 lvl 15 last byte   4 AD3    off  VIS   0.0005315   0.000572 B15  x0.0092 of expected  net    194  gain 128 x 2847 ms, 0.3 % FS  ch 0.0001125 0.0002525 0.0003485 0.0001702
+     RG2 range 4 / range 0 x 16: VIS 0.9757; channels 0.7866 0.8450 1.0774 1.0598
+     RG2 counters, all 20 panels: unchanged
+RG4   0x31 lvl 15 last byte   5 AD3    off  VIS  1.8296e-06   0.000002 B15  net      1  gain 128 x 2847 ms, 0.0 % FS  ch 0 0 0 0  [expect dark]
+RG4   0x31 lvl 15 last byte  16 AD3    off  VIS           0   0.000000 B15  net      0  gain 128 x 2847 ms, 0.0 % FS  ch 0 0 0 0  [expect dark]
+RG4   0x31 lvl 15 last byte 128 AD3    off  VIS   9.148e-07   0.000001 B15  net      0  gain 128 x 2847 ms, 0.0 % FS  ch 0 0 0 0  [expect dark]
+RG4   0x31 lvl 15 last byte 255 AD3    off  VIS   9.148e-07   0.000001 B15  net      0  gain 128 x 2847 ms, 0.0 % FS  ch 0 0 0 0  [expect dark]
+     RG4 counters, all 20 panels: unchanged
+RG16 counters over the run, all panels: unchanged
+display stopped; Triggered table as at the start; AD3 off; no 0xDD sent
+B1 exit 0
+=== upload bankon-v04-range2.bin 00:25:40
+image 144784 bytes CRC 0x7E4C0779, file 144816 bytes
+status 0 file CRC 0x8B3E1E55 OK
+magic b'G6PANFW\x00' name b'v04-range2' image CRC 0x7E4C0779 size 144784
+--- panel 12 attempt 1 00:25:41
+status 0 after 4.8 s: panel 12 flashed via OTA (144784 bytes) in 4.7 s (stream 681 + verify 55 + commit 2023 + boot 2008 ms, 566 pages)
+status 0 after 0.1 s: panel 12 running-app CRC=0x7E4C0779 expected=0x7E4C0779 -> MATCH (this firmware is installed)
+--- panel 13 attempt 1 00:25:47
+status 0 after 5.0 s: panel 13 flashed via OTA (144784 bytes) in 5.0 s (stream 681 + verify 60 + commit 2022 + boot 2259 ms, 566 pages)
+status 0 after 0.1 s: panel 13 running-app CRC=0x7E4C0779 expected=0x7E4C0779 -> MATCH (this firmware is installed)
+--- panel 14 attempt 1 00:25:53
+status 0 after 5.0 s: panel 14 flashed via OTA (144784 bytes) in 5.0 s (stream 681 + verify 56 + commit 2003 + boot 2259 ms, 566 pages)
+status 0 after 0.1 s: panel 14 running-app CRC=0x7E4C0779 expected=0x7E4C0779 -> MATCH (this firmware is installed)
+--- panel 15 attempt 1 00:25:59
+status 0 after 4.8 s: panel 15 flashed via OTA (144784 bytes) in 4.7 s (stream 681 + verify 53 + commit 2022 + boot 2008 ms, 566 pages)
+status 0 after 0.1 s: panel 15 running-app CRC=0x7E4C0779 expected=0x7E4C0779 -> MATCH (this firmware is installed)
+--- panel 16 attempt 1 00:26:05
+status 0 after 5.0 s: panel 16 flashed via OTA (144784 bytes) in 5.0 s (stream 681 + verify 56 + commit 2024 + boot 2258 ms, 566 pages)
+status 0 after 0.1 s: panel 16 running-app CRC=0x7E4C0779 expected=0x7E4C0779 -> MATCH (this firmware is installed)
+--- panel 17 attempt 1 00:26:11
+status 0 after 4.8 s: panel 17 flashed via OTA (144784 bytes) in 4.7 s (stream 682 + verify 56 + commit 2022 + boot 2008 ms, 566 pages)
+status 0 after 0.1 s: panel 17 running-app CRC=0x7E4C0779 expected=0x7E4C0779 -> MATCH (this firmware is installed)
+--- panel 18 attempt 1 00:26:17
+status 0 after 4.8 s: panel 18 flashed via OTA (144784 bytes) in 4.7 s (stream 681 + verify 59 + commit 2021 + boot 2008 ms, 566 pages)
+status 0 after 0.1 s: panel 18 running-app CRC=0x7E4C0779 expected=0x7E4C0779 -> MATCH (this firmware is installed)
+--- panel 19 attempt 1 00:26:23
+status 0 after 4.8 s: panel 19 flashed via OTA (144784 bytes) in 4.7 s (stream 681 + verify 56 + commit 2022 + boot 2008 ms, 566 pages)
+status 0 after 0.1 s: panel 19 running-app CRC=0x7E4C0779 expected=0x7E4C0779 -> MATCH (this firmware is installed)
+--- panel 20 attempt 1 00:26:29
+status 0 after 4.8 s: panel 20 flashed via OTA (144784 bytes) in 4.7 s (stream 681 + verify 53 + commit 2022 + boot 2008 ms, 566 pages)
+status 0 after 0.1 s: panel 20 running-app CRC=0x7E4C0779 expected=0x7E4C0779 -> MATCH (this firmware is installed)
+=== rollout v04 done 00:26:35
+=== upload bankon-v05-range2.bin 00:26:35
+image 144784 bytes CRC 0xB971EA36, file 144816 bytes
+status 0 file CRC 0x9A1EF70F OK
+magic b'G6PANFW\x00' name b'v05-range2' image CRC 0xB971EA36 size 144784
+--- panel 1 attempt 1 00:26:36
+status 0 after 4.5 s: panel 1 flashed via OTA (144784 bytes) in 4.5 s (stream 681 + verify 57 + commit 1752 + boot 2008 ms, 566 pages)
+status 0 after 0.1 s: panel 1 running-app CRC=0xB971EA36 expected=0xB971EA36 -> MATCH (this firmware is installed)
+--- panel 2 attempt 1 00:26:41
+status 0 after 4.5 s: panel 2 flashed via OTA (144784 bytes) in 4.5 s (stream 681 + verify 52 + commit 1769 + boot 2008 ms, 566 pages)
+status 0 after 0.1 s: panel 2 running-app CRC=0xB971EA36 expected=0xB971EA36 -> MATCH (this firmware is installed)
+--- panel 4 attempt 1 00:26:47
+status 0 after 4.5 s: panel 4 flashed via OTA (144784 bytes) in 4.5 s (stream 681 + verify 58 + commit 1770 + boot 2008 ms, 566 pages)
+status 0 after 0.1 s: panel 4 running-app CRC=0xB971EA36 expected=0xB971EA36 -> MATCH (this firmware is installed)
+--- panel 5 attempt 1 00:26:52
+status 0 after 5.0 s: panel 5 flashed via OTA (144784 bytes) in 5.0 s (stream 682 + verify 52 + commit 2022 + boot 2259 ms, 566 pages)
+status 0 after 0.1 s: panel 5 running-app CRC=0xB971EA36 expected=0xB971EA36 -> MATCH (this firmware is installed)
+--- panel 6 attempt 1 00:26:59
+status 0 after 5.0 s: panel 6 flashed via OTA (144784 bytes) in 5.0 s (stream 682 + verify 58 + commit 2002 + boot 2259 ms, 566 pages)
+status 0 after 0.1 s: panel 6 running-app CRC=0xB971EA36 expected=0xB971EA36 -> MATCH (this firmware is installed)
+--- panel 7 attempt 1 00:27:05
+status 0 after 4.5 s: panel 7 flashed via OTA (144784 bytes) in 4.5 s (stream 681 + verify 60 + commit 1770 + boot 2008 ms, 566 pages)
+status 0 after 0.1 s: panel 7 running-app CRC=0xB971EA36 expected=0xB971EA36 -> MATCH (this firmware is installed)
+--- panel 8 attempt 1 00:27:10
+status 0 after 4.5 s: panel 8 flashed via OTA (144784 bytes) in 4.5 s (stream 682 + verify 58 + commit 1752 + boot 2008 ms, 566 pages)
+status 0 after 0.1 s: panel 8 running-app CRC=0xB971EA36 expected=0xB971EA36 -> MATCH (this firmware is installed)
+--- panel 9 attempt 1 00:27:16
+status 0 after 5.0 s: panel 9 flashed via OTA (144784 bytes) in 5.0 s (stream 681 + verify 59 + commit 2025 + boot 2259 ms, 566 pages)
+status 0 after 0.1 s: panel 9 running-app CRC=0xB971EA36 expected=0xB971EA36 -> MATCH (this firmware is installed)
+--- panel 10 attempt 1 00:27:22
+status 0 after 4.5 s: panel 10 flashed via OTA (144784 bytes) in 4.5 s (stream 681 + verify 52 + commit 1773 + boot 2008 ms, 566 pages)
+status 0 after 0.1 s: panel 10 running-app CRC=0xB971EA36 expected=0xB971EA36 -> MATCH (this firmware is installed)
+=== rollout v05 done 00:27:27
+rollout exit 0

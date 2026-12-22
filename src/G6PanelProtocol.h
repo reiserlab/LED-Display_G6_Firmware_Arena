@@ -91,6 +91,33 @@ constexpr uint8_t  bank_flag_stored_valid           = 1u << 1;
 constexpr uint8_t  bank_flag_match_default          = 1u << 3;
 constexpr uint8_t  bank_flag_store_failed           = 1u << 4;
 
+// ---- V3 — Triggered table, panel label, identity (panel bank_store_logic.h) ----
+// GET 0x06 takes a page in its first payload byte: 0 scan mode + standard
+// table (format 1, above), 1 Triggered table (format 2), 2 identity (format
+// 3). Firmware without pages answers every page with page 0: check the format
+// byte. SET_TRIG_WINDOWS 0x07: [hdr, 0x07, action, 00, 4 x u16 LE ns, crc8];
+// SET_PANEL_INFO 0x08: [hdr, 0x08, action, 00, type u16, serial u32, date
+// u16, crc8]. Their crc8 is CRC-8/AUTOSAR over the command id and the 10
+// bytes after it (0x05's covers the 10 bytes only). Actions as 0x05; 0x08
+// has no action 0.
+//   Page 1 payload after the format byte: flags, 00, active windows (8), 00
+//   if a stored table exists else FF, stored windows (8). Flags: bit0
+//   applied, bit1 stored table valid, bit2 set and equal to the stored one,
+//   bit3 no table set (the windows are derived: standard / 3), bit4 last
+//   store or erase failed.
+//   Page 2: flags (bit0 applied, bit1 label valid, bit4 last store or erase
+//   failed), chip id (8), type u16, serial u32, date u16 (days since
+//   2000-01-01), configuration checksum u16.
+constexpr uint8_t  cmd_panel_set_trig_windows       = 0x07;
+constexpr uint8_t  cmd_panel_set_info               = 0x08;
+constexpr uint8_t  bank_page_standard               = 0;
+constexpr uint8_t  bank_page_trig                   = 1;
+constexpr uint8_t  bank_page_identity               = 2;
+constexpr uint8_t  trig_reply_format                = 2;
+constexpr uint8_t  identity_reply_format            = 3;
+constexpr uint8_t  trig_flag_derived                = 1u << 3;
+constexpr uint8_t  info_flag_valid                  = 1u << 1;
+
 // Compute the parity bit (0 or 1) over a candidate message. The header byte
 // is passed *without* its own parity bit (i.e. version bits only); the parity
 // is set so the popcount across {version_bits, cmd, payload} is even.

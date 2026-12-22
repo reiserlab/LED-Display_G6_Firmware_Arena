@@ -227,6 +227,7 @@ void loop() {
   cmdProc.serviceLateBootBlank(); // 3e. Late boot blank + presence scan (once, retried once), after the panels' PE window
   cmdProc.serviceLedScan();   // 3g. Bench LED scan step (arena_10-10 v2 bench builds); nothing otherwise
   cmdProc.serviceInventory(); // 3f. Fingerprint one panel, if a sweep is pending and the display is idle
+  cmdProc.serviceIdentity();  // 3h. Read one page of one panel's identity, if a sweep is pending and the display is idle
   Health::loadMark(Health::LOAD_BACKGROUND);
   // net.flushResponses();       // 4a. Send queued responses over TCP
   serial.flushResponses();    // 4b. Send queued responses over USB CDC

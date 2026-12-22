@@ -1,0 +1,55 @@
+hours 5.759
+-> bench-10-10-v2/logs/range2-soak_20261221.csv, bench-10-10-v2/logs/range2-soak_20261221_readbacks.jsonl, bench-10-10-v2/logs/range2-soak_20261221_summary.json; lit panels 1-20; sensor on panel 3; seed 20261220; git 3e72dde script 5f6ceb6994fab084
+baseline: checksums ['0x3d29', '0x5790']; errors_shown [0, 1]; queue_drops [0]; scan_faults [0]
+  REF Persistent range 0: VIS 1.0814 (1.0000 of the halving), 56 % FS
+  REF Persistent range 1: VIS 0.53776 (0.9946 of the halving), 28 % FS
+  REF Persistent range 2: VIS 0.27417 (1.0142 of the halving), 38 % FS
+  REF Persistent range 3: VIS 0.13974 (1.0338 of the halving), 19 % FS
+  REF Persistent range 4: VIS 0.067809 (1.0033 of the halving), 38 % FS
+  REF pattern 1 / pattern 0 = 1.0040; level 1 x 15 / level 15 = 1.0057
+  REF Triggered: T8000_0 0.1342, T8000_1 0.06718, T8000_2 0.03321, T16000_0 0.2618, T16000_1 0.1308, T16000_2 0.06476, TB 0.0964
+  C1 after the references: 20 panels answer; pages, checksums, fault counters as the baseline; temperature 29.9 to 36.5 C
+cycle 1 00:37:48
+  C1 start of the cycle: 20 panels answer; pages, checksums, fault counters as the baseline; temperature 29.9 to 36.5 C
+  C2 first cycle ladder: range 2 x 4 / range 0 = 1.0205; range 4 x 16 = 1.0107; level 1 x 15 = 1.0085; One-shot 200 x 5 = 1.0082
+  C2 P r0 L15 1.000; P r2 L15 1.000; P r4 L15 1.000; P r0 L1 1.000; P r4 L1 1.000; O200 r0 L15 1.000; O200 r4 L15 1.000; all-off dark
+  C3 40 trials, 0 repeated and then inside the limit
+  cycle 1 took 9.9 min; trials so far 40, failures none
+cycle 2 00:47:42
+  C1 start of the cycle: 20 panels answer; pages, checksums, fault counters as the baseline; temperature 30.4 to 36.5 C
+  C2 P r0 L15 1.001; P r2 L15 0.999; P r4 L15 1.000; P r0 L1 1.000; P r4 L1 1.001; O200 r0 L15 0.993; O200 r4 L15 1.001; all-off dark
+  C3 40 trials, 0 repeated and then inside the limit
+  cycle 2 took 10.1 min; trials so far 80, failures none
+cycle 3 00:57:47
+  C1 start of the cycle: 20 panels answer; pages, checksums, fault counters as the baseline; temperature 29.9 to 36.5 C
+  C2 P r0 L15 1.002; P r2 L15 1.001; P r4 L15 1.002; P r0 L1 1.002; P r4 L1 1.003; O200 r0 L15 0.994; O200 r4 L15 1.002; all-off dark
+  C3 40 trials, 0 repeated and then inside the limit
+  cycle 3 took 9.6 min; trials so far 120, failures none
+cycle 4 01:07:20
+  C1 start of the cycle: 20 panels answer; pages, checksums, fault counters as the baseline; temperature 29.9 to 36.0 C
+  C2 P r0 L15 1.003; P r2 L15 1.001; P r4 L15 1.002; P r0 L1 1.002; P r4 L1 1.005; O200 r0 L15 0.992; O200 r4 L15 1.001; all-off dark
+  C3 40 trials, 0 repeated and then inside the limit
+  cycle 4 took 10.0 min; trials so far 160, failures none
+cycle 5 01:17:18
+  C1 start of the cycle: 20 panels answer; pages, checksums, fault counters as the baseline; temperature 30.9 to 35.6 C
+  C2 P r0 L15 0.998; P r2 L15 0.996; P r4 L15 0.998; P r0 L1 0.998; P r4 L1 1.001; O200 r0 L15 0.989; O200 r4 L15 0.997; all-off dark
+  C3 40 trials, 0 repeated and then inside the limit
+  cycle 5 took 9.2 min; trials so far 200, failures none
+cycle 6 01:26:27
+  C1 start of the cycle: 20 panels answer; pages, checksums, fault counters as the baseline; temperature 31.8 to 36.5 C
+  C2 P r0 L15 0.995; P r2 L15 0.994; P r4 L15 0.995; P r0 L1 0.995; P r4 L1 1.000; O200 r0 L15 0.986; O200 r4 L15 0.994; all-off dark
+  C3 40 trials, 0 repeated and then inside the limit
+  cycle 6 took 9.2 min; trials so far 240, failures none
+cycle 7 01:35:36
+  C1 start of the cycle: 20 panels answer; pages, checksums, fault counters as the baseline; temperature 32.3 to 36.5 C
+  C2 P r0 L15 0.995; P r2 L15 0.993; P r4 L15 0.994; P r0 L1 0.995; P r4 L1 0.998; O200 r0 L15 0.986; O200 r4 L15 0.993; all-off dark
+  C3 40 trials, 0 repeated and then inside the limit
+  cycle 7 took 9.4 min; trials so far 280, failures none
+cycle 8 01:45:00
+  C1 start of the cycle: 20 panels answer; pages, checksums, fault counters as the baseline; temperature 31.8 to 36.5 C
+  C2 P r0 L15 0.994; P r2 L15 0.993; P r4 L15 0.993; P r0 L1 0.994; P r4 L1 0.994; O200 r0 L15 0.985; O200 r4 L15 0.992; all-off dark
+  C4 One-shot 400 /s range 0 two patterns: 60 reads, first minute 0.9963 of expected, largest change 0.81 %
+  C4 transition list: 12 ordered pairs, 0 readings outside 5 %
+STOP RULE 01:58:52: Stop: panel 1 did not answer the read-back twice in a row (after the long run): 0xDC failed: status 10 b'Stop display before addressing a panel'
+shutdown procedure: arena dark, every panel answers
+cleanup done

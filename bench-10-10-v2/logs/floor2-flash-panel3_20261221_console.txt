@@ -1,0 +1,9 @@
+Mon Dec 21 07:15:25 EST 2026
+image 144792 bytes CRC 0xACB495AB, file 144824 bytes
+status 0 file CRC 0xE802A25A OK
+magic b'G6PANFW\x00' name b'v05-floor2' image CRC 0xACB495AB size 144792
+--- panel 3 attempt 1 07:15:26
+status 0 after 5.0 s: panel 3 flashed via OTA (144792 bytes) in 5.0 s (stream 681 + verify 57 + commit 2002 + boot 2259 ms, 566 pages)
+status 0 after 0.1 s: panel 3 running-app CRC=0xACB495AB expected=0xACB495AB -> MATCH (this firmware is installed)
+ok=1
+Mon Dec 21 07:15:32 EST 2026

@@ -1,0 +1,55 @@
+-> bench-10-10-v2/logs/dim-arena_20261220_run2.csv
+dim panels [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]: image matches the SD card, page 0 mode 1, (flags & 0xC1) == 0x01, tables [(7700, 9900, 16100, 11300)]
+counters at the start (drops, errors shown, frames skipped, scan faults): 1:(0, 0, 0, 0) 2:(0, 0, 0, 0) 3:(0, 0, 0, 0) 4:(0, 0, 0, 0) 5:(0, 0, 0, 0) 6:(0, 0, 0, 0) 7:(0, 0, 0, 0) 8:(0, 0, 0, 0) 9:(0, 0, 0, 0) 10:(0, 0, 0, 0) 11:(0, 38, 0, 0) 12:(0, 38, 0, 0) 13:(0, 38, 0, 0) 14:(0, 38, 0, 0) 15:(0, 38, 0, 0) 16:(0, 38, 0, 0) 17:(0, 38, 0, 0) 18:(0, 38, 0, 0) 19:(0, 38, 0, 0) 20:(0, 38, 0, 0)
+A1   one 0x31 lvl 15 duty 255  7700 9900 16100 11300 VIS      0.8437           N/1.0  gain 32 x 356 ms, 14.7 % FS  +184 mA
+A1   one 0x31 lvl  1 duty 255  7700 9900 16100 11300 VIS     0.05656          N/14.9  gain 32 x 2847 ms, 7.9 % FS  +76 mA
+     A1 counters, all 20 panels: unchanged
+A2   one 0x35 lvl 15 duty 255            53 40 53 33 VIS     0.02227          N/37.9  gain 32 x 2847 ms, 3.1 % FS  +81 mA
+A2   one 0x35 lvl  1 duty 255            53 40 53 33 VIS    0.001464         N/576.4  gain 32 x 2847 ms, 0.2 % FS  +68 mA
+     A2 counters, all 20 panels: unchanged
+A3   set 0x31 lvl  1 duty 255  7700 9900 16100 11300 VIS      0.1143           N/7.4  gain 32 x 2847 ms, 15.9 % FS  +154 mA
+     s from A3 = 1.0211
+     A3 counters, all 20 panels: unchanged
+A4   set 0x35 lvl 15 duty 255            53 40 53 33 VIS     0.04512          N/18.7  x1.002 of expected  gain 32 x 2847 ms, 6.3 % FS  +212 mA
+A4   set 0x35 lvl  1 duty 255            53 40 53 33 VIS    0.002957         N/285.4  x0.999 of expected  gain 32 x 2847 ms, 0.4 % FS  +78 mA
+     s from A4: level 15 1.0258, level 1 1.0200  (A3: 1.0211)
+     A4 counters, all 20 panels: unchanged
+     dim table (73, 67, 93, 60) set and read back on panels [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+A5   one 0x35 lvl 15 duty 255            73 67 93 60 VIS     0.05527          N/15.3  gain 32 x 2847 ms, 7.7 % FS  +84 mA
+A5   one 0x35 lvl  1 duty 255            73 67 93 60 VIS    0.003677         N/229.4  gain 32 x 2847 ms, 0.5 % FS  +68 mA
+A5   set 0x35 lvl 15 duty 255            73 67 93 60 VIS      0.1117           N/7.6  x1.000 of expected  gain 32 x 2847 ms, 15.6 % FS  +242 mA
+A5   set 0x35 lvl  1 duty 255            73 67 93 60 VIS    0.007421         N/113.7  x0.998 of expected  gain 32 x 2847 ms, 1.0 % FS  +80 mA
+     s from A5: level 15 1.0209, level 1 1.0179
+     A5 counters, all 20 panels: unchanged
+A6   set 0x34 lvl 15 duty 255            73 67 93 60 VIS     0.02323          N/36.3  x1.005 of expected  gain 128 x 2847 ms, 12.9 % FS  +142 mA
+A6   set 0x34 lvl  1 duty 255            73 67 93 60 VIS     0.00154         N/548.0  x1.003 of expected  gain 128 x 2847 ms, 0.9 % FS  +109 mA
+     A6 counters, all 20 panels: unchanged
+A7   set 0x35 lvl 15 duty 128            73 67 93 60 VIS      0.0563          N/15.0  x1.004 of expected  gain 128 x 2847 ms, 31.3 % FS  +152 mA
+A7   set 0x35 lvl 15 duty  53            73 67 93 60 VIS     0.02336          N/36.1  x1.006 of expected  gain 128 x 2847 ms, 13.0 % FS  +101 mA
+     A7 counters, all 20 panels: unchanged
+A8   set 0x36 lvl 15 duty 255            73 67 93 60 VIS   -1.83e-06  dark (-2.2e-06 N)  gain 128 x 2847 ms, 0.0 % FS  +70 mA  [trigger 8000 Hz on Digital IO 2]
+A8   set 0x37 lvl 15 duty 255            73 67 93 60 VIS           0  dark (0.0e+00 N)  gain 128 x 2847 ms, 0.0 % FS  +76 mA  [trigger 8000 Hz on Digital IO 2]
+     A8 counters, all 20 panels: unchanged
+A9n  set 0x30 lvl  1 duty 255  7700 9900 16100 11300 VIS     0.02385          N/35.4  x1.008 of expected  gain 128 x 2847 ms, 13.3 % FS  +126 mA  [One-shot reference for A9]
+A9   alternating 0x30 level 1 / 0x34 level 15, One-shot 200 Hz: 1998 frames in 10.0 s = 199 /s; VIS 0.0236 = N/35.8, x1.003 of expected (half of A9n plus half of A6 level 15)
+     A9 counters, all 20 panels: unchanged
+     A10n counters, all 20 panels: unchanged
+A10n grating 0x30 family levels 1/0, One-shot at 200 Hz: 2000 frames sent in 10.00 s = 200 /s (7 late); panel messages over the step (not a count of frames shown): dim panels 2005..2005
+     A10d counters, all 20 panels: unchanged
+A10d grating 0x34 family levels 15/0, One-shot at 200 Hz: 2000 frames sent in 10.00 s = 200 /s (5 late); panel messages over the step (not a count of frames shown): dim panels 2005..2005
+R1   one 0x35 lvl 15 duty 128            73 67 93 60 VIS     0.02784          N/30.3  x1.003 of expected  gain 128 x 2847 ms, 15.5 % FS  +75 mA
+R1   one 0x35 lvl  1 duty 128            73 67 93 60 VIS    0.001845         N/457.2  x1.000 of expected  gain 128 x 2847 ms, 1.0 % FS  +67 mA
+R1   one 0x35 lvl 15 duty  53            73 67 93 60 VIS     0.01157          N/72.9  x1.007 of expected  gain 128 x 2847 ms, 6.4 % FS  +71 mA
+R1   one 0x35 lvl  1 duty  53            73 67 93 60 VIS    0.000773        N/1091.4  x1.011 of expected  gain 128 x 2847 ms, 0.4 % FS  +66 mA
+     R1 counters, all 20 panels: unchanged
+     dim table (53, 40, 53, 33) set and read back on panels [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+R2   one 0x34 lvl 15 duty 255            53 40 53 33 VIS    0.004636         N/182.0  x1.006 of expected  gain 128 x 2847 ms, 2.6 % FS  +109 mA
+R2   one 0x34 lvl  1 duty 255            53 40 53 33 VIS   0.0003019        N/2794.8  x0.997 of expected  gain 128 x 2847 ms, 0.2 % FS  +107 mA
+     R2 counters, all 20 panels: unchanged
+R3   one 0x31 lvl  4 duty 255  7700 9900 16100 11300 VIS      0.2287           N/3.7  x1.017 of expected  gain 32 x 2847 ms, 31.8 % FS  +99 mA
+R3   one 0x31 lvl  2 duty 255  7700 9900 16100 11300 VIS      0.1147           N/7.4  x1.020 of expected  gain 32 x 2847 ms, 15.9 % FS  +83 mA
+R3   one 0x31 lvl  1 duty 255  7700 9900 16100 11300 VIS     0.05659          N/14.9  x1.006 of expected  gain 32 x 2847 ms, 7.9 % FS  +75 mA
+     R3 counters, all 20 panels: unchanged
+counters at the end:   1:(0, 0, 0, 0) 2:(0, 0, 0, 0) 3:(0, 0, 0, 0) 4:(0, 0, 0, 0) 5:(0, 0, 0, 0) 6:(0, 0, 0, 0) 7:(0, 0, 0, 0) 8:(0, 0, 0, 0) 9:(0, 0, 0, 0) 10:(0, 0, 0, 0) 11:(0, 38, 0, 0) 12:(0, 38, 0, 0) 13:(0, 38, 0, 0) 14:(0, 38, 0, 0) 15:(0, 38, 0, 0) 16:(0, 38, 0, 0) 17:(0, 38, 0, 0) 18:(0, 38, 0, 0) 19:(0, 38, 0, 0) 20:(0, 38, 0, 0)
+over the run: no counter changed on any panel
+panels [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]: dim table (53, 40, 53, 33), scan mode 1 with the starting table; display stopped

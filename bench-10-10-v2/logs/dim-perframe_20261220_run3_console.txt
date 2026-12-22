@@ -1,0 +1,56 @@
+-> bench-10-10-v2/logs/dim-perframe_20261220_run3.csv
+P0   page 0: scan mode 1, table (7700, 9900, 16100, 11300), flags 0x09
+     diagnostics: PanelDiag(status=0, format=1, temp_avg_c=28.1, temp_last_c=28.1, samples=28854, msg_count=1027841, queue_drops=0, errors_shown=0, frames_skipped=0, sample_us_max=14, scan_faults=0)
+P1   0x31 lvl 15 duty 255  7700 9900 16100 11300 VIS      0.8435           N/1.0  gain 32 x 356 ms, 14.7 % FS
+P1   0x31 lvl  1 duty 255  7700 9900 16100 11300 VIS     0.05655          N/14.9  x1.006 of expected  gain 32 x 2847 ms, 7.9 % FS
+P2   0x35 lvl 15 duty 255            53 40 53 33 VIS     0.02226          N/37.9  gain 32 x 2847 ms, 3.1 % FS
+P2   0x35 lvl 12 duty 255            53 40 53 33 VIS     0.01786          N/47.2  x1.003 of expected  gain 32 x 2847 ms, 2.5 % FS
+P2   0x35 lvl  8 duty 255            53 40 53 33 VIS     0.01194          N/70.6  x1.006 of expected  gain 32 x 2847 ms, 1.7 % FS
+P2   0x35 lvl  4 duty 255            53 40 53 33 VIS    0.005972         N/141.2  x1.006 of expected  gain 32 x 2847 ms, 0.8 % FS
+P2   0x35 lvl  2 duty 255            53 40 53 33 VIS    0.002971         N/283.9  x1.001 of expected  gain 32 x 2847 ms, 0.4 % FS
+P2   0x35 lvl  1 duty 255            53 40 53 33 VIS    0.001464         N/576.3  x0.986 of expected  gain 32 x 2847 ms, 0.2 % FS
+P3   0x31 lvl 15 duty 255  7700 9900 16100 11300 VIS      0.8418           N/1.0  x0.998 of expected  gain 32 x 712 ms, 29.3 % FS  [no table command between P2 and P3]
+P4   0x35 lvl 15 duty 255            53 40 53 33 VIS     0.02222          N/38.0  x0.998 of expected  gain 32 x 2847 ms, 3.1 % FS
+P5   0x35 lvl 15 duty 255            33 33 33 33 VIS     0.01182          N/71.4  gain 32 x 2847 ms, 1.9 % FS
+P5   0x35 lvl  1 duty 255            33 33 33 33 VIS   0.0007575        N/1113.6  x0.961 of expected  gain 32 x 2847 ms, 0.1 % FS
+P6   0x31 lvl 15 duty 255  7700 9900 16100 11300 VIS      0.8408           N/1.0  x0.997 of expected  gain 32 x 712 ms, 29.2 % FS  [dim table loaded]
+P7   0x35 lvl 15 duty 128            33 33 33 33 VIS    0.005957         N/141.6  x1.004 of expected  gain 128 x 2847 ms, 3.9 % FS
+P7   0x35 lvl 15 duty  53            33 33 33 33 VIS    0.002486         N/339.2  x1.012 of expected  gain 128 x 2847 ms, 1.6 % FS
+P8   0x34 lvl 15 duty 255            33 33 33 33 VIS    0.002459         N/343.0  x1.006 of expected  gain 128 x 2847 ms, 1.6 % FS
+P8   0x34 lvl  1 duty 255            33 33 33 33 VIS   0.0001564        N/5392.1  x0.954 of expected  gain 128 x 2847 ms, 0.1 % FS
+     P8 counters (drops, errors shown, frames skipped, scan faults): (0, 0, 0, 0) -> (0, 0, 0, 0)  unchanged
+P9a  0x32 lvl 15 duty 255  7700 9900 16100 11300 VIS      0.1176           N/7.2  gain 128 x 2847 ms, 65.4 % FS  [control, trigger 8000 Hz on Digital IO 2]
+P9a  0x33 lvl 15 duty 255  7700 9900 16100 11300 VIS      0.5862           N/1.4  gain 32 x 1068 ms, 30.7 % FS  [control, trigger 8000 Hz on Digital IO 2]
+P9b  0x36 lvl 15 duty 255            33 33 33 33 VIS           0  dark (0.0e+00 N)  gain 128 x 2847 ms, 0.0 % FS  [trigger 8000 Hz on Digital IO 2]
+P9b  0x37 lvl 15 duty 255            33 33 33 33 VIS           0  dark (0.0e+00 N)  gain 128 x 2847 ms, 0.0 % FS  [trigger 8000 Hz on Digital IO 2]
+     P9 counters: (0, 0, 0, 0) -> (0, 0, 0, 0)  unchanged
+P10  0x35 lvl 15 duty 255            53 40 53 33 VIS     0.02223          N/37.9  x0.999 of expected  gain 32 x 2847 ms, 3.1 % FS
+M    0x35 lvl 15 duty 255            73 67 93 60 VIS     0.05518          N/15.3  gain 32 x 2847 ms, 7.7 % FS
+M    0x35 lvl  8 duty 255            73 67 93 60 VIS     0.02955          N/28.5  x1.004 of expected  gain 32 x 2847 ms, 4.1 % FS
+M    0x35 lvl  4 duty 255            73 67 93 60 VIS      0.0148          N/57.0  x1.006 of expected  gain 32 x 2847 ms, 2.1 % FS
+M    0x35 lvl  2 duty 255            73 67 93 60 VIS    0.007381         N/114.3  x1.003 of expected  gain 32 x 2847 ms, 1.0 % FS
+M    0x35 lvl  1 duty 255            73 67 93 60 VIS    0.003674         N/229.6  x0.999 of expected  gain 32 x 2847 ms, 0.5 % FS
+M    0x34 lvl 15 duty 255            73 67 93 60 VIS      0.0115          N/73.3  x1.007 of expected  gain 128 x 2847 ms, 6.4 % FS
+M    0x34 lvl  1 duty 255            73 67 93 60 VIS   0.0007602        N/1109.6  x0.991 of expected  gain 128 x 2847 ms, 0.4 % FS
+L    0x35 lvl 15 duty 255            73 67 93 60 VIS     0.02843          N/29.7  x1.030 of expected  gain 32 x 2847 ms, 4.0 % FS  [lit where (row // 2 + column // 4) % 2 == 0]
+L    0x35 lvl 15 duty 255            73 67 93 60 VIS     0.02845          N/29.6  x1.031 of expected  gain 32 x 2847 ms, 4.0 % FS  [lit where (row // 2 + column // 4) % 2 == 1]
+K1v  0x31 lvl 15 duty 255             7700 0 0 0 VIS       0.171           N/4.9  gain 32 x 712 ms, 25.1 % FS
+K1b  0x31 lvl 15 duty 255             0 9900 0 0 VIS      0.2071           N/4.1  gain 32 x 712 ms, 15.3 % FS
+K1g  0x31 lvl 15 duty 255            0 0 16100 0 VIS      0.2333           N/3.6  gain 32 x 712 ms, 12.9 % FS
+K1y  0x31 lvl 15 duty 255            0 0 0 11300 VIS      0.2318           N/3.6  gain 32 x 712 ms, 17.4 % FS
+K2v  0x35 lvl 15 duty 255               53 0 0 0 VIS     0.00505         N/167.0  gain 32 x 2847 ms, 2.9 % FS
+K2b  0x35 lvl 15 duty 255               0 40 0 0 VIS    0.005017         N/168.1  gain 32 x 2847 ms, 1.5 % FS
+K2g  0x35 lvl 15 duty 255               0 0 53 0 VIS    0.006184         N/136.4  gain 32 x 2847 ms, 1.4 % FS
+K2y  0x35 lvl 15 duty 255               0 0 0 33 VIS    0.006554         N/128.7  gain 32 x 2847 ms, 2.0 % FS
+K3v  0x35 lvl 15 duty 255               73 0 0 0 VIS     0.01177          N/71.7  gain 32 x 2847 ms, 6.9 % FS
+K3b  0x35 lvl 15 duty 255               0 67 0 0 VIS     0.01345          N/62.7  gain 32 x 2847 ms, 3.9 % FS
+K3g  0x35 lvl 15 duty 255               0 0 93 0 VIS     0.01581          N/53.4  gain 32 x 2847 ms, 3.5 % FS
+K3y  0x35 lvl 15 duty 255               0 0 0 60 VIS     0.01502          N/56.2  gain 32 x 2847 ms, 4.5 % FS
+     K2 / K1 per LED type (default dim table): violet 0.0295, blue 0.0242, green 0.0265, yellow 0.0283
+     K3 / K1 per LED type (73 67 93 60):       violet 0.0688, blue 0.0649, green 0.0678, yellow 0.0648
+     sum of K1 / N = 1.000, sum of K2 / P2 = 1.024, sum of K3 / M = 1.016
+dark minus dark, gain 32 x 2847 ms: mean +0, sd 0  = N / inf
+dark minus dark, gain 128 x 2847 ms: mean +1.52e-07, sd 3.73e-07  = N / 2258547
+diagnostics at the end: PanelDiag(status=0, format=1, temp_avg_c=27.6, temp_last_c=27.6, samples=36094, msg_count=1305256, queue_drops=0, errors_shown=0, frames_skipped=0, sample_us_max=14, scan_faults=0)
+counters over the run: (0, 0, 0, 0) -> (0, 0, 0, 0)
+panel 3: dim table (53, 40, 53, 33), scan mode 1, table (7700, 9900, 16100, 11300); display stopped
