@@ -793,8 +793,8 @@ hardware), `tests/test_panel_reply.py`.
 
 Bytes 4-5 of a panel's normal 5-byte reply can carry a 16-bit message from the
 panel (`src/PanelTail.h`; spec `panel-reply-tail-spec-2026-12-14.md`, draft 2,
-not yet in the protocol documents). No released panel firmware sends it yet:
-those panels send `00 00`, which means "no message".
+not yet in the protocol documents). Panel firmware `panel-fw-v1.4.0` and
+later sends it. Older panel firmware sends `00 00`, which means "no message".
 
 | Bits of `(byte4 << 8) \| byte5` | Field |
 |---|---|
