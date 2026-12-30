@@ -111,14 +111,21 @@
 //         (dispatch→SPI latency: excludes USB/host queueing); superseded = frames
 //         loaded into frame_buf_ but replaced before any transfer since the last
 //         FRAME record (0 = every load was shown); flags bit0 = frame came from
-//         an SD read, bit1 = the pattern file is contiguous (O(1) seek path).
+//         an SD read, bit1 = the pattern file is contiguous (O(1) seek path),
+//         bit2 = open-loop playback read the frame ahead of time (metronome
+//         builds): sd_load_us is that earlier read and is not a part of
+//         req_age_us, which then holds the copy, the patches and the wait for
+//         the frame boundary.
 //         Ring layout version 2 (kVersion): a ring written by a 20 B-FRAME build
 //         is re-initialised at boot instead of being truncated by repairChain.
 //   STATE (type 3, 14 B): kind u8 @10, code u8 @11, arg u16 @12
 //         kind 1 boot          code = reset_cause & 0xFF, arg = prev breadcrumb op << 8 | prev_valid
 //         kind 2 state_change  code = new ArenaState, arg = pattern_id
 //         kind 3 error_glyph   code = CE code, arg = 0
-//         kind 4 sd_slow       code = 0, arg = readFrame µs / 100 (when > 20 ms)
+//         kind 4 sd_slow       code = phase | 0x80 when the read failed, arg = readFrame µs / 100
+//                              (when > kSdSlowThresholdUs, 10 ms)
+//                              (metronome builds: also for a read ahead of time that failed,
+//                              whatever it took; code bit 7 = the read failed)
 //         kind 5 ring_overrun  code = 0: arg = records evicted since the last marker
 //                              code = 0xFF: ring disabled, heap collision (arg 0)
 //         kind 6 telemetry     code = SET_TELEMETRY flags, arg = rate (records/s)
@@ -142,6 +149,9 @@
 //         kind 13 sd_reads     at pattern close / re-open: reads = arg << code (binary shift so a 360k-read
 //                              trial fits) — readFrame calls while that pattern was open; the host cannot
 //                              derive it once same-index SET_FRAME_POSITIONs skip the SD read
+//                              (open-loop playback reads the next frame ahead of time, so the count
+//                              can be higher than the frames shown: by one for a display that was
+//                              stopped after that read)
 //         kind 14 sd_reads_ckpt every 30 000 reads while a pattern is open: cumulative reads so far = arg << code
 //                              (a lower bound of the final count if the run dies before kind 13)
 //         kind 15 dio_edge     see StateKind below
@@ -243,6 +253,7 @@ constexpr uint8_t kSdSlowErrorFlag  = 0x80;
 // FRAME flags byte.
 constexpr uint8_t kFrameFlagSdRead     = 0x01;  // frame_buf_ was filled by readFrame
 constexpr uint8_t kFrameFlagContiguous = 0x02;  // the open pattern file is contiguous (O(1) seek path)
+constexpr uint8_t kFrameFlagReadAhead  = 0x04;  // open-loop playback read the frame ahead of time: sd_load_us lies before req_age_us began
 constexpr uint8_t kOverrunCodeEvicted       = 0x00;
 constexpr uint8_t kOverrunCodeHeapCollision = 0xFF;
 constexpr uint8_t kSyntheticCmd             = 0xFE;

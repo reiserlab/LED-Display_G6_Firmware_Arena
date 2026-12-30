@@ -57,6 +57,7 @@ SD_SLOW_PHASE_NAMES = {0: "unknown", 1: "seek", 2: "body", 3: "tail"}   # sd_slo
 SD_SLOW_ERROR_FLAG = 0x80
 FRAME_FLAG_SD_READ = 0x01
 FRAME_FLAG_CONTIGUOUS = 0x02
+FRAME_FLAG_READ_AHEAD = 0x04   # open-loop playback read the frame ahead of time: sd_load_us is not part of req_age_us
 STATE_KIND_NAMES = {
     ST_BOOT: "boot",
     ST_STATE_CHANGE: "state_change",
@@ -191,7 +192,8 @@ def _decode_payload(rtype: int, body: bytes) -> dict[str, Any]:
             req_age_us, superseded, flags = struct.unpack_from("<IBB", body, 10)
             d.update({"req_age_us": req_age_us, "superseded": superseded, "flags": flags,
                       "sd_read": bool(flags & FRAME_FLAG_SD_READ),
-                      "contiguous": bool(flags & FRAME_FLAG_CONTIGUOUS)})
+                      "contiguous": bool(flags & FRAME_FLAG_CONTIGUOUS),
+                      "read_ahead": bool(flags & FRAME_FLAG_READ_AHEAD)})
         if len(body) > 16:
             d["extra"] = body[16:].hex()
         return d

@@ -30,6 +30,8 @@ from .commands import (
     SET_FRAME_POSITION_CMD,
     STOP_DISPLAY_CMD,
     TRIAL_PARAMS_CMD,
+    FEATURE_MODES_METRONOME,
+    controller_features,
 )
 
 # Payload layout — mirrors CommandProcessor::handleGetHealth() (all LE).
@@ -347,5 +349,67 @@ def test_cmd70_count_increments_per_set_frame_position(transport, pat):
         assert again.cmd70_count - after.cmd70_count == 3
         assert again.sd_reads == after.sd_reads, "a repeated index must not touch the SD card"
         assert again.cur_frame == n % frame_count
+    finally:
+        transport.command(STOP_DISPLAY_CMD)
+
+
+def test_frame_read_ahead_is_for_the_playback_step_only(transport, pat):
+    """Open-loop playback reads the frame that is due next ahead of time (metronome builds). That
+    copy is for the playback's own next step: a 0x70 for the same frame reads the card, and so
+    does a 0x70 after Stop. A metronome build (feature bit 15) must have read ahead before that;
+    a blocking build has no read-ahead and the same counts hold without it."""
+    st, _, info, _ = transport.command(GET_CONTROLLER_INFO_CMD)
+    assert st == 0
+    reads_at_start = 2 if controller_features(info) & (1 << FEATURE_MODES_METRONOME) else 1
+    st, _, payload, _ = transport.command(GET_PATTERN_INFO_CMD, struct.pack("<H", pat))
+    assert st == 0, "GET_PATTERN_INFO failed"
+    frame_count = struct.unpack_from("<H", bytes(payload))[0]
+    if frame_count < 4:
+        pytest.skip(f"--pat has only {frame_count} frame(s); need >= 4")
+    # Open loop at 2 frames/s from frame 0: frame 1 is due after 500 ms and is read ahead at once.
+    slow = bytes([2]) + struct.pack("<HhHhH", pat, 2, 0, 0, 0)
+    try:
+        start = read_health(transport)
+        st, _, _, _ = transport.command(TRIAL_PARAMS_CMD, slow, timeout=10.0)
+        assert st == 0, "TRIAL_PARAMS (mode 2) failed"
+        time.sleep(0.15)
+        before = read_health(transport)
+        assert before.cur_frame == 0, "the playback stepped already: the host was too slow for this test"
+        assert before.sd_reads - start.sd_reads == reads_at_start, \
+            "frame 0, and on a metronome build frame 1 read ahead"
+        st, _, _, _ = transport.command(SET_FRAME_POSITION_CMD, struct.pack("<H", 1))
+        assert st == 0
+        after = read_health(transport)
+        assert after.cur_frame == 1
+        assert after.sd_reads - before.sd_reads == 1, "0x70 for the frame that was read ahead must read the card itself"
+
+        # The same after Stop: the pattern stays open, the copy must not.
+        start = read_health(transport)
+        st, _, _, _ = transport.command(TRIAL_PARAMS_CMD, slow, timeout=10.0)
+        assert st == 0
+        time.sleep(0.15)
+        st, _, _, _ = transport.command(STOP_DISPLAY_CMD)
+        assert st == 0, "Stop failed"
+        before = read_health(transport)
+        assert before.state == STATE_ALL_OFF, "Stop did not end the display"
+        assert before.sd_reads - start.sd_reads == reads_at_start, "frame 0 again, and frame 1 read ahead"
+        st, _, _, _ = transport.command(SET_FRAME_POSITION_CMD, struct.pack("<H", 1))
+        assert st == 0
+        after = read_health(transport)
+        assert after.sd_reads - before.sd_reads == 1, "0x70 after Stop must read the card, not a copy from the stopped playback"
+        assert after.sd_err == 0
+
+        # The playback itself takes the copy: a timed trial of 20 frames (100 frames/s, 200 ms) that
+        # ends by itself reads 20 frames, each once, or one more (a read ahead that the end of the
+        # trial left unused). Read every frame twice and this would be near 40.
+        transport.command(STOP_DISPLAY_CMD)
+        start = read_health(transport)
+        st, _, _, _ = transport.command(TRIAL_PARAMS_CMD, bytes([2]) + struct.pack("<HhHhH", pat, 100, 0, 0, 20),
+                                        timeout=10.0)
+        assert st == 0
+        time.sleep(0.5)
+        end = read_health(transport)
+        assert end.state == STATE_ALL_OFF, "the timed trial did not end by itself"
+        assert 19 <= end.sd_reads - start.sd_reads <= 21, "one card read per frame shown"
     finally:
         transport.command(STOP_DISPLAY_CMD)

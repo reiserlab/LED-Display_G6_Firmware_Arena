@@ -121,6 +121,10 @@ class SdManager {
   uint8_t openPattern(uint16_t pattern_id);
   const PatternInfo &info() const { return info_; }
   bool patternOpen() const { return file_open_; }
+  // Counts the pattern files opened since the start. A frame read ahead of time
+  // (CommandProcessor, open-loop playback) is used only when the file it came
+  // from is still the open one.
+  uint32_t openSerial() const { return open_serial_; }
   // Rows and columns of the last pattern header openPattern() looked at: what
   // a CE_ARENA_MISMATCH refusal names (0 x 0 before any header was read).
   uint8_t lastHeaderRows() const { return refused_rows_; }
@@ -193,6 +197,7 @@ class SdManager {
 
   FsFile   file_;              // SdFat handle (not the Teensy File wrapper): contiguousRange/seekSet
   bool     file_open_ = false;
+  uint32_t open_serial_ = 0;   // openSerial()
   bool     contiguous_ = false;  // FILE_FLAG_CONTIGUOUS set by contiguousRange() at open
   bool     legacy_seek_ = false; // diag request: do not call contiguousRange() at the next open
   bool     applied_legacy_seek_ = false;  // what the currently open file was opened with

@@ -3346,9 +3346,11 @@ void CommandProcessor::handlePresented(const SpiManager::Presented &pr) {
     // First frame of a pattern display. The frame clock of the sender started
     // with it, so every later frame boundary is a whole number of refresh
     // periods after t_us. The playback clock (serviceOpenLoop) is set half a
-    // refresh period ahead of those boundaries: the next frame is then read
-    // from the SD card (0.3 to 0.6 ms) and handed over before the boundary
-    // it is due at. With the clock left at the trial start, which lies just
+    // refresh period ahead of those boundaries: the next frame, read from the
+    // SD card ahead of time (readAhead), is then patched and handed over
+    // (about 0.2 ms) before the boundary it is due at; a frame that was not
+    // read ahead is read then (0.5 to 1.2 ms for the largest frame, which the
+    // half period does not always hold). With the clock left at the trial start, which lies just
     // before the first presentation, every read ended just after its
     // boundary: the first frame went out twice, every later frame one
     // refresh period late, and the last frame of a timed trial not at all.
@@ -3677,7 +3679,14 @@ void CommandProcessor::serviceOpenLoop() {
                                              : (uint32_t)frame_rate_hz_;
   uint32_t period_us = microseconds_per_second / rate_hz;
   uint32_t now = micros();
+#ifdef PERF_ASYNC_FRAME
+  if ((now - last_advance_us_) < period_us) {
+    readAhead(period_us);
+    return;
+  }
+#else
   if ((now - last_advance_us_) < period_us) return;
+#endif
 #ifdef PERF_ASYNC_FRAME
   // A timed trial that ends before the next frame boundary (half a refresh
   // period from here, see handlePresented): a frame read now would never go
@@ -3709,8 +3718,54 @@ void CommandProcessor::serviceOpenLoop() {
   idx %= (int32_t)frame_count_;
   if (idx < 0) idx += (int32_t)frame_count_;
   cur_frame_index_ = (uint16_t)idx;
-  loadFrame(cur_frame_index_);
+  loadFrame(cur_frame_index_, true);
 }
+
+#ifdef PERF_ASYNC_FRAME
+// Open-loop playback: read the frame that is due next while there is time.
+//
+// The playback clock asks for a frame half a refresh period before the frame
+// boundary it is due at (handlePresented): 1.25 ms at 400 frames/s. A read of
+// a 16-level frame of 40 panels takes 0.46 ms when it follows the last one in
+// the file and 0.85 to 1.2 ms when it does not (the wrap of the pattern, and
+// every frame of a pattern played backwards); with the patches and the
+// hand-over that was more than the 1.25 ms, and the frame went out one
+// refresh period late (bench 2026-12-30, debug/overnight-test-results-
+// 2026-12-30.md, finding 9). So the read is done here, in the main loop
+// passes between two steps of the clock, into a buffer of its own; at the
+// step loadFrame() copies it, and what is left there is the patches, the
+// frame-number output and the hand-over (about 0.2 ms). Only that step takes
+// the copy: a 0x70, a new trial or any other load reads the card itself, and
+// Stop or any other display drops the copy (invalidateFrameBuf).
+//
+// One try per frame. A read that failed leaves a STATE sd_slow record with
+// the error flag; the step then reads the frame itself and reports an error
+// as before (a step that is for another frame, after a stall, reads that
+// one). Not while the frame in frame_buf_
+// still waits to be handed to the send (the read would hold that up), and not
+// for a frame the step would not load because a timed trial ends first: the
+// step's own rule, on the nominal time of the step. (At a frame rate that
+// does not divide the refresh rate that rule lets one frame too many be
+// loaded, here as there: a read that is not shown.)
+void CommandProcessor::readAhead(uint32_t period_us) {
+  if (ahead_state_ != kAheadNone || !frame_buf_is_frame_ || frame_dirty_) return;
+  if (trial_end_ms_ != 0 && refresh_rate_hz_ > 0 &&
+      (int32_t)(trial_end_us_ - (last_advance_us_ + period_us)) <
+          (int32_t)((microseconds_per_second / 2u) / refresh_rate_hz_)) {
+    return;
+  }
+  int32_t idx = (int32_t)cur_frame_index_ + (frame_rate_hz_ > 0 ? 1 : -1);
+  if (idx >= (int32_t)frame_count_) idx = 0;
+  if (idx < 0) idx = (int32_t)frame_count_ - 1;
+  uint32_t t_sd = 0;
+  const uint8_t err = readFrameCounted((uint16_t)idx, ahead_buf_, sizeof(ahead_buf_), t_sd, true);
+  ahead_state_  = (err == CE_NONE) ? kAheadReady : kAheadFailed;
+  ahead_index_  = (uint16_t)idx;
+  ahead_serial_ = sd_.openSerial();
+  ahead_generation_ = sd_.generation();
+  ahead_sd_us_  = t_sd;
+}
+#endif
 
 // ── per-board analog-input calibration (F2) ───────────────────────────────────
 
@@ -4186,6 +4241,9 @@ void CommandProcessor::dropFrameCache() {
 
 void CommandProcessor::invalidateFrameBuf() {
   noteBufferReplaced();
+#ifdef PERF_ASYNC_FRAME
+  ahead_state_ = kAheadNone;   // the frame read ahead belonged to the display that ends here
+#endif
   frame_buf_is_frame_ = false;
   sd_cache_ok_ = false;
   frame_src_flags_ = 0;
@@ -4217,18 +4275,11 @@ const char *CommandProcessor::loadFailedText(const char *command) {
   return text;
 }
 
-bool CommandProcessor::loadFrame(uint16_t frame_index) {
-  // Request/decision time of the frame about to be loaded: the 0x70 dispatch
-  // when handleSetFramePosition asked for it, else now (Mode 2/4 decided here).
-  noteBufferReplaced();  // counts the previous SD frame when it never reached the panels
-  frame_req_us_ = pending_req_valid_ ? pending_req_us_ : micros();
-  pending_req_valid_ = false;
-  frame_buf_is_frame_ = false;  // being overwritten; set again below on success
-  frame_src_flags_ = 0;
+uint8_t CommandProcessor::readFrameCounted(uint16_t frame_index, uint8_t *dest, size_t dest_cap, uint32_t &t_sd, bool ahead) {
   // Health (#50): breadcrumb + readFrame timing. Only caller of readFrame.
   Health::mark(Health::OP_SD_READ);
-  uint32_t t_sd = micros();
-  uint8_t err = sd_.readFrame(frame_index, frame_buf_, sizeof(frame_buf_));
+  t_sd = micros();
+  uint8_t err = sd_.readFrame(frame_index, dest, dest_cap);
   t_sd = micros() - t_sd;
   Health::clear();
   ++Health::stats.sd_reads;
@@ -4243,8 +4294,9 @@ bool CommandProcessor::loadFrame(uint16_t frame_index) {
     Telemetry::state(Telemetry::ST_SD_READS_CKPT, shift, (uint16_t)v);  // own kind: kind 13 keeps its meaning
   }
   if (t_sd > Health::stats.sd_read_max_us) Health::stats.sd_read_max_us = t_sd;
-  Health::stats.last_sd_read_us = t_sd;  // -> telemetry FRAME.sd_load_us
-  if (t_sd > Telemetry::kSdSlowThresholdUs) {
+  // A read ahead that failed is recorded whatever it took: the step reads the
+  // frame again, and when that works nothing else would show the failure.
+  if (t_sd > Telemetry::kSdSlowThresholdUs || (ahead && err != CE_NONE)) {
     // Attribute the stall to the slowest phase of the read (seek = FAT walk /
     // O(1); body = data sectors incl. the CMD18 restart; tail = CRC trailer),
     // then the card's error context: did SdFat see an error / retry, or did
@@ -4262,6 +4314,39 @@ bool CommandProcessor::loadFrame(uint16_t frame_index) {
     Telemetry::state(Telemetry::ST_SD_SLOW_CTX, sd_.cardErrorCode(),
                      (uint16_t)(sd_.cardErrorData() >> 16));
   }
+  return err;
+}
+
+bool CommandProcessor::loadFrame(uint16_t frame_index, bool playback_step) {
+  // Request/decision time of the frame about to be loaded: the 0x70 dispatch
+  // when handleSetFramePosition asked for it, else now (Mode 2/4 decided here).
+  noteBufferReplaced();  // counts the previous SD frame when it never reached the panels
+  frame_req_us_ = pending_req_valid_ ? pending_req_us_ : micros();
+  pending_req_valid_ = false;
+  frame_buf_is_frame_ = false;  // being overwritten; set again below on success
+  frame_src_flags_ = 0;
+  uint32_t t_sd = 0;
+  uint8_t err = CE_NONE;
+#ifdef PERF_ASYNC_FRAME
+  // Open-loop playback read this frame ahead of time (readAhead): the same
+  // bytes of the same open file, without the card in the time between the
+  // playback clock and the frame boundary. Taken by that playback's own step
+  // only, and only while the file and the pattern list are what they were.
+  const uint32_t ahead_bytes = (uint32_t)stream_frame_prefix_byte_count
+                               + (uint32_t)sd_.info().sent_panels * sd_.info().block_size;
+  const bool ahead = playback_step && ahead_state_ == kAheadReady && ahead_index_ == frame_index &&
+                     sd_.patternOpen() && ahead_serial_ == sd_.openSerial() &&
+                     ahead_generation_ == sd_.generation() && ahead_bytes <= sizeof(frame_buf_);
+  ahead_state_ = kAheadNone;
+  if (ahead) {
+    t_sd = ahead_sd_us_;
+    memcpy(frame_buf_, ahead_buf_, ahead_bytes);
+  } else
+#endif
+  {
+    err = readFrameCounted(frame_index, frame_buf_, sizeof(frame_buf_), t_sd);
+  }
+  Health::stats.last_sd_read_us = t_sd;  // the read that produced this frame -> telemetry FRAME.sd_load_us
   last_load_error_ = err;
   if (err != CE_NONE) {
     DBG_PRINTF("[cmd] loadFrame %u failed err=%u\n",
@@ -4293,6 +4378,9 @@ bool CommandProcessor::loadFrame(uint16_t frame_index) {
   frame_buf_is_frame_ = true;
   frame_src_flags_ = (uint8_t)(Telemetry::kFrameFlagSdRead
                                | (sd_.contiguous() ? Telemetry::kFrameFlagContiguous : 0));
+#ifdef PERF_ASYNC_FRAME
+  if (ahead) frame_src_flags_ |= Telemetry::kFrameFlagReadAhead;
+#endif
   bool outputs_ok = true;
   if (ao_mode_ == 1) {
     // frame_number AO (#135): DAC tracks the frame position, 0 V = frame 0 ..

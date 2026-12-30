@@ -220,8 +220,30 @@ The non-blocking builds (`PERF_ASYNC_FRAME`) have one timer, the metronome
   start before it turns the outputs off, then sends the dark frames. The
   frame clock starts on the tick where the first frame of a display is ready.
   Pattern playback (open loop) sets its own clock from that moment, half a
-  refresh period ahead of the frame boundaries, so each frame is read from
-  the SD card and handed over before the boundary it is due at.
+  refresh period ahead of the frame boundaries, so each frame is handed over
+  before the boundary it is due at. The SD card is not in that half period:
+  the main loop reads the frame that is due next ahead of time, in the passes
+  after the frame before it was handed over, and at the step of the clock
+  only copies it, sets the display mode and range in its blocks, writes the
+  frame-number output and hands it over (about 0.2 ms for the largest frame,
+  40 panels at 16 levels, 8120 bytes). The frame-number output on Analog Out
+  therefore changes at the step: at a frame rate that divides the refresh
+  rate, 1.2 ms before the frame's first panel pair goes on the wire (before
+  2026-12-30 it changed after the card read, 0.05 to 0.7 ms before). The read itself takes 0.46 ms when the
+  frame follows the last one in the file and 0.85 to 1.2 ms when it does not
+  (the wrap of a pattern, every frame of a pattern played backward); it has
+  the frame period less that 0.2 ms: 2.3 ms at 400 frames/s. Only that step
+  of the playback takes the frame read ahead; `0x70`, a new trial and every
+  other display read the card themselves. A frame that is not ready in time
+  goes out a refresh period late or more, and the frame before it is sent
+  again; a card that stalls for longer than a frame period makes the
+  playback step over frames to keep its clock. No counter shows a late
+  frame, the telemetry FRAME records do (an interval longer by one or more
+  refresh periods; flags bit 2 says the frame was read ahead). A frame rate
+  that does not divide the refresh rate has long intervals by design: the
+  frame goes out at the first boundary after it is due (133 frames/s at
+  400 Hz: intervals of 7.5 ms and, about once in 133 frames, 10 ms). Bench
+  2026-12-30, `debug/overnight-test-results-2026-12-30.md`.
   The rule counts
   ticks, not time: a pair that is on the wire for longer than a tick takes
   two or more, and a frame that then does not fit its period loses frame
@@ -1263,7 +1285,7 @@ Record: len u8 (total incl. this byte), type u8, seq u32, t_us u32 (micros()), p
   type 2 FRAME : idx u16, pattern u16, sd_load_us u32, spi_us u16, req_age_us u32, superseded u8, flags u8   (26 B; recorded in transmitOnRefresh when cur_frame_index_ or pattern changed since the last FRAME record)
   type 3 STATE : kind u8, code u8, arg u16
       kinds: 1 boot (code = reset_cause & 0xFF, arg = prev breadcrumb op<<8 | prev_valid), 2 state_change (code = new ArenaState, arg = pattern_id),
-             3 error_glyph (code = CE code, arg = 0), 4 sd_slow (code=0, arg = read µs/100; when a readFrame > 20 ms),
+             3 error_glyph (code = CE code, arg = 0), 4 sd_slow (code = phase, bit 7 = the read failed, arg = read µs/100; when a readFrame > 10 ms, and for a read ahead of time that failed),
              5 ring_overrun (code 0: arg = records evicted since the last marker; code 0xFF: ring disabled, heap collision, arg 0),
              6 telemetry (code = SET_TELEMETRY flags, arg = synthetic rate), 7 sd_open (code = CE result, arg = pattern_id),
              8 wdog_context (boot after a watchdog reset: code = EXC_RETURN & 0xFF — bit 3 set = thread preempted (F9/E9/FD/ED), clear = a handler (F1/E1);
@@ -1304,7 +1326,8 @@ CMD payload: `cmd` @10, `status` @11, `plen` @12, request bytes @13.. (the first
 frame — `loadFrame` entry for Mode 2/4 — to the SPI start; excludes USB/host queueing; u32 so a 30–90 ms
 card stall is representable), `superseded` @24 (u8: frames loaded into `frame_buf_` but replaced before
 any transfer since the last FRAME record), `flags` @25 (bit0 frame came from an SD read, bit1 the
-pattern file is contiguous = O(1) seek path); **26 B total** (ring v2; 20 B in v1 — decoders read the
+pattern file is contiguous = O(1) seek path, bit2 open-loop playback read the frame ahead of time:
+`sd_load_us` is then that earlier read and not a part of `req_age_us`); **26 B total** (ring v2; 20 B in v1 — decoders read the
 first 10 payload bytes and treat the rest as optional). STATE payload: `kind` @10, `code` @11, `arg`
 @12 (u16); 14 B total. `t_us` is raw `micros()` (wraps every 71.6 min; the host unwraps using `seq` and the block's
 `t_now_us`).
@@ -1321,7 +1344,7 @@ first 10 payload bytes and treat the rest as optional). STATE payload: `kind` @1
 - `FRAME` — in `transmitOnRefresh`, when `cur_frame_index_` or `pattern_id_` differs from the last
   FRAME recorded (reset at every `enterPatternMode`, so the first frame of a trial is always
   recorded). `t_us` = start of `SpiManager::transferFrame` (what the panels latch), `spi_us` = its
-  duration, `sd_load_us` = the most recent `readFrame` duration (`Health::stats.last_sd_read_us`),
+  duration, `sd_load_us` = the duration of the `readFrame` that produced this frame (`Health::stats.last_sd_read_us`),
   `req_age_us` = SPI start − the request's dispatch time (`superseded` counts loads that never reached
   the panels). A held frame re-sent every refresh tick costs nothing.
   Metronome builds: `t_us` = the frame's first panel pair on the wire, and `spi_us` = the length
@@ -1331,8 +1354,8 @@ first 10 payload bytes and treat the rest as optional). STATE payload: `kind` @1
 - `STATE` — `boot` in `Telemetry::begin()`; `sd_open` (+ `state_change` on success) in
   `enterPatternMode`; `state_change` in `enterAllOff` (STOP / ALL_OFF / trial timer / glyph
   timeout), `enterAllOn`, `enterStreamingFrame`, and on an actual change in `handleSetFramePosition`
-  / the PSRAM handlers; `error_glyph` in `showError`; `sd_slow` (+ `sd_slow_ctx`) in `loadFrame` when
-  a `readFrame` exceeds 10 ms; `sd_layout` after a successful `sd_open`; `sd_reads` in `enterAllOff` /
+  / the PSRAM handlers; `error_glyph` in `showError`; `sd_slow` (+ `sd_slow_ctx`) in `readFrameCounted` when
+  a `readFrame` exceeds 10 ms, or when a read ahead of time (open-loop playback) fails; `sd_layout` after a successful `sd_open`; `sd_reads` in `enterAllOff` /
   the next `enterPatternMode` for the pattern being left; `telemetry` in `SET_TELEMETRY`;
   `ring_overrun` from the ring itself.
 - **Synthetic producer** (bench test T1, drain throughput): `SET_TELEMETRY` flags **bit7** turns on

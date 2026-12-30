@@ -200,6 +200,50 @@ def test_open_loop_last_trial_must_end_by_itself():
     assert open_loop_trial.evaluate(hidden, N_FRAMES, PATTERN, 3)[0] == []
 
 
+def test_open_loop_backward_run():
+    """--backward: 0, last, last-1, ... is the right order; the forward order is not, and the reverse."""
+    def backward(trial):
+        return dict(trial, frames=[((-i) % N_FRAMES, t, sup, pat) for i, (_, t, sup, pat) in enumerate(trial["frames"])])
+    fwd = _run((100, True, 0), (64, False, 0), (100, True, 1))
+    bwd = [backward(t) for t in fwd]
+    assert [f[0] for f in bwd[0]["frames"][:4]] == [0, 19, 18, 17]
+    assert open_loop_trial.evaluate(bwd, N_FRAMES, PATTERN, 3, step=-1)[0] == []
+    assert any("index order breaks at record 1" in p for p in open_loop_trial.evaluate(bwd, N_FRAMES, PATTERN, 3)[0])
+    assert any("index order breaks at record 1" in p
+               for p in open_loop_trial.evaluate(fwd, N_FRAMES, PATTERN, 3, step=-1)[0])
+    # One frame shown a refresh period late (finding 9 of 2026-12-30): the interval check names it.
+    late = backward(_run((100, True, 0))[0])
+    late["frames"] = [(i, t + (2500 if k >= 4 else 0), sup, pat) for k, (i, t, sup, pat) in enumerate(late["frames"])]
+    problems = open_loop_trial.evaluate([late], N_FRAMES, PATTERN, 1, step=-1)[0]
+    assert any("1 intervals not 2500 us" in p and "(3, 5000)" in p for p in problems), problems
+
+
+def _with_read_ahead(trial, flags):
+    return dict(trial, frames=[f + (flags[k],) for k, f in enumerate(trial["frames"])])
+
+
+def test_open_loop_read_ahead_is_checked_per_trial():
+    """Every trial by itself: its first frame not read ahead, at least 9 in 10 of the others."""
+    def run(per_trial_flags):
+        trials = _run(*[(100, True, 0)] * len(per_trial_flags))
+        return open_loop_trial.evaluate([_with_read_ahead(t, fl) for t, fl in zip(trials, per_trial_flags)],
+                                        N_FRAMES, PATTERN, len(per_trial_flags))[0]
+    good = [False] + [True] * 99
+    assert run([good, good, good]) == []
+    # One whole trial without read-ahead must not hide behind the others.
+    problems = run([good, [False] * 100, good])
+    assert len(problems) == 1 and problems[0].startswith("trial 1:") and "0 of 99" in problems[0], problems
+    # The limit: 90 of 99 passes (0.9 x 99 = 89.1), 89 does not.
+    assert run([[False] + [True] * 90 + [False] * 9]) == []
+    assert any("89 of 99" in p for p in run([[False] + [True] * 89 + [False] * 10]))
+    # A first frame marked read ahead is a fault of its own.
+    assert any("first frame is marked read ahead" in p for p in run([[True] * 100]))
+    # Records of a build without the flag (field absent): not checked.
+    assert run([[None] * 100]) == []
+    # The flag on some records and not on others is not evidence: named.
+    assert any("without the read-ahead flag" in p for p in run([[True] + [None] + [False] * 98]))
+
+
 def test_open_loop_main_reads_the_records_before_stop():
     src = (BENCH / "open_loop_trial.py").read_text()
     body = src[src.index("def main()"):]

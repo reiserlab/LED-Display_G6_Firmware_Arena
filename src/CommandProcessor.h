@@ -195,6 +195,20 @@ class CommandProcessor {
   uint32_t frame_req_us_     = 0;      // request/decision time of the frame now in frame_buf_
   uint8_t  frame_src_flags_  = 0;      // Telemetry::kFrameFlag*
   bool     buf_presented_    = true;   // frame_buf_ content has reached the panels at least once
+#ifdef PERF_ASYNC_FRAME
+  // The frame open-loop playback shows next, read from the SD card ahead of
+  // time (readAhead). Only the next step of that playback takes it, and only
+  // for that frame of the same open file and pattern list. Every loadFrame()
+  // and every other change of frame_buf_'s owner (invalidateFrameBuf) ends it:
+  // no other command and no later display can show it.
+  enum : uint8_t { kAheadNone = 0, kAheadReady = 1, kAheadFailed = 2 };
+  uint8_t  ahead_buf_[AC::constants::frame_buf_byte_count_max];
+  uint8_t  ahead_state_  = kAheadNone;
+  uint16_t ahead_index_  = 0;
+  uint32_t ahead_serial_ = 0;      // SdManager::openSerial() of the file it was read from
+  uint16_t ahead_generation_ = 0;  // SdManager::generation() then: an upload, rename or delete changes it
+  uint32_t ahead_sd_us_  = 0;      // the time that read took
+#endif
   uint8_t  superseded_pending_ = 0;    // buffers replaced before any transfer since the last FRAME record (saturating)
   // Hand-over of frame_buf_ to the spread send (metronome builds,
   // transmitOnRefresh). frame_dirty_: the buffer changed since it was last
@@ -479,7 +493,17 @@ class CommandProcessor {
   void serviceTrialTimer();  // trial_params (0x08) Duration auto-stop
   void serviceOpenLoop();
   void serviceClosedLoop();
-  bool loadFrame(uint16_t frame_index);  // false on SD/CRC error (shows glyph)
+  // false on SD/CRC error (shows glyph). playback_step: the call is a step of
+  // open-loop playback, the only one that may take the frame read ahead.
+  bool loadFrame(uint16_t frame_index, bool playback_step = false);
+  // One SD frame read with its accounting (health counters, STATE sd_reads,
+  // sd_slow). t_sd: the time the read took, in microseconds. ahead: a read
+  // ahead of time; when it fails it leaves an sd_slow record whatever it took,
+  // because no error display follows it.
+  uint8_t readFrameCounted(uint16_t frame_index, uint8_t *dest, size_t dest_cap, uint32_t &t_sd, bool ahead = false);
+#ifdef PERF_ASYNC_FRAME
+  void readAhead(uint32_t period_us);    // open-loop playback: the next frame, before it is due
+#endif
   void flushOpenReads();                 // STATE(sd_reads) for the pattern being left
   void invalidateFrameBuf();             // buffer ownership changes: drop SD validity + provenance, count an unpresented frame
   void dropFrameCache();                 // outputs derived in loadFrame changed (AO mode/LUT): drop cache reuse only, keep provenance

@@ -342,6 +342,7 @@ uint8_t SdManager::openPattern(uint16_t pattern_id) {
   file_.seekSet(pattern_header_byte_count);  // contiguousRange leaves the position alone; be explicit
 
   file_open_ = true;
+  ++open_serial_;
   open_id_   = pattern_id;
   open_generation_ = generation_;
   DBG_PRINTF("[sd] opened id=%u %s frames=%u gs=%u block=%u contiguous=%u\n",
@@ -388,6 +389,8 @@ bool SdManager::cardInfo(CardInfo &out) const {
 
 uint8_t SdManager::readFrame(uint16_t frame_index, uint8_t *dest,
                              size_t dest_cap) {
+  // A call that ends before the card is touched reports no phase of an earlier read.
+  last_seek_us_ = last_body_us_ = last_tail_us_ = 0;
   if (!mounted_) return CE_SD_NOT_PRESENT;
   if (!file_open_) return CE_SD_FILE_ERROR;
   if (frame_index >= info_.frame_count) return CE_BAD_PARAM;
