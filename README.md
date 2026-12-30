@@ -107,6 +107,30 @@ negotiate USB-C PD at start-up (`teensy41-10-10-v2-async-performance`) and the G
 A G6_2x10 controller (the CSHL course controllers) stays on its `main` build: the v1 build
 here with 2 active rows has not been tried on one.
 
+**Before a build from `main` goes on any calibrated controller: note its Analog In
+calibration, and save nothing to the calibration while that build is on it.**
+
+- Note it with `pixi run python scripts/analog_cal.py PORT status`. This is a note for a
+  later comparison, not a backup: nothing reads it back in.
+- Why: the builds here convert Analog In 2 on the second converter and say so in the record
+  they save. The firmware on `main` (`0742da6`, 2026-12-22) does not know that mark. At its
+  start it takes such a record for one of another raw scale and puts the calibration points
+  of **both** inputs out of force (the deadbands stay); `GET_ANALOG_CAL` (0xA7) then reads
+  "not calibrated" and Mode 4 runs on the nominal scale without any fault shown.
+- The stored record is unchanged until that build saves it: a calibration commit, a clear
+  or a deadband (`0xA6`), also from a test (`tests/test_analog_cal.py` sets and restores a
+  deadband) or from the advice to write the deadband again to repair a copy. After such a
+  save the points stay out of force on every build, and the input must be calibrated
+  again. Without such a save, flashing a build from here again brings the calibration back
+  (from the code; not tried on a controller).
+- Which records: every record that a build from here has saved (a calibration of either
+  input, a clear, a deadband), also one whose points were taken long before. The one
+  exception is a record that still holds Analog In 2 points taken with an older build: it
+  keeps the old mark and `main` reads it as before.
+- After the build from here is back, check `0xA7` against the note before an experiment.
+
+Details: `docs/analog-in-sampling.md`, `src/constants.h` at `ai_cal_adc_tag`.
+
 The `monitor-*` tasks work on Linux, macOS and Windows and pick the arena's serial port
 automatically. If more than one Teensy is attached, name the port explicitly:
 `pixi run monitor-10-10-v2 -- --port COM5` (or `/dev/cu.usbmodem*`, `/dev/ttyACM*`).
