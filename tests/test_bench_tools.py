@@ -1049,3 +1049,78 @@ def test_sampler_bench_parse_cal():
     bad = struct.pack("<BHhHhHI", 1, 2000 * 16, 500, 2000 * 16, 4500, 20, 0)
     with pytest.raises(bench_session.BenchError):
         sampler_bench.parse_cal(bytes([2, 12, 1, 0]) + bad + ch2)      # valid with two equal points
+
+
+# --- scripts/analog_cal.py: the mark "repeat the calibration of Analog In 2" (0xA7 flags bit 6)
+
+def _analog_cal():
+    scripts = str(Path(__file__).resolve().parent.parent / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    return importlib.import_module("analog_cal")
+
+
+def _cal_record(flags, ch2_valid=1):
+    # Counts of a real board: about 4.84 mV per count, inside the firmware's limits for a pair.
+    ch1 = struct.pack("<BHhHhHI", 1, 1034 * 16, -5000, 3102 * 16, 5000, 20, 1700000000)
+    ch2 = struct.pack("<BHhHhHI", ch2_valid, 1034 * 16, -5000, 3102 * 16, 5000, 20, 0)
+    return bytes([2, 12, 1, flags]) + ch1 + ch2
+
+
+def test_analog_cal_repeat_mark(capsys):
+    ac = _analog_cal()
+    rec = ac.parse_record(_cal_record(0x40))
+    assert ac.repeat_calibration(rec, 2) and not ac.repeat_calibration(rec, 1)
+    ac.show(rec)
+    out = capsys.readouterr().out
+    assert "REPEAT ITS CALIBRATION" in out and out.count("CALIBRATED (driven points)") == 2
+
+    # With the other flags: one EEPROM copy, SD mirror, held points of both inputs.
+    rec = ac.parse_record(_cal_record(0x40 | 0x20 | 0x01 | 0x1E))
+    ac.show(rec)
+    out = capsys.readouterr().out
+    assert "REPEAT ITS CALIBRATION" in out and "only one good EEPROM copy" in out and out.count("held in RAM: AB") == 2
+
+    # Every other flag set, the mark not: no hint.
+    rec = ac.parse_record(_cal_record(0x3F))
+    assert not ac.repeat_calibration(rec, 2)
+    ac.show(rec)
+    assert "REPEAT" not in capsys.readouterr().out
+
+
+def test_analog_cal_verify_logs_the_mark(tmp_path, monkeypatch, capsys):
+    """A residual within the limits passes, and the log still says the calibration is to be repeated."""
+    ac = _analog_cal()
+    sent = []
+
+    class FakePort:
+        def __init__(self, port):
+            pass
+
+        def open(self):
+            pass
+
+        def close(self):
+            pass
+
+        def command(self, op, data=b""):
+            sent.append(op)
+            if op == ac.GET_FW:
+                return 0, op, bytes(4) + b"abcdef12" + bytes(4), None
+            if op == ac.GET_CAL:
+                return 0, op, _cal_record(0x40), None
+            if op == ac.GET_AIN:
+                return 0, op, struct.pack("<hhB", 3, 5, 0x03), None       # 5 mV on Analog In 2, both calibrated
+            if op == ac.GET_RAW:
+                return 0, op, struct.pack("<HH", 2048, 2049), None
+            raise AssertionError(f"unexpected opcode 0x{op:02X}")
+
+    monkeypatch.setattr(ac, "SerialTransport", FakePort)
+    log = tmp_path / "verify.jsonl"
+    for ch, want in ((2, True), (1, False)):
+        monkeypatch.setattr(sys, "argv", ["analog_cal.py", "PORT", "verify", str(ch), "0", "--log", str(log)])
+        ac.main()
+        row = __import__("json").loads(log.read_text().splitlines()[-1])
+        assert row["pass"] is True and row["calibrated"] is True and row["repeat_calibration"] is want
+        assert ("REPEAT ITS CALIBRATION" in capsys.readouterr().out) is want
+    assert ac.SET_CAL not in sent

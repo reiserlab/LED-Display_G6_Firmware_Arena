@@ -26,14 +26,27 @@ owns the ADC, and these points differ from the text below:
   that samples it. The two converters differ by a few counts, so the stored
   record says which converter its Analog In 2 points were taken on. A record
   made on a blocking build, or on a metronome build from before 2026-12-22
-  (both read Analog In 2 on ADC1), loses its Analog In 2 points when a
-  metronome build loads it: that input reads as not calibrated (nominal
-  scale) until it is calibrated again. Analog In 1 and both deadbands stay.
-  The other way round is the same (a blocking build drops Analog In 2 points
-  taken on ADC2); a build from before this change drops the points of both
-  inputs of such a record. The stored record keeps the old points until the
-  next save (a calibration or a deadband change of either input); from then
-  on they are gone, also for a build that could have used them.
+  (both read Analog In 2 on ADC1), keeps its Analog In 2 points when a
+  metronome build loads it. They stay in force and are marked: `0xA7` flags
+  bit 6 (0x40), "repeat the calibration of Analog In 2". Measured on the
+  arena_10-10 v2 bench board (2026-12-29): the input reads 0.6 to 1.3 counts
+  (3 to 6 mV at the BNC) higher on ADC2 than on ADC1, against 100 to 150 mV
+  of error of the nominal scale. That is one board, one evening, 0 to 5 V: an
+  estimate, not a limit, so the mark means what it says. `0xA4`, `0x97` and
+  the log show such an input as calibrated; only the record has the mark
+  (`0xA7`, and the `0xA6` replies that carry the record), and an
+  offset of some mV matters for Mode 4 with a small or zero deadband on a
+  difference of the two inputs. The mark stays through a restart and through
+  a save for something else (a deadband, a calibration of Analog In 1). A
+  commit of new Analog In 2 points, or a clear of that input, removes it. The
+  other way round is the same (a blocking build marks Analog In 2 points
+  taken on ADC2). A build from before 2026-12-22 does not know the mark: it
+  takes a record that a newer build saved with Analog In 2 points of ADC2 for
+  another raw scale and drops the points of both inputs. Going back to a build
+  between 2026-12-22 and this change (`84ddb2f`) drops marked Analog In 2
+  points in memory at its start, and its next save (a deadband, for example)
+  stores the record without them. So note the record (`analog_cal.py PORT
+  status`) before an older build goes on a calibrated controller.
 - **LED scan (bench builds).** While it runs it has ADC2: Analog In 2 and the
   supply current are not converted, and Analog In 1 is still sampled. `0x97`
   flags the held values; `0xA4`, `0xA5` and the log repeat the last Analog

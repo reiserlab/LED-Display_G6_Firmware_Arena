@@ -43,10 +43,24 @@ def parse_record(p):
     return rec
 
 
+CH2_REPEAT = 0x40   # 0xA7 flags bit 6: the Analog In 2 points in force are of the other converter
+
+
+def repeat_calibration(rec, ch):
+    """True when the record marks channel `ch` (1 or 2) for a repeat of its calibration."""
+    return ch == 2 and bool(rec["flags"] & CH2_REPEAT)
+
+
+REPEAT_TEXT = ("Analog In 2: the points in force were taken on the other converter "
+               "than this firmware samples it with: REPEAT ITS CALIBRATION")
+
+
 def show(rec):
     print(f"record v{rec['version']}, {rec['adc_bits']}-bit, source {'EEPROM' if rec['source'] else 'none'}, "
           f"SD copy {'written' if rec['flags'] & 1 else 'not written'}"
           f"{'   WARNING: only one good EEPROM copy' if rec['flags'] & 0x20 else ''}")
+    if repeat_calibration(rec, 2):
+        print("  " + REPEAT_TEXT)
     for i, c in enumerate(rec["ch"]):
         held = (rec["flags"] >> (1 + 2 * i)) & 3
         how = f"CALIBRATED ({METHODS.get(c['valid'], 'method %d' % c['valid'])})" if c["valid"] else "not calibrated"
@@ -152,7 +166,8 @@ def main():
             show(parse_record(cmd(t, SET_CAL, bytes([int(args[0]), A_DEADBAND]) + struct.pack("<H", int(args[1])))))
         elif verb == "verify":
             ch, applied = int(args[0]), float(args[1])
-            how = parse_record(cmd(t, GET_CAL))["ch"][ch - 1]["valid"]
+            rec = parse_record(cmd(t, GET_CAL))
+            how = rec["ch"][ch - 1]["valid"]
             n_reads = 300
             s = read_stats(t, n_reads)[ch - 1]
             residual = s["mv"] - applied
@@ -163,6 +178,10 @@ def main():
                    "raw": round(s["raw"], 2), "calibrated": s["calibrated"], "over_range": s["over_range"], "n": n_reads}
             row["limit_mv"] = limit
             row["method"] = how
+            # A residual within the limits does not take the mark away: the log says both.
+            row["repeat_calibration"] = repeat_calibration(rec, ch)
+            if row["repeat_calibration"]:
+                print("note: " + REPEAT_TEXT)
             if how == 3:
                 print("note: this channel holds an approximate calibration (Analog Out, commanded values); "
                       "expect about 2 % of reading, so the limits below are for a board record, not for it")

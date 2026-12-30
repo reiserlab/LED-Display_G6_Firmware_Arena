@@ -245,9 +245,10 @@ The non-blocking builds (`PERF_ASYNC_FRAME`) have one timer, the metronome
   is the schedule: a slot whose conversion is skipped (a panel pair too long
   for its tick) is not made up for. The
   calibration record says which converter its Analog In 2 points were taken
-  on; points from before this scheme (2026-12-22, taken on ADC1) are dropped
-  when the record is loaded, and that input is to be calibrated again
-  (`docs/analog-in-sampling.md`).
+  on; points from before this scheme (2026-12-22, taken on ADC1) stay in
+  force (3 to 6 mV off on the one board measured, positive voltages only), and
+  `GET_ANALOG_CAL` (0xA7) sets flags bit 6: repeat the calibration of Analog
+  In 2 (`docs/analog-in-sampling.md`).
   `0xA4`, `0xA5`, Mode 4 and the `0x90` log use these samples;
   `GET_ANALOG_SAMPLES` (0x97) reads the last 4096 of them. Sampling never
   stops: the `0x90` mask selects only the channels that are logged. The

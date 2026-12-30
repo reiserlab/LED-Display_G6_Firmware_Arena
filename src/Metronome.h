@@ -44,7 +44,8 @@
 // of that input must be made with this sampler's own readings
 // (readInputDirect()). The calibration record says which converter its
 // Analog In 2 points were taken on, and a build that samples on the other one
-// drops them (constants.h, ai_cal_adc_tag).
+// keeps them in force and marks them "repeat the calibration" (constants.h,
+// ai_cal_adc_tag, ai_cal_flag_ch2_repeat).
 //
 // Priority. The timer interrupt and the SPI DMA-complete interrupts have the
 // same priority (128, the core's default), so neither interrupts the other:

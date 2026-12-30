@@ -144,9 +144,10 @@ void CommandProcessor::serviceIdentity() {
 
 // One conversion of analog input `input` (0, 1) when no sampler runs. Metronome
 // builds: on the converter the metronome samples that input with (Analog In 2:
-// ADC2), which is the one its calibration was made on. False when that
-// converter gave no reading: there is no second try on the other converter,
-// whose counts the calibration does not fit.
+// ADC2), so that a calibration point taken here fits the samples. False when
+// that converter gave no reading: there is no second try on the other
+// converter, whose counts differ. (Points in force may still be older ones of
+// the other converter: constants.h, ai_cal_flag_ch2_repeat.)
 static bool ainReadDirect(uint8_t input, int &raw) {
 #ifdef PERF_ASYNC_FRAME
   uint16_t r = 0;
@@ -1933,11 +1934,18 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
           return;
       }
       if (save) {
-        ain_cal_.adc_bits = ai_cal_adc_tag;
+        // The record's byte names the converter of the Analog In 2 points. It
+        // becomes this build's only when this save replaces or clears those
+        // points (constants.h, ai_cal_byte_to_save): a deadband or an Analog
+        // In 1 calibration leaves "repeat the calibration of Analog In 2" set.
+        const uint8_t byte_before = ain_cal_.adc_bits;
+        const bool ch2_new = ch == 2 && (action == ai_cal_action_commit || action == ai_cal_action_clear);
+        ain_cal_.adc_bits = ai_cal_byte_to_save(byte_before, ai_cal_adc_tag, ain_cal_.ch[1].valid != 0, ch2_new);
         if (!ainCalSave()) {
           // Nothing changes on a failed save: the calibration in force and the
           // held points stay as they were, so the host can retry.
           c = before;
+          ain_cal_.adc_bits = byte_before;
           ain_pending_mask_[ch - 1] = pending_before;
           current_source_->sendResponse(command_byte, 1, "EEPROM write failed");
           return;
@@ -3779,20 +3787,14 @@ void CommandProcessor::ainCalLoad() {
                (unsigned)(r.adc_bits & ai_cal_adc_bits_mask), (unsigned)adc_resolution_bits);
     for (int i = 0; i < 2; ++i) r.ch[i].valid = 0;
     r.adc_bits = ai_cal_adc_tag;
-  } else if (points == ai_cal_points_drop_ch2) {
-    // Same raw scale, but the Analog In 2 points were taken on the other
-    // converter than this build samples that input with (constants.h,
-    // ai_cal_adc_tag): they would be a few counts off. Dropped, in memory
-    // only: the stored record stays as it is until the next save, and the
-    // input reads as not calibrated until it is calibrated again. The points
-    // and their time are cleared (the deadband stays), so that a later save
-    // does not store them under this build's converter.
-    DBG_PRINTF("[ain] cal ch2 was taken on the other converter — its points discarded\n");
-    const uint16_t deadband = r.ch[1].deadband_mv;
-    r.ch[1] = AinCalChannel{};
-    r.ch[1].deadband_mv = deadband;
-    r.adc_bits = ai_cal_adc_tag;
   }
+  // points == ai_cal_points_ch2_other_converter: same raw scale, but the
+  // Analog In 2 points were taken on the other converter than this build
+  // samples that input with (constants.h, ai_cal_adc_tag). They stay in
+  // force: 3 to 6 mV off on the one board measured, against 100 to 150 mV of
+  // the nominal scale. r.adc_bits
+  // stays as stored, which is the mark (0xA7 flags bit 6, "repeat the
+  // calibration of Analog In 2"); see below for a record without such points.
   if (ok) {
     // A stored record is only as trustworthy as its points: re-check each pair
     // so a damaged or implausible calibration never steers Mode 4 after a reboot.
@@ -3807,6 +3809,12 @@ void CommandProcessor::ainCalLoad() {
     }
   }
   if (ok) {
+    // After the checks above: without valid Analog In 2 points there is
+    // nothing to mark, and the byte is this build's.
+    r.adc_bits = ai_cal_byte_to_save(r.adc_bits, ai_cal_adc_tag, r.ch[1].valid != 0, false);
+    if (ai_cal_ch2_repeat(r.adc_bits, ai_cal_adc_tag, r.ch[1].valid != 0)) {
+      DBG_PRINTF("[ain] cal ch2 was taken on the other converter: kept, to be repeated\n");
+    }
     ain_cal_ = r;
     ain_cal_source_ = ai_cal_source_eeprom;
     ain_cal_mirror_ok_ = false;  // unknown until the next save
@@ -4030,6 +4038,8 @@ void CommandProcessor::ainCalReply(uint8_t command_byte) {
   p[2] = ain_cal_source_;
   p[3] = (uint8_t)((ain_cal_mirror_ok_ ? ai_cal_flag_sd_mirror_ok : 0) |
                    (ain_cal_one_copy_ ? ai_cal_flag_one_eeprom_copy : 0) |
+                   (ai_cal_ch2_repeat(ain_cal_.adc_bits, ai_cal_adc_tag, ain_cal_.ch[1].valid != 0)
+                        ? ai_cal_flag_ch2_repeat : 0) |
                    ((ain_pending_mask_[0] & 0x03) << 1) | ((ain_pending_mask_[1] & 0x03) << 3));
   for (int i = 0; i < 2; ++i) {
     const AinCalChannel &c = ain_cal_.ch[i];

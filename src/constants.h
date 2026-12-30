@@ -504,12 +504,17 @@ constexpr uint8_t  ai_cal_record_version      = 2;      // "AIC2": two driven po
 // taken at (12). Bit 7: the points of Analog In 2 were taken on ADC2. The
 // metronome builds sample Analog In 2 on ADC2 (from 2026-12-22); every other
 // build, and every build before, reads it on ADC1. The two converters differ
-// by a few counts, so a build drops the Analog In 2 points of a record made
-// on the other converter (the deadbands and Analog In 1 stay), and that input
-// reads as not calibrated until it is calibrated again. A build from before
-// this bit sees another raw scale in a record with the bit set and drops the
-// points of both inputs. On the wire (0xA7) and in the SD mirror the byte is
-// the raw scale alone.
+// by a few counts (bench, arena_10-10 v2, 2026-12-29: 0.6 to 1.3 counts, 3 to
+// 6 mV at the BNC), and the nominal scale is some 100 to 150 mV off. So a
+// build that loads a record whose Analog In 2 points were taken on the other
+// converter KEEPS them in force and marks them: 0xA7 flags bit 6, "repeat
+// the calibration of Analog In 2" (ai_cal_flag_ch2_repeat). The byte stays
+// as stored, in memory and through every save, for as long as those points
+// are in the record: a commit or a clear of Analog In 2 sets it to this
+// build's value, and so does a load that finds no valid Analog In 2 points.
+// A build from before this bit sees another raw scale in a record with the
+// bit set and drops the points of both inputs. On the wire (0xA7) the byte
+// is the raw scale alone; the SD mirror names the converter (ch2_converter).
 constexpr uint8_t  ai_cal_adc_bits_mask       = 0x7F;
 constexpr uint8_t  ai_cal_ch2_on_adc2_bit     = 0x80;
 #ifdef PERF_ASYNC_FRAME
@@ -519,18 +524,41 @@ constexpr uint8_t  ai_cal_adc_tag             = adc_resolution_bits;
 #endif
 // What a build with tag `tag` does with the points of a stored record whose
 // byte is `stored`.
-enum : uint8_t { ai_cal_points_keep = 0, ai_cal_points_drop_ch2 = 1, ai_cal_points_drop_all = 2 };
+enum : uint8_t { ai_cal_points_keep = 0, ai_cal_points_ch2_other_converter = 1, ai_cal_points_drop_all = 2 };
 constexpr uint8_t ai_cal_points_action(uint8_t stored, uint8_t tag) {
   return (stored & ai_cal_adc_bits_mask) != (tag & ai_cal_adc_bits_mask) ? ai_cal_points_drop_all
-       : stored != tag                                                   ? ai_cal_points_drop_ch2
+       : stored != tag                                                   ? ai_cal_points_ch2_other_converter
                                                                          : ai_cal_points_keep;
+}
+// The Analog In 2 points in force were taken on the other converter: `byte`
+// is the record's byte in memory, `ch2_valid` whether that input has points.
+constexpr bool ai_cal_ch2_repeat(uint8_t byte, uint8_t tag, bool ch2_valid) {
+  return ch2_valid && ai_cal_points_action(byte, tag) == ai_cal_points_ch2_other_converter;
+}
+// The byte a save stores. `ch2_new`: this save commits or clears Analog In 2,
+// so its points are this build's own, or gone. A save for anything else (a
+// deadband, Analog In 1) must not turn old Analog In 2 points into points of
+// this build's converter: the mark would be lost and the offset would stay.
+constexpr uint8_t ai_cal_byte_to_save(uint8_t byte, uint8_t tag, bool ch2_valid, bool ch2_new) {
+  return (ch2_new || !ai_cal_ch2_repeat(byte, tag, ch2_valid)) ? tag : byte;
 }
 static_assert(ai_cal_points_action(12, 12) == ai_cal_points_keep &&
               ai_cal_points_action(0x8C, 0x8C) == ai_cal_points_keep,
               "a record of the same kind of build keeps its points");
-static_assert(ai_cal_points_action(12, 0x8C) == ai_cal_points_drop_ch2 &&
-              ai_cal_points_action(0x8C, 12) == ai_cal_points_drop_ch2,
-              "Analog In 2 points taken on the other converter are dropped, Analog In 1 stays");
+static_assert(ai_cal_points_action(12, 0x8C) == ai_cal_points_ch2_other_converter &&
+              ai_cal_points_action(0x8C, 12) == ai_cal_points_ch2_other_converter,
+              "Analog In 2 points taken on the other converter are told apart, in both directions");
+static_assert(ai_cal_ch2_repeat(12, 0x8C, true) && ai_cal_ch2_repeat(0x8C, 12, true) &&
+              !ai_cal_ch2_repeat(12, 0x8C, false) && !ai_cal_ch2_repeat(0x8C, 0x8C, true) &&
+              !ai_cal_ch2_repeat(12, 12, true),
+              "the mark needs valid Analog In 2 points from the other converter");
+static_assert(ai_cal_byte_to_save(12, 0x8C, true, false) == 12 &&       // deadband or Analog In 1: the mark stays
+              ai_cal_byte_to_save(12, 0x8C, true, true) == 0x8C &&      // Analog In 2 committed on this converter
+              ai_cal_byte_to_save(12, 0x8C, false, true) == 0x8C &&     // Analog In 2 cleared
+              ai_cal_byte_to_save(12, 0x8C, false, false) == 0x8C &&    // no Analog In 2 points: nothing to mark
+              ai_cal_byte_to_save(0x8C, 0x8C, true, false) == 0x8C &&
+              ai_cal_byte_to_save(0x8C, 12, true, false) == 0x8C,       // the other direction (a blocking build)
+              "a save keeps the stored converter of Analog In 2 points it did not replace");
 static_assert(ai_cal_points_action(10, 0x8C) == ai_cal_points_drop_all &&
               ai_cal_points_action(0x8A, 12) == ai_cal_points_drop_all &&
               ai_cal_points_action(10, 12) == ai_cal_points_drop_all,
@@ -586,7 +614,9 @@ constexpr uint8_t  ai_cal_sample_reply_byte_count = 12;
 // [version][adc_bits][source][flags] then per channel (15 B)
 // [valid][raw_a x16 u16][mv_a i16][raw_b x16 u16][mv_b i16][deadband_mv u16][unix time u32].
 // flags: bit0 SD mirror written, bit1/bit2 ch1 point A/B held in RAM, bit3/bit4 ch2,
-// bit5 only one of the two EEPROM copies is good (set the deadband again to rewrite both).
+// bit5 only one of the two EEPROM copies is good (set the deadband again to rewrite both),
+// bit6 the Analog In 2 points in force were taken on the other converter than this build
+// samples that input with: repeat the calibration of Analog In 2 (3 to 6 mV off on the one board measured).
 constexpr uint8_t  ai_cal_reply_byte_count = 34;
 // GET_ANALOG_IN_CONFIG (0x91) reply, little-endian:
 // [ver][active_mask][sample_hz u16][log_hz u16][flags][samples u32][missed u32][log_lost u32][isr_max_us u16].
@@ -600,6 +630,9 @@ constexpr uint8_t  ai_cal_source_none   = 0;            // defaults (nothing sto
 constexpr uint8_t  ai_cal_source_eeprom = 1;
 constexpr uint8_t  ai_cal_flag_one_eeprom_copy = 0x20;  // one of the two EEPROM copies is not good
 constexpr uint8_t  ai_cal_flag_sd_mirror_ok = 0x01;     // the last EEPROM save also reached the SD
+constexpr uint8_t  ai_cal_flag_ch2_repeat   = 0x40;     // Analog In 2 points from the other converter: repeat its calibration
+static_assert((ai_cal_flag_ch2_repeat & (ai_cal_flag_one_eeprom_copy | ai_cal_flag_sd_mirror_ok | 0x1E)) == 0,
+              "0xA7 flags: bits 1 to 4 are the held points");
 
 // -----------------------------------------------------------------------------
 // Qwiic / STEMMA QT jack (J2 on arena_12-18 v1.0 and on arena_10-14, both

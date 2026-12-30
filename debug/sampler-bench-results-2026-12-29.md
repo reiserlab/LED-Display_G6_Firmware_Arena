@@ -162,7 +162,8 @@ every tick, the conversion after each pair fits. Last three runs, by the host's 
   bench tool and Studio. The firmware's list of reads that a scan allows does not hold `0xC2`.
 
 - The calibration record's converter bit: this board has no calibration, so nothing was
-  dropped and nothing was saved.
+  dropped and nothing was saved. (Later change, 2026-12-30: such points are kept and
+  marked with `0xA7` flags bit 6, not dropped. Also not tested on a board.)
 - The LED scan's hand-over of ADC2, a converter that does not answer, a metronome that does
   not start.
 - 40 fitted panels, ranges brighter than 4, 2P imaging mode, a slow SPI clock, 10 pairs.

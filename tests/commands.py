@@ -38,7 +38,7 @@ SET_AO_MODE_CMD             = 0xA3   # [02 A3 mode] 0=programmable | 1=frame_num
 GET_ANALOG_IN_CMD           = 0xA4   # [01 A4] returns Analog In 1+2 as two int16 LE mV + flags byte
 GET_ANALOG_IN_RAW_CMD       = 0xA5   # [01 A5] → raw ADC counts, two uint16 LE
 SET_ANALOG_CAL_CMD          = 0xA6   # [len A6 ch action args] sample point A/B, commit, discard, deadband, clear
-GET_ANALOG_CAL_CMD          = 0xA7   # [01 A7] → 34-byte calibration record
+GET_ANALOG_CAL_CMD          = 0xA7   # [01 A7] → 34-byte calibration record; flags (byte 3) bit 6 = Analog In 2 points from the other converter, repeat its calibration
 SET_TELEMETRY_CMD           = 0xA8   # [04 A8 flags rate_lo rate_hi] or [02 A8 flags]; bit0 = record events (default ON), bit7 = synthetic producer at rate/s; bit4 = watchdog bits present (bit6 off, bit5 starve)
 GET_TELEMETRY_BLOCK_CMD     = 0xA9   # [08 A9 ack_seq(u32) max_bytes(u16) flags] ack cursor + framed chunk of ring records; see telemetry_codec.py
 SET_DIGITAL_OUT_CMD         = 0xAA   # [03 AA ch state] drive "Digital IO 1/2 (5V)" BNC (role-gated, #135)
