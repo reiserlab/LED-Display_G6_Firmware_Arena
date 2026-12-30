@@ -662,7 +662,7 @@ static_assert((ai_cal_flag_ch2_repeat & (ai_cal_flag_one_eeprom_copy | ai_cal_fl
 constexpr uint8_t  qwiic_sda_pin              = 17;
 constexpr uint8_t  qwiic_scl_pin              = 16;
 // Build-time override for bench work on the bus speed, e.g.
-//   PLATFORMIO_BUILD_FLAGS=-DQWIIC_I2C_CLOCK_HZ=400000 pixi run deploy-12-18
+//   PLATFORMIO_BUILD_FLAGS=-DQWIIC_I2C_CLOCK_HZ=400000 pixi run deploy-10-10-v2
 // Every LAB-211/214 part supports 400 kHz; the default stays 100 kHz until the
 // long-cable / many-device case is measured (docs/development/qwiic-bench-*.md).
 #ifndef QWIIC_I2C_CLOCK_HZ

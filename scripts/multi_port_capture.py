@@ -25,10 +25,13 @@ the strings parsed below:
     Gates the gap_us / gate / PARITY / txCIPO / qdrop / fskip heartbeats in
     panel/src/messenger.cpp. Without it summarize_panel() reports 0 heartbeats.
   * Teensy/arena: the `[spi] CIPO` rows are gated on -DDEBUG_SERIAL (the
-    DBG_PRINTF macro in src/constants.h, emitted from src/SpiManager.cpp). Build
-    with env teensy41-10-10 and flash via `pixi run deploy-10-10`. The
-    `pixi run deploy-10-10-performance` build (env teensy41-10-10-performance)
-    compiles them out, so summarize_teensy() finds no rows.
+    DBG_PRINTF macro in src/constants.h, emitted from src/SpiManager.cpp).
+    They come from the blocking frame transfer. No environment of
+    platformio.ini builds that any more (the blocking debug environments were
+    retired on 2026-12-30): the non-blocking builds print these rows, with the
+    flag added, only for the dark frames at Stop, so summarize_teensy() finds
+    next to none. To use this tool, build the blocking debug environment
+    from the `main` branch on GitHub (`teensy41-10-10`), where it still exists.
 """
 
 import argparse
@@ -78,6 +81,11 @@ def summarize_teensy(path, label):
                     active[f"set{setn}/cs={m.group(2)}"][c] = \
                         active[f"set{setn}/cs={m.group(2)}"].get(c, 0) + 1
     print(f"\n=== TEENSY [{label}] === CIPO rows={rows}  tally={tally}")
+    if rows < 10:
+        # A non-blocking build prints these rows only for the dark frames at
+        # Stop (see the text at the top): too few to say anything.
+        print("    NO DATA: this build prints no [spi] CIPO rows for displayed frames "
+              "(needs a blocking -DDEBUG_SERIAL build); nothing is said about the hardware")
     for k in sorted(active):
         print(f"    {k}: {active[k]}")
 

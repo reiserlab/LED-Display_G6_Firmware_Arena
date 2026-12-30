@@ -1,4 +1,4 @@
-"""Bench probe for the Qwiic / STEMMA QT jack (J2) on arena_12-18.
+"""Bench probe for the Qwiic / STEMMA QT jack (arena_10-10 v2, arena_10-14; first built for the arena_12-18).
 
 Scans the controller's Wire1 bus through GET_I2C_SCAN (0xB0), maps any
 PCA9548 mux channels, identifies the LAB-211 light sensors (AS7343, TSL2591,
@@ -185,7 +185,7 @@ def main():
         try:
             root = i2c_scan(t)
         except NoQwiicJack as e:
-            sys.exit(f"{e} — flash the arena_12-18 build (pixi run deploy-12-18)")
+            sys.exit(f"{e} — this build has no Qwiic jack (the arena_10-10 v2 and arena_10-14 builds do)")
         except RuntimeError as e:
             sys.exit(f"{e} — firmware predates the Qwiic bridge (0xB0/0xB1)?")
 

@@ -12,11 +12,13 @@ right across the whole 12-column width. It complements
 test_pr42_four_rows.py (which confirms per-ROW CS wiring on the 4x10 board)
 by confirming per-COLUMN wiring and pixel bit-order on the wider 4x12 board.
 
-Requires the arena flashed with the teensy41-12-18[-performance] build (see
-platformio.ini) -- panel_count_per_frame there is 48 (4 rows x 12 cols), not
-40. Run against a 10-10-flashed arena and the very first STREAM_FRAME will
-fail its status==0 assertion ("Bad stream-frame size"), which is itself a
-useful signal that the wrong firmware variant is on the board.
+SKIPPED since 2026-12-30: the 12-18 environments were retired from
+platformio.ini (the board is no longer supported), and every build that is
+left has 10 columns. Its 48-panel frame (4 rows x 12 cols) is longer than the
+receive buffer of those builds, so the test would end in a timeout, not in a
+refusal. The source behind -DARENA_HW_12_18 is still there: to run this test,
+put an environment with that flag back, flash an arena_12-18, and remove the
+skip mark below.
 
 Run: pixi run test-serial-visual -- -s   (pair with -s so prompts are shown)
 """
@@ -122,6 +124,7 @@ def _restore(transport):
     transport.command(SET_PANEL_DISPLAY_MODE_CMD, bytes([MODE_PERSIST]))
 
 
+@pytest.mark.skip(reason="arena_12-18 retired 2026-12-30: no build with 12 columns (see the module text)")
 @pytest.mark.visual
 def test_visual_led_column_sweep(transport):
     """Sweep a single lit LED column across the whole arena width, from the

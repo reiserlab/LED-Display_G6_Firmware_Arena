@@ -1,6 +1,6 @@
 # G6 Arena Slim
 
-G6 Arena Controller firmware for the **arena_10-10 v1** hardware (Teensy 4.1, 20 panels in a 2x10 grid, two SPI buses, G6 v1 panel protocol).
+G6 Arena Controller firmware (Teensy 4.1, two SPI buses, G6 panel protocol) for the **arena_10-10 v2**, the **arena_10-14** and the arena_10-10 v1.1.7: 40 panel positions in a 4x10 grid. One build per board, see [Build](#build).
 
 Structurally based on G4.1-ArenaSlim: single main loop, no QP framework, same response framing, same G4 host command opcodes (with G6-dropped commands rejected).
 
@@ -12,7 +12,7 @@ Current capabilities:
 - **`get-health` (0xCA)** read-only telemetry (loop/SD/SPI/USB counters, reset cause) plus a **reset-surviving breadcrumb** for soak-testing the Mode-3 streaming wedge (issue #50) — see [Health + breadcrumb](#health--breadcrumb-get-health-0xca).
 - **`get-firmware-version` (0xCB)** compiled-in **build identity** (git SHA, branch, dirty flag, UTC build date, arena rows×cols) so any controller can be pinned to the exact build it runs — see [Build identity](#build-identity-get-firmware-version-0xcb).
 - **Telemetry ring (`SET_TELEMETRY` 0xA8 / `GET_TELEMETRY_BLOCK` 0xA9)** — a 64 KiB reset-surviving OCRAM event log (every command with its receive time + reply status, every displayed frame change with SD-load and SPI times, every state change / error glyph / slow SD read; overwrite-oldest, heap-guarded) drained live over USB-CDC with framed chunks and an ack cursor — the last seconds before a hang, without touching the SD card — see [Telemetry ring](#telemetry-ring-set_telemetry-0xa8--get_telemetry_block-0xa9).
-- **Arena hardcoded to G6_2x10** — the panel-set table and CS pin map are baked in. Multi-arena lookup via [`g6_arena_configs.h`](https://github.com/reiserlab/Modular-LED-Display/blob/main/docs/development/g6_arena_configs.h) is deferred.
+- **The board is chosen at build time** (`ARENA_HW_*`, see [Build](#build)) — the panel-set table and CS pin map of each board are baked in (`src/hw/`); the number of panel rows in use is a stored setting (`SET_ACTIVE_ROWS` 0xD3). Multi-arena lookup via [`g6_arena_configs.h`](https://github.com/reiserlab/Modular-LED-Display/blob/main/docs/development/g6_arena_configs.h) is deferred.
 - **25 MHz SPI**, MSB-first, **CPOL=1 / CPHA=1 (Mode 3)** per [`g6_01-panel-protocol.md`](https://github.com/reiserlab/Modular-LED-Display/blob/main/docs/development/g6_01-panel-protocol.md) § SPI framing. (Panels accept up to 30 MHz; the build's clock is `spi_clock_speed` in `constants.h`, and `0xC5` sets another one, 1 to 30 MHz, until the next restart.)
 - **G6 v2 `.pat` format** ([`g6_04-pattern-file-format.md`](https://github.com/reiserlab/Modular-LED-Display/blob/main/docs/development/g6_04-pattern-file-format.md)) is the on-disk file format the SD reader consumes.
 - **No CIPO confirmation validation.** Panel echoes are clocked out on every transfer but not inspected.
@@ -29,10 +29,14 @@ optional extra is a **Chromium-based browser** (Chrome / Edge / Opera / Brave) f
 Web Serial control panel) in step 4.
 
 1. **Connect the controller.** Plug the Teensy 4.1 on the G6 arena into your computer via USB.
-2. **Flash the controller firmware:**
-   ```
-   pixi run deploy-10-10
-   ```
+2. **Flash the controller firmware** with the one task for your board (nothing checks the
+   board; see [Build](#build)):
+
+   | Board | Command |
+   |---|---|
+   | arena_10-10 v2 | `pixi run deploy-10-10-v2` |
+   | arena_10-14 | `pixi run deploy-10-14` |
+   | arena_10-10 v1.1.7 | `pixi run deploy-10-10-v1` |
 3. **Install the panels.** Add G6 panels running the most recent panel firmware from
    [`reiserlab/LED-Display_G6_Firmware_Panel`](https://github.com/reiserlab/LED-Display_G6_Firmware_Panel).
 4. **Open the [Arena Console](https://reiserlab.github.io/webDisplayTools/arena_console.html)**
@@ -40,7 +44,7 @@ Web Serial control panel) in step 4.
    or Safari).
 5. **Connect to the arena.** Click **Connect to G6 Arena** and pick the correct serial port from
    the chooser (typically `/dev/ttyACM*` on Linux, `COM*` on Windows, `/dev/cu.usbmodem*` on
-   macOS). Close any other program holding the port (e.g. `pixi run monitor-10-10`) first.
+   macOS). Close any other program holding the port (e.g. `pixi run monitor-10-10-v2`) first.
 6. **Light it up.** Click any command — **All On** is a good first test. From there try the
    other buttons, the **Stream** presets, or upload a `.bin`/`.pat`.
 
@@ -49,51 +53,63 @@ Web Serial control panel) in step 4.
 The toolchain (PlatformIO, the Teensy compiler, Python, …) is installed automatically by pixi the
 first time you run a task — you don't install any of it yourself.
 
-**The release builds**, one per supported board, each with every subsystem the board has
-(`platformio.ini`): `arena-10-10-v2` for the arena_10-10 v2 (USB-C PD at start-up, power
-input record, Qwiic jack, LED scan, panel identity at start-up) and `arena-10-14` for the
-arena_10-14 (the same without the power input, PD and LED scan, which need parts that board
-does not have). Both send frames without blocking (metronome, operating modes).
+One build per supported board, each with every subsystem the board has (`platformio.ini`):
 
-They are the builds the bring-up test is run against, on the way to a release candidate; not
-released. Known open points: the `arena-10-14` build has not run on a 10-14 board; USB-C PD
-at start-up has two unsolved power faults (`platformio.ini` names them); the identity sweep
-at start-up needs panel firmware with the v3 query (an older panel shows the PE04 glyph).
+| Board | Environment | Content |
+|---|---|---|
+| arena_10-10 v2 | `arena-10-10-v2` | USB-C PD at start-up, power input record, Qwiic jack, LED scan, raw panel message, panel identity at start-up |
+| arena_10-14 | `arena-10-14` | the same without the power input, PD and LED scan (that board has no PD controller and no supply current monitor) |
+| arena_10-10 v1.1.7 | `arena-10-10-v1` | kept, not developed, not a target of the bring-up test: no power input, Qwiic, LED scan, raw panel message or identity sweep |
 
-```
-pixi run build-10-10-v2    # compile (arena_10-10 v2)
-pixi run deploy-10-10-v2   # compile and upload
-pixi run monitor-10-10-v2  # USB serial monitor (logs to log/)
-pixi run pio run -e arena-10-14              # compile (arena_10-14)
-pixi run pio run -e arena-10-14 -t upload    # compile and upload
-```
-
-Older environments:
+All three send frames without blocking (metronome, operating modes).
 
 ```
-pixi run build-10-10     # compile (arena_10-10)
-pixi run deploy-10-10    # compile and upload (arena_10-10)
-pixi run monitor-10-10   # USB serial monitor (logs to log/)
+pixi run build-10-10-v2     # compile (arena_10-10 v2)
+pixi run deploy-10-10-v2    # compile and upload
+pixi run monitor-10-10-v2   # USB serial monitor (logs to log/)
 
-pixi run build-10-14     # compile (arena_10-14)
-pixi run deploy-10-14    # compile and upload (arena_10-14)
-pixi run monitor-10-14   # USB serial monitor (logs to log/)
+pixi run build-10-14        # the same three for the arena_10-14
+pixi run deploy-10-14
+pixi run monitor-10-14
 
-pixi run build-12-18     # compile (arena_12-18)
-pixi run deploy-12-18    # compile and upload (arena_12-18)
-pixi run monitor-12-18   # USB serial monitor (logs to log/)
-
-pixi run build-2-10      # compile (G6_2x10 -- the CSHL course controllers)
-pixi run deploy-2-10     # compile and upload (G6_2x10)
-pixi run monitor-2-10    # USB serial monitor (logs to log/)
+pixi run build-10-10-v1     # and for the arena_10-10 v1.1.7
+pixi run deploy-10-10-v1
+pixi run monitor-10-10-v1
 ```
 
-Each hardware target also has a `-performance` variant (`deploy-10-10-performance`,
-`deploy-10-14-performance`, `deploy-12-18-performance`, `deploy-2-10-performance`) that builds without `DEBUG_SERIAL`.
+Never flash the v2 build on a v1.1.7 board: nothing checks the board, and two pins the v2
+build reads are open there. `deploy-*` uploads to whichever Teensy answers; with more than
+one attached, unplug the others or flash by serial number (`bench-10-10-v2/flash_one.py`,
+macOS only).
+
+`pixi run deploy-10-14` had another meaning before 2026-12-30 (the blocking debug build).
+What a controller that ran an older build gets with the new one: Analog In 2 is converted by
+the second converter: stored calibration points of that input stay in force and `0xA7` flags
+bit 6 asks for a new calibration of it; the panel identity is read after start-up (panels without the v3 query
+show PE04). The active-rows setting (`0xD3`) and the other stored settings stay.
+
+The first two are the builds the bring-up test is run against, on the way to a release
+candidate; not released. Known open points: the `arena-10-14` build has not run on a 10-14
+board; USB-C PD at start-up has two unsolved power faults (`platformio.ini` names them); the
+identity sweep at start-up needs panel firmware with the v3 query (an older panel shows the
+PE04 glyph). The `arena-10-10-v1` build has not run on a v1.1.7 board since the metronome
+went in (2026-12-21).
+
+Retired on 2026-12-30 (the environments and tasks only; the source behind their flags is
+still there): the blocking builds, the `DEBUG_SERIAL` builds, arena_12-18, G6_2x10, and the
+other 10-10 v2 variants. For the debug prints (`DBG_PRINTF` output) add the flag for one
+build: `PLATFORMIO_BUILD_FLAGS=-DDEBUG_SERIAL pixi run build-10-10-v2` (compiles for all
+three; not run on a board; in the v2 build it leaves 57 KB for the stack instead of 97 KB). The `[spi] CIPO` rows of displayed frames come from the blocking
+frame transfer only, so `pixi run all-on-serial` and `pixi run multi-capture` need the blocking
+debug build of the `main` branch on GitHub (`teensy41-10-10`); with a build from here they say
+NO DATA. Every retired environment is on `main`, among them the v2 build that does not
+negotiate USB-C PD at start-up (`teensy41-10-10-v2-async-performance`) and the G6_2x10 builds.
+A G6_2x10 controller (the CSHL course controllers) stays on its `main` build: the v1 build
+here with 2 active rows has not been tried on one.
 
 The `monitor-*` tasks work on Linux, macOS and Windows and pick the arena's serial port
 automatically. If more than one Teensy is attached, name the port explicitly:
-`pixi run monitor-10-10 -- --port COM5` (or `/dev/cu.usbmodem*`, `/dev/ttyACM*`).
+`pixi run monitor-10-10-v2 -- --port COM5` (or `/dev/cu.usbmodem*`, `/dev/ttyACM*`).
 
 ## Source files
 
@@ -118,7 +134,7 @@ All source files live in `src/`.
 | `PanelReply.h/.cpp` | Panel reply check: compares what every panel answers on every frame with the block it was sent, counts the result (`GET_PANEL_REPLY_STATS` 0xD4 / `SET_PANEL_REPLY_CHECK` 0xD5), logs to the telemetry ring |
 | `ErrorGlyph.h/.cpp` | Composes the 20x20 "CE / NN" controller error frame |
 | `G6PanelProtocol.h` | G6 v1 header/parity, opcodes, block sizes |
-| `ArenaConfig.h` | Hardcoded G6_2x10 panel-set table |
+| `ArenaConfig.h` | Selects the board's panel-set table (`src/hw/ArenaConfig_*.h`) by the `ARENA_HW_*` flag |
 | `constants.h` | Hardware constants, panel geometry, timing, SD/Mode-4/error constants |
 | `commands.h` | `ArenaCommands` enum (G4-compatible, G6-dropped commands marked) |
 | `Version.h` | Build identity constants (git SHA / branch / dirty / date) injected by `scripts/build_version.py`; reported by `GET_FIRMWARE_VERSION` (0xCB) |
@@ -1509,7 +1525,7 @@ blocks with a host receive stamp — the proposal's § 7 sidecar); `tests/teleme
 decoder both it and the HIL tests use.
 ### Qwiic / STEMMA QT jack (I2C bridge)
 
-arena_12-18 has a Qwiic jack, J2: GND, +3.3 V, SDA → Teensy D17 (SDA1), SCL → D16 (SCL1),
+The arena_10-10 v2 and the arena_10-14 have a Qwiic jack (as the retired arena_12-18, J2): GND, +3.3 V, SDA → Teensy D17 (SDA1), SCL → D16 (SCL1),
 i.e. `Wire1` — separate from the MCP4725 AO DAC on `Wire` (D18/D19). The board has no pull-ups
 on it (the breakouts carry 10k each); the firmware runs it at 100 kHz. Two commands expose the
 bus to a host so sensors can be validated without sensor-specific firmware:
@@ -1545,7 +1561,7 @@ qwiic-display-soak` runs the same traffic against an ALL_ON display and reports 
 vs. expected (bench 2026-10-12: 400 fps held, no frame lost, loop gap grows by the wire time).
 `tests/test_qwiic_peripherals.py` covers all of it under pytest. The bus clock is a build-time
 constant with an override for bench work: `PLATFORMIO_BUILD_FLAGS=-DQWIIC_I2C_CLOCK_HZ=400000
-pixi run deploy-12-18`. Bench results: `docs/development/qwiic-bench-2026-10-12.md`.
+pixi run deploy-10-10-v2` (or `deploy-10-14`). Bench results: `docs/development/qwiic-bench-2026-10-12.md`.
 
 ## SD pattern playback (Modes 2/3/4)
 
@@ -1592,7 +1608,7 @@ not shape, is the pass/fail discriminator).
 - `scripts/all_on.py`, `controller_info.py`, `play_pattern.py`, `probe.py` — standalone
   TCP clients (no `arena_interface` dependency).
 - `scripts/all_on_serial.py`, `scripts/multi_port_capture.py` — USB-CDC bench tools for the
-  CIPO diagnostic (`DEBUG_SERIAL` builds): drive all-on over serial and capture/parse the
+  CIPO diagnostic (blocking `DEBUG_SERIAL` builds; no environment builds one now, see Build): drive all-on over serial and capture/parse the
   `[spi] CIPO` stream on the same pipe. `multi_port_capture.py` additionally taps both panels'
   `SPI_DIAG` heartbeats on their own ports to confirm per-panel frame reception.
 - `scripts/telemetry_drain.py` — USB-CDC drainer for the telemetry ring (0xA9 with ack cursor):

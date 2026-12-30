@@ -8,9 +8,13 @@ sends "all on" and captures the CIPO stream -- no separate `pio device monitor`
 (which would fight for the exclusive port).
 
 Requires a diagnostic arena build: the `[spi] CIPO` rows are gated on
--DDEBUG_SERIAL (env teensy41-10-10; flash via `pixi run deploy-10-10`). The
-`pixi run deploy-10-10-performance` build (env teensy41-10-10-performance)
-compiles them out and nothing matches.
+-DDEBUG_SERIAL and come from the blocking frame transfer. No environment of
+platformio.ini builds that any more (the blocking debug environments were
+retired on 2026-12-30): the non-blocking builds send the displayed frames
+another way and, with the flag added, print these rows only for the dark
+frames at Stop. To use this tool, build the blocking debug environment from
+the `main` branch on GitHub (`teensy41-10-10`), where it still exists. With no
+row captured the tool says NO DATA and exits with 2.
 
     pixi run python scripts/all_on_serial.py --port /dev/cu.usbmodem121699401 \
         --label A --duration 50
@@ -25,6 +29,7 @@ every `[spi] CIPO` row at the end:
 """
 
 import argparse
+import sys
 import time
 
 from cipo_common import (
@@ -110,6 +115,13 @@ def main():
         f"\n[{args.label}] tally: "
         + "  ".join(f"{k}={v}" for k, v in sorted(tally.items()))
     )
+    if not tally:
+        # No `[spi] CIPO` row at all: the build does not print them (see the
+        # text at the top). That says nothing about the hardware.
+        print(f"[{args.label}] verdict: NO DATA -> this build prints no [spi] CIPO rows "
+              "(needs a blocking -DDEBUG_SERIAL build with diagnostics unmuted)")
+        print(f"[{args.label}] log: {logpath}")
+        sys.exit(2)
     verdict = (
         "ECHO present -> confirmation flowing"
         if tally.get("ECHO")
