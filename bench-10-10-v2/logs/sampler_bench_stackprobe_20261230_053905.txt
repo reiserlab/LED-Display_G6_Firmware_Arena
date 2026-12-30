@@ -1,0 +1,2 @@
+sampler bench [stackprobe] 2026-12-30 05:39:03 port /dev/cu.usbmodem208523401
+ABORTED: RuntimeError('serial response timeout (1.0s)')

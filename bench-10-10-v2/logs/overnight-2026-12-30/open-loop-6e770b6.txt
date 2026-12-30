@@ -1,0 +1,129 @@
+open-loop timed trials 2026-12-30 02:15:24 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 1 X001_conftest.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; 20 pairs, 8000 Hz, 40 trials of 250 ms at 400 frames/s
+       telemetry: 4779 earlier records read and discarded {'cmd': 1652, 'state_change': 34, 'panel_temp': 2960, 'panel_status': 100, 'ring_overrun': 15, 'error_glyph': 16, 'frame': 1, 'telemetry': 1}
+  trial  0 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 2364 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial  1 (replaced):  63 frames, last index 2, interval 2500-5000 us, command record to first frame record 1541 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial  2 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1516 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial  3 (replaced):  63 frames, last index 2, interval 2500-5000 us, command record to first frame record 1546 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial  4 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1584 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial  5 (replaced):  66 frames, last index 5, interval 2500-5000 us, command record to first frame record 1559 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial  6 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1529 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial  7 (replaced):  64 frames, last index 3, interval 2500-5000 us, command record to first frame record 1586 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial  8 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 2109 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial  9 (replaced):  64 frames, last index 3, interval 2500-5000 us, command record to first frame record 1594 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  trial 10 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1528 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial 11 (replaced):  63 frames, last index 2, interval 2500-5000 us, command record to first frame record 1555 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial 12 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1604 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial 13 (replaced):  62 frames, last index 1, interval 2500-5000 us, command record to first frame record 1622 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial 14 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1606 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial 15 (replaced):  64 frames, last index 3, interval 2500-5000 us, command record to first frame record 1580 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial 16 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1520 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial 17 (replaced):  64 frames, last index 3, interval 2500-5000 us, command record to first frame record 1620 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial 18 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1527 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial 19 (replaced):  66 frames, last index 5, interval 2500-5000 us, command record to first frame record 1536 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial 20 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1619 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial 21 (replaced):  64 frames, last index 3, interval 2500-5000 us, command record to first frame record 1539 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial 22 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1524 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial 23 (replaced):  66 frames, last index 5, interval 2500-5000 us, command record to first frame record 1600 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial 24 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1617 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial 25 (replaced):  63 frames, last index 2, interval 2500-5000 us, command record to first frame record 1504 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial 26 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1541 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial 27 (replaced):  63 frames, last index 2, interval 2500-5000 us, command record to first frame record 1598 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial 28 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1523 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial 29 (replaced):  64 frames, last index 3, interval 2500-5000 us, command record to first frame record 1523 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial 30 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1565 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial 31 (replaced):  65 frames, last index 4, interval 2500-5000 us, command record to first frame record 1555 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial 32 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1538 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial 33 (replaced):  64 frames, last index 3, interval 2500-5000 us, command record to first frame record 1577 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial 34 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1515 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial 35 (replaced):  65 frames, last index 4, interval 2500-5000 us, command record to first frame record 1573 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial 36 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1551 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial 37 (replaced):  66 frames, last index 5, interval 2500-5000 us, command record to first frame record 1534 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]
+  trial 38 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1619 us, first record counts 1 unsent frame of the trial it replaced  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; 99 records, 100 wanted
+  trial 39 (whole):  99 frames, last index 18, interval 2500-5000 us, command record to first frame record 1621 us  <-- 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; superseded (record, count): [(0, 1)]; 99 records, 100 wanted
+intervals over all trials: min 2500 max 5000 us, 3258 intervals
+trial changes (a trial started while the one before showed): 19; last frame of the old trial to first frame of the new one: 2500-4000 us; first record counts one unsent frame of the replaced trial in 18 ([2, 4, 6, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38])
+  FAIL  trial 0: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 0: 99 records, 100 wanted
+  FAIL  trial 1: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 1: superseded (record, count): [(0, 1)]
+  FAIL  trial 2: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 2: 99 records, 100 wanted
+  FAIL  trial 3: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 3: superseded (record, count): [(0, 1)]
+  FAIL  trial 4: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 4: 99 records, 100 wanted
+  FAIL  trial 5: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 5: superseded (record, count): [(0, 1)]
+  FAIL  trial 6: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 6: 99 records, 100 wanted
+  FAIL  trial 7: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 7: superseded (record, count): [(0, 1)]
+  FAIL  trial 8: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 8: 99 records, 100 wanted
+  FAIL  trial 9: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 10: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 10: 99 records, 100 wanted
+  FAIL  trial 11: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 11: superseded (record, count): [(0, 1)]
+  FAIL  trial 12: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 12: 99 records, 100 wanted
+  FAIL  trial 13: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 13: superseded (record, count): [(0, 1)]
+  FAIL  trial 14: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 14: 99 records, 100 wanted
+  FAIL  trial 15: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 15: superseded (record, count): [(0, 1)]
+  FAIL  trial 16: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 16: 99 records, 100 wanted
+  FAIL  trial 17: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 17: superseded (record, count): [(0, 1)]
+  FAIL  trial 18: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 18: 99 records, 100 wanted
+  FAIL  trial 19: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 19: superseded (record, count): [(0, 1)]
+  FAIL  trial 20: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 20: 99 records, 100 wanted
+  FAIL  trial 21: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 21: superseded (record, count): [(0, 1)]
+  FAIL  trial 22: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 22: 99 records, 100 wanted
+  FAIL  trial 23: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 23: superseded (record, count): [(0, 1)]
+  FAIL  trial 24: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 24: 99 records, 100 wanted
+  FAIL  trial 25: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 25: superseded (record, count): [(0, 1)]
+  FAIL  trial 26: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 26: 99 records, 100 wanted
+  FAIL  trial 27: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 27: superseded (record, count): [(0, 1)]
+  FAIL  trial 28: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 28: 99 records, 100 wanted
+  FAIL  trial 29: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 29: superseded (record, count): [(0, 1)]
+  FAIL  trial 30: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 30: 99 records, 100 wanted
+  FAIL  trial 31: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 31: superseded (record, count): [(0, 1)]
+  FAIL  trial 32: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 32: 99 records, 100 wanted
+  FAIL  trial 33: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 33: superseded (record, count): [(0, 1)]
+  FAIL  trial 34: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 34: 99 records, 100 wanted
+  FAIL  trial 35: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 35: superseded (record, count): [(0, 1)]
+  FAIL  trial 36: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 36: 99 records, 100 wanted
+  FAIL  trial 37: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 37: superseded (record, count): [(0, 1)]
+  FAIL  trial 38: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 38: 99 records, 100 wanted
+  FAIL  trial 39: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]
+  FAIL  trial 39: superseded (record, count): [(0, 1)]
+  FAIL  trial 39: 99 records, 100 wanted
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 4
+FAILED: trial 0: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; trial 0: 99 records, 100 wanted; trial 1: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; trial 1: superseded (record, count): [(0, 1)]; trial 2: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; trial 2: 99 records, 100 wanted; trial 3: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; trial 3: superseded (record, count): [(0, 1)]; trial 4: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; trial 4: 99 records, 100 wanted; trial 5: 1 intervals not 2500 us, first (interval number, us): [(19, 5000)]; trial 5: superseded (record, count): [(0, 1)]
+wrote bench-10-10-v2/logs/open_loop_trial_20261230_021536.txt

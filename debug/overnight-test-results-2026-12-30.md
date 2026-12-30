@@ -4,7 +4,71 @@ Branch `claude/fw-modes-range-54bd3d`, arena 10-10 v2 (Teensy 20852340), 20 pane
 on a tee to both analog inputs, no instrument. Plan: `debug/overnight-test-plan-2026-12-30.md`.
 Logs: `bench-10-10-v2/logs/overnight-2026-12-30/` and `bench-10-10-v2/logs/`.
 
-This file is written as the night goes on; the summary at the top is filled in at the end.
+## Summary
+
+Three firmware bugs were found and fixed in the night, each with tests, a Codex review and a
+bench check. Commits on the branch (not pushed): `299ba18`, `21910cf`, `6e770b6`, `5a79b9f`,
+`2a746e7`.
+
+| Finding | What | Fixed in |
+|---|---|---|
+| 1 | A timed trial that was stopped early left its end time armed: the next display went dark when it passed (also on `main`) | `299ba18` |
+| 8 | 40 panel positions, 16-level pattern, 400 frames/s: one frame of every trial went out twice and the trial lost a frame | `5a79b9f` |
+| 9 | The same pattern played backward: frames one refresh period (2.5 ms) late | `2a746e7` |
+
+What the firmware does on this bench after the fixes (10-10 v2, 20 panels, 4 active rows):
+
+The numbers are for commit `2a746e7`, measured on both of its builds as committed: the bench
+build (`teensy41-10-10-async-pd-boot`, runs of 05:42 and 07:49) and the production v2 build
+(`teensy41-10-10-v2-async-performance`, runs of 06:45 to 07:39). The runs of 05:13 to 05:34
+were on builds of the working tree before the commit (`fix9`, `fix9c`; their build record
+reads `5a79b9fd`) and gave the same; they are in the log and not counted here.
+
+- Commands: every command of the opcode sweep is answered (about 210 commands to 73 opcodes;
+  18 opcodes are left out on purpose: SD format and file writes, panel programming, reset,
+  the USB-C supply); every setter without its argument is refused with a text. The six hardware test files that cover trials, version, serial, telemetry, the
+  analog sampler and health pass on both builds (68 tests, 2 of them skipped by design).
+- Frame timing: every frame interval of 160 timed trials at 400 frames/s (40 forward and 40
+  backward on each build, 13,163 intervals inside a trial) is 2500 us (2499 in two trials of
+  one run). From the last frame of a trial to the first of the trial that replaces it: 2500
+  to 3500 us. 600 s of pattern on each build:
+  240,000 refresh frames sent each time, no late pair, no skipped frame start (this long
+  run counts what was sent and reads the frame position four times a second; that every
+  pattern frame came on time is what the timed trials show). Longest tick interrupt: 4 us.
+- Analog inputs: 480,000 conversions a minute, none missed in any timing run; no sample held
+  while a pattern plays. Noise, five runs of 12 rounds (three of them on earlier
+  builds): the difference of the two inputs 0.59 to 0.74 counts (2.9 to 3.6 mV) standard
+  deviation, the same with and without USB traffic; a single input 0.9 to 1.8 counts (4.5 to
+  8.6 mV), changing from run to run and common to
+  both inputs (the source on the tee, not the converter).
+- Soaks of mixed short trials (open loop forward and backward, closed loop, show frame,
+  stream, all-on, mode changes): 30 min on fix 1 (575 trials), 113 min on `5a79b9f` (641
+  trials), 62 min on the bench build of `2a746e7` (361 trials), 35 min on its production
+  build (201 trials); no failed check, every panel reply matched (53.9 million in the 113 min
+  run, 29.7 and 16.7 million in the last two).
+- One thing is not as clean as the rest (finding 10): while frames are streamed over USB, and
+  now and then with other displays, single analog conversions are not started (about 1 in
+  2000 at worst over a 10 min run). No 1 ms sample was without a conversion.
+
+What went wrong on my side: the SD card was formatted by a test file at 01:08 (finding 6; the 20
+pattern files were backed up before and are back on the card, anything else on the card is gone), two runs of the
+whole suite lit the panels at full brightness (finding 5), and a temporary stack-depth probe
+build did not answer commands at 05:40 (three tries; the committed build was flashed back; no measurement).
+
+What this does not show: 40 real panels (20 here, 20 positions absent), Ethernet, a second
+board, timing on an instrument (all times are the controller's own), absolute accuracy of the
+analog inputs, a card that stalls, the stack depth. The list of open points is at the end.
+
+
+State of the board at the end (08:10): the committed bench build `2a746e7`
+(`teensy41-10-10-async-pd-boot`, build record `2a746e71`), restarted, display stopped, Standard mode, 400
+frames/s, 4 active rows (stored, as found), both analog inputs not calibrated (as found). SD
+card: the 20 pattern files of 01:07 under their old names and numbers, each downloaded again
+and compared (`sd-restore.txt`, `sd-restore-2.txt`), and one file more, number 21, `zz_overnight_range5.pat`: the
+night's test pattern (20 frames, 16 levels, 4 rows, range 5). Of the 20 old files, 11 are for 4
+rows and hold the old duty byte (this firmware plays them only with a per-trial range; the
+bench tools pass them over), and 9 are for 2 rows, which this controller, set to 4 active
+rows, does not play. The bench tools need the new file.
 
 ## Log
 
@@ -39,6 +103,20 @@ This file is written as the night goes on; the summary at the top is filled in a
 | 05:13 to 05:30 | fix 9 | the command, timing and noise run (`timing-run.sh fix9`), now with 40 backward trials | **all pass**. 40 trials forward and 40 backward: all 100 frames, every interval 2500 us. Metronome 3 x 60 s: all limits met, no late pair, tick interrupt 4 us at most. Pattern for 600 s: 240,004 frames, 400.00 per second, none late, 600,010 samples none held, longest card read 1210 us |
 | 05:16 to 05:33 | (no port) | Codex review of the read-ahead, three passes | pass 1: the copy read ahead could have reached a `0x70` after Stop (blocking); fixed: only the playback's own step takes it. Pass 2 and 3: no blocking finding in the firmware; the checks were too weak in two places (fixed: the read-ahead is checked per trial, a failed read fails the run, the hardware test tells the builds apart and lets a playback use the copy), a failed read ahead now leaves a record. Not done: listed under "Open" below |
 | 05:34 | fix 9c (the reviewed build, uncommitted) | 40 trials forward, 40 backward (`open-loop-fix9c.txt`, `open-loop-back-fix9c.txt`); six hardware test files (`suite5/`) | **all pass**: every interval 2500 us; 3287 of 3287 and 3288 of 3288 frames after a trial's first were read ahead; trial tests 12, firmware version 9, serial 8 (1 skipped), telemetry 12 (1 skipped), sampler 12, health 15 (with the new read-ahead test) |
+| 05:37 | `2a746e7` | commit of the read-ahead; both builds compile; 194 offline tests pass | |
+| 05:38 to 05:42 | a temporary build of mine (stack-depth probe, never committed) | flashed three times to measure how deep the stack goes | **the probe build did not answer commands** (my fill of the free memory under the stack broke the start, cause not found). `2a746e7` flashed back each time and read back (build record `2a746e71`, health normal). No measurement; the probe is deleted |
+| 05:42 to 06:44 | `2a746e7` (committed bench build) | soak, 62 min, seed 41, 40 % long runs (`soak-2a746e7-bench.txt`) | **pass**: 361 trials (117 open loop, 102 closed loop, 27 show frame, 48 stream, 40 all-on, 27 mode changes), no failed check, pattern movement checked in 218 of 219 pattern trials, 29.7 million panel replies matched, none wrong |
+| 06:45 | `2a746e7` production v2 build (`teensy41-10-10-v2-async-performance`, flashed; build record `2a746e71`) | the command, timing and noise run (`timing-run.sh 2a746e7-v2perf`) | **all pass**. Opcode sweep: `0xDA` is not in this build (error glyph, stopped, by design), all else as on the bench build. 40 trials forward and 40 backward: every interval 2500 us (3289 and 3287), every frame after a trial's first read ahead. Metronome 3 x 60 s: all limits met, 24,003 to 24,004 frames, no late pair, tick interrupt 4 us at most. Pattern for 600 s: 240,000 frames, 400.00 per second, none late, 600,000 samples none held, longest card read 1209 us, no card error. Noise: difference of the inputs 0.71 to 0.74 counts, a single input 1.40 to 1.65 counts |
+| 07:02 | `2a746e7` production v2 build | six hardware test files through the runner (`suite6/`) | all pass: trial tests 12, firmware version 9, serial 8 (1 skipped), telemetry 12 (1 skipped), sampler 12, health 15 |
+| 07:04 to 07:38 | `2a746e7` production v2 build | soak, 35 min, seed 53, 40 % long runs (`soak-2a746e7-v2perf.txt`) | **pass**: 201 trials (59 open loop, 52 closed loop, 37 show frame, 16 stream, 27 all-on, 10 mode changes), no failed check, pattern movement checked in all 111 pattern trials, 16.7 million panel replies matched, none wrong |
+| 07:39 | `2a746e7` production v2 build | when are conversions skipped (`conv_skip_probe.py`, log `conv-skip-probe-2a746e7-v2perf.txt`): all-on, four phases of 30 s with different command traffic | no skipped conversion in any phase, 30 s each (finding 10: the same traffic can run without a skip; too short to rule a command out) |
+| 07:42 | `2a746e7` (committed bench build, flashed back; build record `2a746e71`) | end state: SD card (first version of `bench-10-10-v2/sd_restore.py`: 11 files of the night deleted, 20 files of the backup written, all 20 downloaded and compared with the index), the range-5 test pattern added as file 21, calibration read (`final-snapshot.txt`) | 20 of 20 files match; both inputs not calibrated; display stopped |
+| 07:45 to 08:05 | (no port) | Codex review of this file, the sampling document line and the night's scripts | asked for: the summary to say which build each number is from (done, and the runs repeated on the committed bench build, next row); the restore tool to refuse an index that is not whole and to delete last and only when told (done, moved to `bench-10-10-v2/sd_restore.py` with a backup action and 12 offline tests); the keep-and-mark runner to read the calibration before its first flash (done); exit status and telemetry checks in the probes (done); finding 10 to say what is measured and what is read from the code (done). `overnight_suite.py`: its timeout path could end with a permission error on macOS (fixed; it showed as one test failing now and then) |
+| 07:49 to 08:06 | `2a746e7` (committed bench build) | the command, timing and noise run (`timing-run.sh 2a746e7-bench`) | **all pass**. 40 trials forward and 40 backward: 3290 and 3297 intervals, all 2500 us (2499 in two trials); every frame after a trial's first read ahead. Metronome 3 x 60 s: all limits met, no conversion skipped. Pattern for 600 s: 240,000 frames, none late, 600,002 samples none held, no conversion skipped, longest card read 1225 us. Noise: difference of the inputs 0.66 to 0.67 counts, a single input 1.5 to 1.8 counts |
+| 08:06 | `2a746e7` (committed bench build) | Qwiic light sensor (AS7343) read through the I2C bridge (`scripts/qwiic_read.py`, log `qwiic-read-final.txt`): display stopped, then all-on at range 4 | the sensor answers at 6 reads a second; visible channel 2.4 counts dark, 164 lit. The firmware has the bridge only (`0xB0`, `0xB1`): it does not read a sensor by itself |
+| 08:07 | `2a746e7` (committed bench build) | six hardware test files through the runner (`suite7/`) | all pass: trial tests 12, firmware version 9, serial 8 (1 skipped), telemetry 12 (1 skipped), sampler 12, health 15 |
+| 08:08 | `2a746e7` (committed bench build) | SD card again, with the tool as committed (`sd-restore-2.txt`): the 4 files the test run left deleted, the 20 of the backup compared; then a restart, so that no pattern file is open, and the end state read (`final-snapshot.txt`) | 20 of 20 files match, file 21 kept; both inputs not calibrated; display stopped |
+| 08:10 to 08:35 | (no port) | Codex review, second pass | the restore tool could still take an index that lost its last lines (fixed: end line with the count, the folder is compared with the index, names and sizes checked; `--keep` given twice kept only the last name, fixed); a card that lists no file gave an empty backup (now refused); the suite runner must not take a refused signal for an ended process group (fixed); the calibration scripts refuse a board with any calibration and a board that runs the old firmware; report wording corrected (which of the 20 old files play, the 2499 us intervals, trial hand-over times). 213 offline tests pass. Not reviewed again after these fixes. Left open by the review: the restore tool numbers files by the sorted list, so another client that changes the list meanwhile can make it address the wrong file (needs a firmware command that takes the name or the list generation) |
 
 ## Findings
 
@@ -154,3 +232,79 @@ This file is written as the night goes on; the summary at the top is filled in a
    does not absorb it; the playback steps over frames as before), fragmented files, other
    cards. A read ahead that fails leaves a STATE `sd_slow` record with the error flag, whatever
    it took (second Codex pass), since the step reads the frame again and may succeed.
+10. **Single analog conversions are not started, now and then, while a display runs** (small;
+   no documented limit is broken; cause read from the code, not measured). The counter is
+   `conv_skipped` of `0x95`. The firmware counts there in three places
+   (`src/Metronome.cpp`): the SPI bus is held by a blocking exchange, a pair is still on the
+   wire at the next tick, or a pair ends with less than 26 us of the tick left
+   (`kAdcBudgetUs`). With 20 pairs at 400 frames/s a pair ends about 35 us before the next
+   tick (from the frame time of 2465 us), so the third case has a margin of about 10 us. All
+   interrupts have one priority (on purpose), so my reading is that an interrupt which runs
+   when the pair ends (USB) delays the start by that much. No instrument was on the board, so
+   this is not shown. Measured:
+   - Frames streamed over USB (`0x32`): 0.5 per second on the bench build, 1.0 on the
+     production build, in every soak, before and after tonight's fixes.
+   - Other displays on the bench build: none in 6500 s of the first long soak, 11 in one
+     all-on trial of the second, none in the 600 s pattern run of 07:56.
+   - Other displays on the production build: 181 in 2000 s of its soak, in stretches (two
+     minutes of the 35 hold 103 of them); 207 in 60 s of all-on in the metronome run; 2331
+     in the 600 s pattern run (1 in 2060 conversions); none in 120 s of all-on with four kinds
+     of command traffic 50 min later. That short probe does not rule a command out; it shows
+     that the same traffic can run for two minutes without a skip. What decides the
+     stretches is not found; my guess is the USB interrupts drifting against the tick.
+   - No conversion missed, no 1 ms sample held, in any run: a sample that loses a conversion
+     is the mean of 6 (or 5) and not 7.
+   Whether the two builds really differ I cannot say from one night: the margin is the same
+   10 us in both. Not changed. Ways to make room, each to be measured: start the conversion
+   with less than 26 us left if the conversion is shorter than that, or end the pair sooner.
+
+## Open
+
+For Michael to decide:
+
+1. **Analog Out frame-number lead.** After `2a746e7` the output changes 1.2 ms before the
+   frame's first pair goes on the wire (was 0.05 to 0.7 ms, changing with the card). The step
+   now costs 0.2 ms, so the playback clock could sit closer to the frame boundary and bring
+   the lead down to about 0.5 ms. Not changed: it is a timing a host may rely on.
+2. **RAM1 is close to a step.** The code of the bench build (`teensy41-10-10-async-pd-boot`)
+   ends 140 bytes under a 32 KB block boundary; the production v2 build has 4.5 KB to go. The
+   next code that crosses it takes 32 KB from the stack: 15 KB left with the read-ahead
+   buffer, 23 KB without. Cheap room: the archive index `ar_entries_` (44 KB, not time
+   critical) and the 4 KB of zeros `kZeros` (constant data that Teensy keeps in RAM) can
+   leave RAM1. The stack depth is not measured.
+3. **Default all-on range** is 0, full brightness, after every start (`all_on_range_default`).
+4. **Old points, unchanged:** `0xA4`/`0x97`/telemetry carrying the calibration mark; Mode 4
+   with mixed calibration states; `0xC2` not in the LED-scan allow list; a calibration point
+   blocks the main loop for 200 ms; `CLAUDE.md` line 44 still names the `*-12k` environments
+   (proposed: "constant, 8 kHz (`metronome_hz` in `src/constants.h`).").
+
+Follow-ups (not done):
+
+- A switch to turn the read-ahead off (a bit in `SET_SD_DIAG`), for A/B runs and as a way
+  back without a new build.
+- Fault tests: a card read that fails or stalls during playback (read ahead and at the step),
+  Stop while the card stalls. One frame of read-ahead does not absorb a stall longer than a
+  frame period; the playback then steps over frames, and for a pattern shorter than the stall
+  the catch-up loop comes back to the same frame.
+- An upload that replaces the pattern file a stopped display still has open: the handle stays
+  open on the old file (older than tonight's work; a `0x70` then reads through it).
+- The playback period is a whole number of microseconds: 133 frames/s is 133.014, 399 is
+  399.04 (older than tonight's work).
+- `cal_keep_mark.py`: its wait for the controller is a fixed 13 s; a rework with a readiness
+  check is kept as `cal-keep-mark-readiness-wip.patch` in the log folder (the review found
+  more gaps, so it is not committed).
+- A hardware pytest for frame intervals (today the bench tool `open_loop_trial.py`, forward
+  and `--backward`, is the check; it needs a 16-level pattern for 4 rows on the card).
+- The mixed soak did not catch finding 9: its movement check allows 2 % and two frames.
+- `src/Telemetry.h` line 54: the comment on the size of DMAMEM is out of date.
+- `bench-10-10-v2/sd_restore.py`: deletes and writes by file number; a firmware command that takes
+  the file name or the pattern-list generation would close the gap to another client. The
+  one-off calibration scripts in the log folder have no tests.
+- Skipped conversions (finding 10): a time line of `conv_skipped` over a long pattern run on
+  the production build, to find what the stretches follow; then the margin.
+- The large raw logs of the night (1 ms samples, 3 to 4 MB each: `sampler_bench_*.csv`,
+  `noise_usb_*.csv`), the hex files and the SD backup are in `bench-10-10-v2/logs/` on this
+  Mac and not in the commit.
+- Not testable on this bench: Ethernet and TCP tests (11), AD3 timing, 40 real panels, a
+  second board, negative voltages, PSRAM content.
+

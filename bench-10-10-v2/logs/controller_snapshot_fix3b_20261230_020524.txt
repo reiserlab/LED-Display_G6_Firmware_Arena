@@ -1,0 +1,17 @@
+controller snapshot fix3b 2026-12-30 02:05:22 port /dev/cu.usbmodem208523401
+0xC2 controller info: status 0 echo 0xC2 13 B 01e304e9e51fd17204ffff0300
+  feature bits set: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+0xCB build: status 0 echo 0xCB 46 B 02040afd6361353564393465323032362d31322d3330636c617564652f66772d6d6f6465732d72616e67652d3534
+  build record v2: 4 rows x 10 cols, flags 0xFD, sha ca55d94e, date 2026-12-30, branch claude/fw-modes-range-54
+0xD2 active rows: status 0 echo 0xD2 4 B 04040a01
+  active rows 4 of 4, 10 cols, source 1 (0 default, 1 stored, 2 damaged)
+0x1C panel display mode: status 0 echo 0x1C 1 B 00
+0x17 refresh rate: status 0 echo 0x17 2 B 9001
+  refresh rate 400 /s
+0xCA health: status 0 echo 0xCA 140 B 06096a310000fe6e12006fd11200dcd01200000000000000000000010000000c000000000000000000000000000001000000004c520d02000413720100021102000007536a0a000000000000000000090010cc0100ca70120020250000e03100007f000000bc0100000102000000000000003902960210000400040002002f020000f5e60200ae0805000000
+  health v6: arena state 0, uptime 12.7 s, flags 0x09, reset cause 0x1, frames sent 12
+0x1E operating mode: status 0 echo 0x1E 16 B 0200000090010000401f140014000602
+  OperatingMode(version=2, mode=0, selected=0, panel_disp_mode=0, refresh_hz=400, tick_source=0, display_running=False, dark_on_error=False, metronome_hz=8000, ticks_per_frame=20, pairs=20, all_on_range=0, range_max=6, board_id=2)
+0x95 metronome: status 0 echo 0x95 52 B 0102401f000014008bea000000000000000000000000000000000000e1db0000200e000089000000511d00005900000001000000
+  MetronomeCounters(version=1, sending=False, supply_sampled=True, analog_paused=False, metronome_hz=8000, ticks_per_frame=0, pairs=20, ticks_lost=0, ticks=60043, frames=0, late_slots=0, skipped_slots=0, skipped_frames=0, conversions=56289, conv_skipped=3616, conv_missed=137, samples=7505, samples_held=89, isr_max_us=1, last_frame_us=0)
+0x9B power input: status 0 echo 0x9B 24 B 010f0000009155216a030000000000000000000000000000

@@ -1420,3 +1420,199 @@ def test_suite_fails_a_file_in_which_nothing_ran_and_stops_at_the_end_of_an_inte
         o.main()
     assert len(stops) == n + 3                             # at the start, before the file, and at the end
     assert "Stop accepted" in (tmp_path / "b" / "suite-summary.txt").read_text()
+
+
+# ---- sd_restore ---------------------------------------------------------------------------------
+
+sd_restore = importlib.import_module("sd_restore")
+
+
+class FakeCard:
+    """The pattern files of a card, numbered by sorted name as the firmware does."""
+
+    def __init__(self, files, fail_write=None):
+        self.files, self.temp, self.ops, self.fail_write = dict(files), None, [], fail_write
+
+    def open(self): pass
+    def close(self): pass
+    def _names(self): return sorted(self.files)
+
+    def command(self, op, args=b"", timeout=1.0):
+        from .commands import DELETE_PATTERN_FILE_CMD, GET_FILE_COUNT_CMD, GET_PATTERN_FILENAME_CMD
+        if op == GET_FILE_COUNT_CMD:
+            return 0, op, struct.pack("<H", len(self.files)), []
+        if op == GET_PATTERN_FILENAME_CMD:
+            name = self._names()[struct.unpack("<H", args)[0] - 1].encode()
+            return 0, op, bytes([len(name)]) + name, []
+        if op == DELETE_PATTERN_FILE_CMD:
+            name = self._names()[struct.unpack("<H", args)[0] - 1]
+            self.ops.append(("delete", name))
+            del self.files[name]
+        return 0, op, b"", []
+
+    def upload_file(self, idx, data, timeout=30.0):
+        name = "(new)" if idx == 0 else self._names()[idx - 1]
+        self.ops.append(("write", name))
+        if self.fail_write == name or (idx == 0 and self.fail_write == "(new)"):
+            if idx:
+                del self.files[name]            # the firmware removes the old file first
+            return 3, 0x85, b"", []
+        if idx == 0:
+            self.temp = bytes(data)
+        else:
+            self.files[name] = bytes(data)
+        return 0, 0x85, b"", []
+
+    def rename_file(self, idx, name, timeout=5.0):
+        self.files[name], self.temp = self.temp, None
+        return 0, 0x83, struct.pack("<H", self._names().index(name) + 1), []
+
+    def download_file(self, idx, timeout=30.0):
+        return 0, 0x84, self.files[self._names()[idx - 1]], []
+
+
+def _backup_folder(tmp_path, files):
+    import hashlib
+    d = tmp_path / "backup"
+    d.mkdir()
+    lines = []
+    for i, (name, data) in enumerate(sorted(files.items()), 1):
+        (d / name).write_bytes(data)
+        lines.append(f"{i:2d} {name:24s} status 0 {len(data):8d} B sha1 {hashlib.sha1(data).hexdigest()[:12]} 0.0 s")
+    (d / "INDEX.txt").write_text("\n".join(lines) + "\n")
+    return d
+
+
+WANT = {"a.pat": b"AAAA", "b.pat": b"BBBBBB", "c.pat": b"C"}
+
+
+@pytest.mark.parametrize("damage", ["drop a line", "junk line", "failed download", "name twice", "file missing",
+                                    "file changed", "empty", "name with a space"])
+def test_sd_restore_sends_nothing_for_an_index_that_is_not_whole(tmp_path, monkeypatch, capsys, damage):
+    d = _backup_folder(tmp_path, WANT)
+    lines = (d / "INDEX.txt").read_text().splitlines()
+    if damage == "drop a line":
+        lines = [lines[0], lines[2]]
+    elif damage == "junk line":
+        lines.insert(1, "download of b.pat timed out")
+    elif damage == "failed download":
+        lines[1] = lines[1].replace("status 0", "status 3")
+    elif damage == "name twice":
+        lines[2] = lines[2].replace("c.pat", "a.pat")
+    elif damage == "file missing":
+        (d / "b.pat").unlink()
+    elif damage == "file changed":
+        (d / "b.pat").write_bytes(b"BBBBBx")
+    elif damage == "empty":
+        lines = []
+    elif damage == "name with a space":
+        lines[1] = lines[1].replace("b.pat", "b b.pat")
+    (d / "INDEX.txt").write_text("\n".join(lines) + ("\n" if lines else ""))
+
+    def no_port(port):
+        raise AssertionError("the port was opened")
+    monkeypatch.setattr(sd_restore, "SerialTransport", no_port)
+    assert sd_restore.main(["PORT", "restore", str(d), "--prune"]) == 2
+    assert "nothing sent" in capsys.readouterr().out
+
+
+def test_sd_restore_writes_first_and_deletes_only_when_told(tmp_path, monkeypatch, capsys):
+    d = _backup_folder(tmp_path, WANT)
+    card = FakeCard({"a.pat": b"AAAA", "b.pat": b"other", "x.pat": b"X", "y.pat": b"Y"})
+    monkeypatch.setattr(sd_restore, "SerialTransport", lambda port: card)
+    # Without --prune: the files of the index are put back, the others stay, and it is not a pass.
+    assert sd_restore.main(["PORT", "restore", str(d)]) == 1
+    assert card.ops == [("write", "b.pat"), ("write", "(new)")]
+    assert card.files == {**WANT, "x.pat": b"X", "y.pat": b"Y"}
+    assert "--prune deletes them" in capsys.readouterr().out
+    # With --prune and one name kept: one deletion, after the writes.
+    card.ops.clear()
+    assert sd_restore.main(["PORT", "restore", str(d), "--prune", "--keep", "y.pat"]) == 0
+    assert card.ops == [("delete", "x.pat")]
+    assert card.files == {**WANT, "y.pat": b"Y"}
+    assert "RESTORED" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fails", ["b.pat", "(new)"])
+def test_sd_restore_deletes_nothing_after_a_write_that_failed(tmp_path, monkeypatch, capsys, fails):
+    d = _backup_folder(tmp_path, WANT)
+    card = FakeCard({"a.pat": b"AAAA", "b.pat": b"other", "x.pat": b"X"}, fail_write=fails)
+    monkeypatch.setattr(sd_restore, "SerialTransport", lambda port: card)
+    assert sd_restore.main(["PORT", "restore", str(d), "--prune"]) == 2
+    assert not [op for op in card.ops if op[0] == "delete"]
+    assert "x.pat" in card.files and "ABORTED" in capsys.readouterr().out
+
+
+def test_sd_restore_backup_round_trip(tmp_path, monkeypatch, capsys):
+    card = FakeCard(WANT)
+    monkeypatch.setattr(sd_restore, "SerialTransport", lambda port: card)
+    d = tmp_path / "new"
+    assert sd_restore.main(["PORT", "backup", str(d)]) == 0
+    assert sd_restore.read_index(str(d)) == {n: (len(v), __import__("hashlib").sha1(v).hexdigest()[:12]) for n, v in WANT.items()}
+    assert sd_restore.main(["PORT", "backup", str(d)]) == 2          # never into a folder that holds something
+    card.files = {"b.pat": b"zz", "q.pat": b"Q"}
+    assert sd_restore.main(["PORT", "restore", str(d), "--prune"]) == 0
+    assert card.files == WANT
+    # the index tonight's backup wrote reads as a whole index
+    real = BENCH / "logs" / "overnight-2026-12-30" / "sd-backup"
+    if real.is_dir():
+        assert len(sd_restore.read_index(str(real))) == 20
+
+
+@pytest.mark.parametrize("damage", ["last line lost", "last line and its file lost", "path in a name", "long name", "empty file"])
+def test_sd_restore_sees_an_index_that_lost_its_end(tmp_path, monkeypatch, capsys, damage):
+    card = FakeCard(WANT)
+    monkeypatch.setattr(sd_restore, "SerialTransport", lambda port: card)
+    d = tmp_path / "made"
+    assert sd_restore.main(["PORT", "backup", str(d)]) == 0
+    lines = (d / "INDEX.txt").read_text().splitlines()
+    assert lines[-1] == "# end: 3 files"
+    if damage == "last line lost":                 # cut short: no end line, c.pat's line gone, its file still there
+        lines = lines[:2]
+    elif damage == "last line and its file lost":  # the count of the end line says what is missing
+        lines = lines[:2] + lines[3:]
+        (d / "c.pat").unlink()
+    elif damage == "path in a name":
+        lines[1] = lines[1].replace("b.pat", "../b.pat")
+    elif damage == "long name":
+        lines[1] = lines[1].replace("b.pat", "b" * 64)
+    elif damage == "empty file":
+        lines[1] = lines[1].replace("       6 B", "       0 B")
+    (d / "INDEX.txt").write_text("\n".join(lines) + "\n")
+    card.ops.clear()
+
+    def no_port(port):
+        raise AssertionError("the port was opened")
+    monkeypatch.setattr(sd_restore, "SerialTransport", no_port)
+    assert sd_restore.main(["PORT", "restore", str(d), "--prune"]) == 2
+    assert "nothing sent" in capsys.readouterr().out and card.files == WANT
+
+
+def test_sd_restore_keeps_every_name_given_and_makes_no_backup_of_nothing(tmp_path, monkeypatch, capsys):
+    d = _backup_folder(tmp_path, WANT)
+    card = FakeCard({**WANT, "x.pat": b"X", "y.pat": b"Y", "z.pat": b"Z"})
+    monkeypatch.setattr(sd_restore, "SerialTransport", lambda port: card)
+    assert sd_restore.main(["PORT", "restore", str(d), "--prune", "--keep", "x.pat", "--keep", "y.pat"]) == 0
+    assert card.ops == [("delete", "z.pat")] and card.files == {**WANT, "x.pat": b"X", "y.pat": b"Y"}
+    # a card that lists nothing (not mounted, or empty) is not a backup, and leaves no index behind
+    card.files = {}
+    e = tmp_path / "nothing"
+    assert sd_restore.main(["PORT", "backup", str(e)]) == 1
+    assert not (e / "INDEX.txt").exists() and "NOT A BACKUP" in capsys.readouterr().out
+
+
+def test_suite_timeout_does_not_take_a_refused_signal_for_an_ended_group(monkeypatch, tmp_path):
+    o = overnight_suite
+    real = o.os.killpg
+
+    def refused(pid, sig):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(o.os, "killpg", refused)
+    cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+    try:
+        with pytest.raises(PermissionError):       # the child still runs: not "gone"
+            o.run_pytest(cmd, tmp_path / "a.log", 0.5)
+    finally:
+        monkeypatch.setattr(o.os, "killpg", real)
+        import subprocess
+        subprocess.run(["pkill", "-f", "import time; time.sleep(30)"], check=False)

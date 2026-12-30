@@ -1,0 +1,76 @@
+files on the card, 2026-12-30 07:42:59:
+ 1 X001_conftest.pat               162538 B sha1 1de2c916d9b6
+ 2 X002_conftest.pat               162538 B sha1 1de2c916d9b6
+ 3 X003_conftest.pat               162538 B sha1 1de2c916d9b6
+ 4 X004_conftest.pat               162538 B sha1 1de2c916d9b6
+ 5 X005_conftest.pat               162538 B sha1 1de2c916d9b6
+ 6 X006_conftest.pat               162538 B sha1 db9cc02e78dd
+ 7 X007_conftest.pat               162538 B sha1 1de2c916d9b6
+ 8 X008_conftest.pat               162538 B sha1 db9cc02e78dd
+ 9 X009_conftest.pat               162538 B sha1 1de2c916d9b6
+10 X010_conftest.pat               162538 B sha1 1de2c916d9b6
+11 X011_conftest.pat               162538 B sha1 1de2c916d9b6
+12 X012_conftest.pat               162538 B sha1 1de2c916d9b6
+13 X013_conftest.pat               162538 B sha1 1de2c916d9b6
+14 X014_conftest.pat               162538 B sha1 1de2c916d9b6
+15 X015_conftest.pat               162538 B sha1 1de2c916d9b6
+16 X016_conftest.pat               162538 B sha1 1de2c916d9b6
+17 X017_conftest.pat               162538 B sha1 1de2c916d9b6
+18 X018_conftest.pat               162538 B sha1 1de2c916d9b6
+19 X019_conftest.pat               162538 B sha1 1de2c916d9b6
+20 X020_conftest.pat               162538 B sha1 1de2c916d9b6
+21 conftest.pat                    162538 B sha1 1de2c916d9b6
+the index names 20 files
+deleted X020_conftest.pat (not in the index)
+deleted X019_conftest.pat (not in the index)
+deleted X018_conftest.pat (not in the index)
+deleted X017_conftest.pat (not in the index)
+deleted X016_conftest.pat (not in the index)
+deleted X015_conftest.pat (not in the index)
+deleted X014_conftest.pat (not in the index)
+deleted X013_conftest.pat (not in the index)
+deleted X012_conftest.pat (not in the index)
+deleted X011_conftest.pat (not in the index)
+written over X001_conftest.pat (162538 B, 0.0 s)
+uploaded     X001_soak.pat (162538 B, 0.1 s)
+written over X002_conftest.pat (162538 B, 0.0 s)
+written over X003_conftest.pat (162538 B, 0.0 s)
+written over X004_conftest.pat (162538 B, 0.1 s)
+written over X005_conftest.pat (162538 B, 0.0 s)
+kept    X006_conftest.pat (same content)
+written over X007_conftest.pat (162538 B, 0.0 s)
+kept    X008_conftest.pat (same content)
+written over X009_conftest.pat (81338 B, 0.0 s)
+written over X010_conftest.pat (81338 B, 0.0 s)
+written over conftest.pat (162538 B, 0.0 s)
+uploaded     gh16_concurrent.pat (8132018 B, 2.7 s)
+uploaded     gh16_guard.pat (81338 B, 0.1 s)
+uploaded     gh16_stall.pat (8132018 B, 2.8 s)
+uploaded     gh16_throttle.pat (813218 B, 0.2 s)
+uploaded     pr27_archive.pat (81338 B, 0.1 s)
+uploaded     pr27_concurrent.pat (81338 B, 0.1 s)
+uploaded     pr27_stall.pat (81338 B, 0.1 s)
+uploaded     soak.pat (162538 B, 0.1 s)
+files on the card after the restore:
+ 1 X001_conftest.pat               162538 B sha1 db9cc02e78dd
+ 2 X001_soak.pat                   162538 B sha1 db9cc02e78dd
+ 3 X002_conftest.pat               162538 B sha1 db9cc02e78dd
+ 4 X003_conftest.pat               162538 B sha1 db9cc02e78dd
+ 5 X004_conftest.pat               162538 B sha1 db9cc02e78dd
+ 6 X005_conftest.pat               162538 B sha1 db9cc02e78dd
+ 7 X006_conftest.pat               162538 B sha1 db9cc02e78dd
+ 8 X007_conftest.pat               162538 B sha1 db9cc02e78dd
+ 9 X008_conftest.pat               162538 B sha1 db9cc02e78dd
+10 X009_conftest.pat                81338 B sha1 c37898752b7f
+11 X010_conftest.pat                81338 B sha1 562af04c4c62
+12 conftest.pat                    162538 B sha1 db9cc02e78dd
+13 gh16_concurrent.pat            8132018 B sha1 5db99a3773c5
+14 gh16_guard.pat                   81338 B sha1 562af04c4c62
+15 gh16_stall.pat                 8132018 B sha1 5db99a3773c5
+16 gh16_throttle.pat               813218 B sha1 9a4832c9a196
+17 pr27_archive.pat                 81338 B sha1 562af04c4c62
+18 pr27_concurrent.pat              81338 B sha1 562af04c4c62
+19 pr27_stall.pat                   81338 B sha1 562af04c4c62
+20 soak.pat                        162538 B sha1 db9cc02e78dd
+20 of 20 files match the index; not in the index: none
+RESTORED

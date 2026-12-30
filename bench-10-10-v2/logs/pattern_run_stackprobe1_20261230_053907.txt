@@ -1,0 +1,2 @@
+pattern run stackprobe1, 5 s 2026-12-30 05:39:05 port /dev/cu.usbmodem208523401
+ABORTED: RuntimeError('serial response timeout (1.0s)')

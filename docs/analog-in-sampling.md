@@ -34,7 +34,16 @@ owns the ADC, and these points differ from the text below:
   195 in the first 12 s after a start (most likely the panel scan at boot; not
   traced). While a display runs it must stay 0. The single conversions are
   counted apart, in `GET_METRONOME` (0x95): skipped (not started) and missed
-  (not finished, or dropped for a transfer). `SET_METRONOME` (0x94) bit 0
+  (not finished, or dropped for a transfer). A conversion is skipped when its
+  panel pair leaves less than 26 us of the tick. With 20 pairs at 400 frames/s
+  a pair ends about 35 us before the next tick, so about 10 us are to spare,
+  and skips are seen with no pair that is too long. Measured on the same board
+  (2026-12-30), of 8000 conversion slots per second: 0.5 to 1 skipped per
+  second while frames are streamed over USB, and from none to 4 per second,
+  in stretches, with other displays; no 1 ms sample was held for it. The
+  likely cause is another interrupt (USB) that delays the end of the pair; it
+  was not measured.
+  `SET_METRONOME` (0x94) bit 0
   clears those; `missed` of `0x91` restarts when sampling does.
 - **Calibration.** The calibration (0xA6) reads each input on the converter
   that samples it. The two converters differ by a few counts, so the stored

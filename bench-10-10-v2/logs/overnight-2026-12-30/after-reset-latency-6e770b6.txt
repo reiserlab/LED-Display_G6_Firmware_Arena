@@ -1,0 +1,23 @@
+first answer at uptime 5.60 s
+  uptime   5.68 s: the reply took    77 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime   5.76 s: the reply took    50 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime   5.84 s: the reply took    47 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime   5.92 s: the reply took    49 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime   6.00 s: the reply took    52 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime   6.07 s: the reply took    48 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime   6.15 s: the reply took    51 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime   6.23 s: the reply took    52 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime   6.31 s: the reply took    51 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime  10.79 s: the reply took  1263 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime  10.87 s: the reply took    48 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime  10.95 s: the reply took    55 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime  11.02 s: the reply took    52 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime  11.10 s: the reply took    48 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime  11.18 s: the reply took    48 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime  11.26 s: the reply took    52 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime  11.34 s: the reply took    53 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime  11.42 s: the reply took    48 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime  11.50 s: the reply took    55 ms (slow op 2, 531 us; loop max 1233282 us)
+  uptime  11.58 s: the reply took    27 ms (slow op 2, 531 us; loop max 1233282 us)
+1389 reads in 40 s; slowest 1263 ms; over 20 ms: 20, the last at uptime 11.6 s
+end: uptime 45.7 s, loop max 1233282 us, slow op 2 531 us, state 0

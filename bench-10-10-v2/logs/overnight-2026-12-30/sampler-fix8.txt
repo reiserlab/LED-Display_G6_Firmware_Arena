@@ -1,0 +1,143 @@
+sampler bench [fix8] 2026-12-30 02:54:20 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+firmware: sha 6e770b68, date 2026-12-30, branch claude/fw-modes-range-54
+calibration record: version 2, adc_bits 0x0C, source 1, flags 0x00
+  Analog In 1: valid 0, A 0.0 counts = 0 mV, B 0.0 counts = 0 mV, deadband 20 mV, time 0
+  Analog In 2: valid 0, A 0.0 counts = 0 mV, B 0.0 counts = 0 mV, deadband 20 mV, time 0
+0x97 header: Analog In 1 calibrated False, Analog In 2 calibrated False, supply present True
+  pass  0x97 calibrated flags agree with the record
+stopped; Analog Out 0 mV: 3005 samples (0 lost by the reader; 508 requests, median 6 samples each)
+  pass  stopped; Analog Out 0 mV: the record is complete: 3005 of 3000 samples, 0 lost, 24094 ticks
+  pass  stopped; Analog Out 0 mV: 1000 samples and 8000 ticks a second by the host's clock (2%): 999.8 samples/s, 8000 ticks/s
+  Analog In 1  2078.31 counts (SD 1.028) =    150.5 mV | Analog In 2  2079.22 counts (SD 1.307) =    154.9 mV | In 2 - In 1 +0.910 counts (SD 0.744)
+  supply 893.0 mA (SD 1.5); held: inputs 0, supply 0; clipped 0
+  Analog In 1, the last sample of each reply and the first of the next: SD 1.033 counts (1014); the others: SD 1.025 (1991)
+  counters: 24094 ticks, 24094 conversion slots taken, 0 skipped, 0 missed, 0 samples held, 0 ticks lost, tick interrupt max 1 us, frames 0, late slots 0, skipped slots 0
+  pass  stopped; Analog Out 0 mV: no sample held or clipped: held 0, supply held 0, clipped 0, held by the counter 0
+  pass  stopped; Analog Out 0 mV: every conversion slot taken: 24094 of 24094
+  pass  stopped; Analog Out 0 mV: no tick lost, tick interrupt under 40 us: 0 lost, 1 us
+stopped; Analog Out 1000 mV: 3002 samples (0 lost by the reader; 509 requests, median 6 samples each)
+  pass  stopped; Analog Out 1000 mV: the record is complete: 3002 of 3000 samples, 0 lost, 24072 ticks
+  pass  stopped; Analog Out 1000 mV: 1000 samples and 8000 ticks a second by the host's clock (2%): 999.8 samples/s, 8000 ticks/s
+  Analog In 1  2289.38 counts (SD 1.020) =   1181.3 mV | Analog In 2  2290.10 counts (SD 1.195) =   1184.9 mV | In 2 - In 1 +0.722 counts (SD 0.612)
+  supply 892.7 mA (SD 1.6); held: inputs 0, supply 0; clipped 0
+  Analog In 1, the last sample of each reply and the first of the next: SD 1.013 counts (1016); the others: SD 1.023 (1986)
+  counters: 24072 ticks, 24072 conversion slots taken, 0 skipped, 0 missed, 0 samples held, 0 ticks lost, tick interrupt max 1 us, frames 0, late slots 0, skipped slots 0
+  pass  stopped; Analog Out 1000 mV: no sample held or clipped: held 0, supply held 0, clipped 0, held by the counter 0
+  pass  stopped; Analog Out 1000 mV: every conversion slot taken: 24072 of 24072
+  pass  stopped; Analog Out 1000 mV: no tick lost, tick interrupt under 40 us: 0 lost, 1 us
+stopped; Analog Out 2000 mV: 3001 samples (0 lost by the reader; 505 requests, median 6 samples each)
+  pass  stopped; Analog Out 2000 mV: the record is complete: 3001 of 3000 samples, 0 lost, 24060 ticks
+  pass  stopped; Analog Out 2000 mV: 1000 samples and 8000 ticks a second by the host's clock (2%): 1000.0 samples/s, 8000 ticks/s
+  Analog In 1  2501.67 counts (SD 0.842) =   2218.2 mV | Analog In 2  2502.25 counts (SD 0.982) =   2221.0 mV | In 2 - In 1 +0.581 counts (SD 0.557)
+  supply 892.8 mA (SD 1.6); held: inputs 0, supply 0; clipped 0
+  Analog In 1, the last sample of each reply and the first of the next: SD 0.860 counts (1008); the others: SD 0.832 (1993)
+  counters: 24060 ticks, 24060 conversion slots taken, 0 skipped, 0 missed, 0 samples held, 0 ticks lost, tick interrupt max 1 us, frames 0, late slots 0, skipped slots 0
+  pass  stopped; Analog Out 2000 mV: no sample held or clipped: held 0, supply held 0, clipped 0, held by the counter 0
+  pass  stopped; Analog Out 2000 mV: every conversion slot taken: 24060 of 24060
+  pass  stopped; Analog Out 2000 mV: no tick lost, tick interrupt under 40 us: 0 lost, 1 us
+stopped; Analog Out 3000 mV: 3001 samples (0 lost by the reader; 508 requests, median 6 samples each)
+  pass  stopped; Analog Out 3000 mV: the record is complete: 3001 of 3000 samples, 0 lost, 24054 ticks
+  pass  stopped; Analog Out 3000 mV: 1000 samples and 8000 ticks a second by the host's clock (2%): 1000.3 samples/s, 8000 ticks/s
+  Analog In 1  2713.72 counts (SD 1.442) =   3253.8 mV | Analog In 2  2714.47 counts (SD 1.640) =   3257.5 mV | In 2 - In 1 +0.752 counts (SD 0.775)
+  supply 892.4 mA (SD 1.6); held: inputs 0, supply 0; clipped 0
+  Analog In 1, the last sample of each reply and the first of the next: SD 1.460 counts (1014); the others: SD 1.433 (1987)
+  counters: 24054 ticks, 24054 conversion slots taken, 0 skipped, 0 missed, 0 samples held, 0 ticks lost, tick interrupt max 1 us, frames 0, late slots 0, skipped slots 0
+  pass  stopped; Analog Out 3000 mV: no sample held or clipped: held 0, supply held 0, clipped 0, held by the counter 0
+  pass  stopped; Analog Out 3000 mV: every conversion slot taken: 24054 of 24054
+  pass  stopped; Analog Out 3000 mV: no tick lost, tick interrupt under 40 us: 0 lost, 1 us
+stopped; Analog Out 4000 mV: 3004 samples (0 lost by the reader; 511 requests, median 6 samples each)
+  pass  stopped; Analog Out 4000 mV: the record is complete: 3004 of 3000 samples, 0 lost, 24076 ticks
+  pass  stopped; Analog Out 4000 mV: 1000 samples and 8000 ticks a second by the host's clock (2%): 999.7 samples/s, 8000 ticks/s
+  Analog In 1  2926.50 counts (SD 1.275) =   4293.0 mV | Analog In 2  2927.27 counts (SD 1.477) =   4296.8 mV | In 2 - In 1 +0.771 counts (SD 0.628)
+  supply 892.4 mA (SD 1.7); held: inputs 0, supply 0; clipped 0
+  Analog In 1, the last sample of each reply and the first of the next: SD 1.271 counts (1020); the others: SD 1.277 (1984)
+  counters: 24076 ticks, 24076 conversion slots taken, 0 skipped, 0 missed, 0 samples held, 0 ticks lost, tick interrupt max 1 us, frames 0, late slots 0, skipped slots 0
+  pass  stopped; Analog Out 4000 mV: no sample held or clipped: held 0, supply held 0, clipped 0, held by the counter 0
+  pass  stopped; Analog Out 4000 mV: every conversion slot taken: 24076 of 24076
+  pass  stopped; Analog Out 4000 mV: no tick lost, tick interrupt under 40 us: 0 lost, 1 us
+stopped; Analog Out 5000 mV: 3004 samples (0 lost by the reader; 501 requests, median 6 samples each)
+  pass  stopped; Analog Out 5000 mV: the record is complete: 3004 of 3000 samples, 0 lost, 24086 ticks
+  pass  stopped; Analog Out 5000 mV: 1000 samples and 8000 ticks a second by the host's clock (2%): 1000.0 samples/s, 8000 ticks/s
+  Analog In 1  3138.75 counts (SD 1.167) =   5329.7 mV | Analog In 2  3139.59 counts (SD 1.342) =   5333.8 mV | In 2 - In 1 +0.832 counts (SD 0.613)
+  supply 892.4 mA (SD 1.6); held: inputs 0, supply 0; clipped 0
+  Analog In 1, the last sample of each reply and the first of the next: SD 1.163 counts (1000); the others: SD 1.169 (2004)
+  counters: 24086 ticks, 24086 conversion slots taken, 0 skipped, 0 missed, 0 samples held, 0 ticks lost, tick interrupt max 1 us, frames 0, late slots 0, skipped slots 0
+  pass  stopped; Analog Out 5000 mV: no sample held or clipped: held 0, supply held 0, clipped 0, held by the counter 0
+  pass  stopped; Analog Out 5000 mV: every conversion slot taken: 24086 of 24086
+  pass  stopped; Analog Out 5000 mV: no tick lost, tick interrupt under 40 us: 0 lost, 1 us
+  pass  both inputs follow Analog Out over the same span (is the tee fitted?): Analog In 1 spans 1060 counts, Analog In 2 1060 over 0 to 5 V out; 900 or more expected of each, and a ratio of 0.9 to 1.1
+sweep: In 2 - In 1 = +0.761 counts at 2608 counts, slope -0.009 counts per 1000 counts (span 2078 to 3139 counts)
+stopped; Analog Out 2500 mV; 10 s: 10001 samples (0 lost by the reader; 1715 requests, median 6 samples each)
+  pass  stopped; Analog Out 2500 mV; 10 s: the record is complete: 10001 of 10000 samples, 0 lost, 80067 ticks
+  pass  stopped; Analog Out 2500 mV; 10 s: 1000 samples and 8000 ticks a second by the host's clock (2%): 999.9 samples/s, 8000 ticks/s
+  Analog In 1  2607.50 counts (SD 1.334) =   2735.1 mV | Analog In 2  2608.15 counts (SD 1.494) =   2738.2 mV | In 2 - In 1 +0.649 counts (SD 0.715)
+  supply 892.7 mA (SD 1.6); held: inputs 0, supply 0; clipped 0
+  Analog In 1, the last sample of each reply and the first of the next: SD 1.357 counts (3428); the others: SD 1.321 (6573)
+  counters: 80067 ticks, 80067 conversion slots taken, 0 skipped, 0 missed, 0 samples held, 0 ticks lost, tick interrupt max 1 us, frames 0, late slots 0, skipped slots 0
+  pass  stopped; Analog Out 2500 mV; 10 s: no sample held or clipped: held 0, supply held 0, clipped 0, held by the counter 0
+  pass  stopped; Analog Out 2500 mV; 10 s: every conversion slot taken: 80067 of 80067
+  pass  stopped; Analog Out 2500 mV; 10 s: no tick lost, tick interrupt under 40 us: 0 lost, 1 us
+  by sample number mod 7 (1 = two supply conversions and 6 of each input; 2 = the conversion after a slow slot twice):
+    mod   n    In 1 counts  SD     In 2 counts  SD     In2-In1  SD     supply mA  SD
+    0   1429   2607.486  1.261   2608.121  1.400  +0.634  0.712    892.65  1.53
+    1   1428   2607.506  1.122   2608.136  1.238  +0.630  0.734    892.61  1.15
+    2   1428   2607.513  1.161   2608.174  1.266  +0.662  0.691    892.70  1.60
+    3   1429   2607.445  1.547   2608.084  1.771  +0.639  0.718    892.76  1.62
+    4   1429   2607.507  1.229   2608.170  1.374  +0.663  0.691    892.77  1.59
+    5   1429   2607.564  1.223   2608.217  1.381  +0.653  0.716    892.74  1.64
+    6   1429   2607.506  1.687   2608.167  1.893  +0.660  0.738    892.68  1.68
+stopped: 0x9B window after 1.01 s: count 1156 (1.144 per ms; 8/7 = 1.143 when every 1 ms value is taken), mean 545.23 counts = 893.0 mA, min 539, max 549; the 1 ms samples of that time, weighed by their conversions: 893.0 mA
+  pass  stopped: the 0x9B window has the count of the 1 ms supply values (3%): count 1156, 1155 expected; samples in that time: 0 lost, 0 held or clipped, 1000.0 a second
+  pass  stopped: the 0x9B window has the mean of the 1 ms supply values (2%), between its min and max: 893.0 mA against 893.0 mA
+0xA5 raw, mean of 50: 2607.92, 2608.62 counts; 0xA4: 2731 mV, 2734 mV, flags 0x04
+  pass  0xA5 agrees with the samples (2 counts): 2607.92 against 2607.50, 2608.62 against 2608.15
+  pass  0xA6 sample of Analog In 1: the reply names this input, point A, 1024 conversions: input 1, point 0, n 1024
+0xA6 sample, Analog In 1: mean 2607.00 counts (SD 2.50, min 2603, max 2612, n 1024); the 1 ms samples gave 2607.50: direct - sampler = -0.50 counts
+  pass  0xA6 sample of Analog In 1 agrees with the 1 ms samples (3 counts)
+  pass  0xA6 sample of Analog In 2: the reply names this input, point A, 1024 conversions: input 2, point 0, n 1024
+0xA6 sample, Analog In 2: mean 2607.38 counts (SD 2.19, min 2603, max 2611, n 1024); the 1 ms samples gave 2608.15: direct - sampler = -0.78 counts
+  pass  0xA6 sample of Analog In 2 agrees with the 1 ms samples (3 counts)
+stopped; after the calibration samples; 2 s: 2000 samples (0 lost by the reader; 351 requests, median 6 samples each)
+  pass  stopped; after the calibration samples; 2 s: the record is complete: 2000 of 2000 samples, 0 lost, 16053 ticks
+  pass  stopped; after the calibration samples; 2 s: 1000 samples and 8000 ticks a second by the host's clock (2%): 999.9 samples/s, 8000 ticks/s
+  Analog In 1  2607.49 counts (SD 1.279) =   2735.0 mV | Analog In 2  2608.21 counts (SD 1.444) =   2738.5 mV | In 2 - In 1 +0.721 counts (SD 0.716)
+  supply 892.2 mA (SD 1.6); held: inputs 0, supply 0; clipped 0
+  Analog In 1, the last sample of each reply and the first of the next: SD 1.278 counts (700); the others: SD 1.279 (1300)
+  counters: 16053 ticks, 16053 conversion slots taken, 0 skipped, 0 missed, 0 samples held, 0 ticks lost, tick interrupt max 1 us, frames 0, late slots 0, skipped slots 0
+  pass  stopped; after the calibration samples; 2 s: no sample held or clipped: held 0, supply held 0, clipped 0, held by the counter 0
+  pass  stopped; after the calibration samples; 2 s: every conversion slot taken: 16053 of 16053
+  pass  stopped; after the calibration samples; 2 s: no tick lost, tick interrupt under 40 us: 0 lost, 1 us
+  pass  the sampler runs again after the calibration samples (1 count): 2607.49, 2608.21
+  pass  calibration record unchanged
+all-on range 4; Standard; 20 pairs; Analog Out 2500 mV; 15 s: 15005 samples (0 lost by the reader; 2562 requests, median 6 samples each)
+  pass  all-on range 4; Standard; 20 pairs; Analog Out 2500 mV; 15 s: the record is complete: 15005 of 15000 samples, 0 lost, 120082 ticks
+  pass  all-on range 4; Standard; 20 pairs; Analog Out 2500 mV; 15 s: 1000 samples and 8000 ticks a second by the host's clock (2%): 1000.0 samples/s, 8000 ticks/s
+  Analog In 1  2605.36 counts (SD 1.328) =   2724.6 mV | Analog In 2  2605.95 counts (SD 1.478) =   2727.5 mV | In 2 - In 1 +0.587 counts (SD 0.663)
+  supply 1163.7 mA (SD 4.9); held: inputs 0, supply 0; clipped 0
+  Analog In 1, the last sample of each reply and the first of the next: SD 1.325 counts (5122); the others: SD 1.330 (9883)
+  counters: 120082 ticks, 120082 conversion slots taken, 0 skipped, 0 missed, 0 samples held, 0 ticks lost, tick interrupt max 4 us, frames 6004, late slots 0, skipped slots 0
+  pass  all-on range 4; Standard; 20 pairs; Analog Out 2500 mV; 15 s: no sample held or clipped: held 0, supply held 0, clipped 0, held by the counter 0
+  pass  all-on range 4; Standard; 20 pairs; Analog Out 2500 mV; 15 s: every conversion slot taken: 120082 of 120082
+  pass  all-on range 4; Standard; 20 pairs; Analog Out 2500 mV; 15 s: no tick lost, tick interrupt under 40 us: 0 lost, 4 us
+  pass  all-on range 4; Standard; 20 pairs; Analog Out 2500 mV; 15 s: frames at 400 per second, no late or skipped slot: 6004 frames, 6004 expected
+  by sample number mod 7 (1 = two supply conversions and 6 of each input; 2 = the conversion after a slow slot twice):
+    mod   n    In 1 counts  SD     In 2 counts  SD     In2-In1  SD     supply mA  SD
+    0   2144   2605.598  1.251   2606.186  1.416  +0.588  0.639   1164.65  1.68
+    1   2144   2605.201  1.205   2605.800  1.313  +0.599  0.706   1159.27  1.17
+    2   2143   2605.268  1.259   2605.832  1.387  +0.564  0.657   1169.74  1.68
+    3   2143   2605.626  1.497   2606.197  1.683  +0.571  0.669   1164.67  1.53
+    4   2143   2605.470  1.204   2606.090  1.367  +0.621  0.636   1156.25  1.55
+    5   2144   2605.117  1.207   2605.707  1.309  +0.590  0.653   1161.85  1.70
+    6   2144   2605.264  1.534   2605.841  1.725  +0.577  0.674   1169.71  1.63
+all-on: 0x9B window after 1.01 s: count 1156 (1.144 per ms; 8/7 = 1.143 when every 1 ms value is taken), mean 710.18 counts = 1163.2 mA, min 702, max 719; the 1 ms samples of that time, weighed by their conversions: 1163.1 mA
+  pass  all-on: the 0x9B window has the count of the 1 ms supply values (3%): count 1156, 1155 expected; samples in that time: 0 lost, 0 held or clipped, 1000.1 a second
+  pass  all-on: the 0x9B window has the mean of the 1 ms supply values (2%), between its min and max: 1163.2 mA against 1163.1 mA
+  pass  all-on draws more supply current than the stopped arena (5 mA or more): 1163.7 mA against 892.7 mA
+  pass  both inputs stay at the level of the stopped record when the arena is lit (20 counts): 2605.36 and 2605.95 against 2607.50 and 2608.15
+common signal: SD of an input 1.328 / 1.478 counts, of the difference 0.663 counts (stopped: 1.334 / 1.494, difference 0.715)
+  pass  calibration record unchanged at the end
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 4
+ALL PASS
+wrote bench-10-10-v2/logs/sampler_bench_fix8_20261230_025512.txt
+wrote bench-10-10-v2/logs/sampler_bench_fix8_20261230_025420.csv (47032 samples)

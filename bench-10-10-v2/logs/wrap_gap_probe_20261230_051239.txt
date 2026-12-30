@@ -1,0 +1,26 @@
+wrap gap probe 2026-12-30 05:12:31 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 1 X001_conftest.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; 400 frames/s, 2000 ms, first frame 0
+       telemetry: 46 earlier records read and discarded {'frame': 4, 'state_change': 4, 'sd_reads': 1, 'cmd': 16, 'panel_temp': 20, 'telemetry': 1}
+trial 0: 800 frame records; intervals over 2600 us at []: []; frames sent 800, skipped frames 0, late slots 0, skipped slots 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 800, 'reads': 800, 'checkpoint': False}
+       telemetry: 2 earlier records read and discarded {'panel_temp': 1, 'cmd': 1}
+trial 1: 800 frame records; intervals over 2600 us at []: []; frames sent 800, skipped frames 0, late slots 0, skipped slots 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 800, 'reads': 800, 'checkpoint': False}
+       telemetry: 4 earlier records read and discarded {'frame': 1, 'state_change': 1, 'sd_reads': 1, 'cmd': 1}
+trial 2: 800 frame records; intervals over 2600 us at []: []; frames sent 800, skipped frames 0, late slots 0, skipped slots 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 800, 'reads': 800, 'checkpoint': False}
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 0
+ALL PASS

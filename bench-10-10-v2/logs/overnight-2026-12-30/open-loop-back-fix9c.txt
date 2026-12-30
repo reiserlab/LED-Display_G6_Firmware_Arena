@@ -1,0 +1,50 @@
+open-loop timed trials 2026-12-30 05:34:55 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 1 X001_conftest.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; 20 pairs, 8000 Hz, 40 trials of 250 ms at -400 frames/s
+       telemetry: 45 earlier records read and discarded {'panel_temp': 28, 'state_change': 2, 'cmd': 14, 'telemetry': 1}
+  trial  0 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 915 us, 99 read ahead
+  trial  1 (replaced):  63 frames, last index 18, interval 2500-2500 us, command record to first frame record 983 us, 62 read ahead
+  trial  2 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 2140 us, 99 read ahead
+  trial  3 (replaced):  65 frames, last index 16, interval 2500-2500 us, command record to first frame record 996 us, 64 read ahead
+  trial  4 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 2354 us, 99 read ahead
+  trial  5 (replaced):  66 frames, last index 15, interval 2500-2500 us, command record to first frame record 996 us, 65 read ahead
+  trial  6 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 1776 us, 99 read ahead
+  trial  7 (replaced):  64 frames, last index 17, interval 2500-2500 us, command record to first frame record 1019 us, 63 read ahead
+  trial  8 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 1416 us, 99 read ahead
+  trial  9 (replaced):  62 frames, last index 19, interval 2500-2500 us, command record to first frame record 1059 us, 61 read ahead
+  trial 10 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 1505 us, 99 read ahead
+  trial 11 (replaced):  63 frames, last index 18, interval 2500-2500 us, command record to first frame record 969 us, 62 read ahead
+  trial 12 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 2393 us, 99 read ahead
+  trial 13 (replaced):  64 frames, last index 17, interval 2500-2500 us, command record to first frame record 979 us, 63 read ahead
+  trial 14 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 2190 us, 99 read ahead
+  trial 15 (replaced):  64 frames, last index 17, interval 2500-2500 us, command record to first frame record 986 us, 63 read ahead
+  trial 16 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 2023 us, 99 read ahead
+  trial 17 (replaced):  67 frames, last index 14, interval 2500-2500 us, command record to first frame record 1055 us, 66 read ahead
+  trial 18 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 1578 us, 99 read ahead
+  trial 19 (replaced):  66 frames, last index 15, interval 2500-2500 us, command record to first frame record 1074 us, 65 read ahead
+  trial 20 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 1568 us, 99 read ahead
+  trial 21 (replaced):  66 frames, last index 15, interval 2500-2500 us, command record to first frame record 1045 us, 65 read ahead
+  trial 22 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 1667 us, 99 read ahead
+  trial 23 (replaced):  65 frames, last index 16, interval 2500-2500 us, command record to first frame record 985 us, 64 read ahead
+  trial 24 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 1108 us, 99 read ahead, first record counts 1 unsent frame of the trial it replaced
+  trial 25 (replaced):  64 frames, last index 17, interval 2500-2500 us, command record to first frame record 1078 us, 63 read ahead
+  trial 26 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 1340 us, 99 read ahead
+  trial 27 (replaced):  66 frames, last index 15, interval 2500-2500 us, command record to first frame record 1062 us, 65 read ahead
+  trial 28 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 1280 us, 99 read ahead
+  trial 29 (replaced):  64 frames, last index 17, interval 2500-2500 us, command record to first frame record 977 us, 63 read ahead
+  trial 30 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 1449 us, 99 read ahead
+  trial 31 (replaced):  65 frames, last index 16, interval 2500-2500 us, command record to first frame record 966 us, 64 read ahead
+  trial 32 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 1315 us, 99 read ahead
+  trial 33 (replaced):  65 frames, last index 16, interval 2500-2500 us, command record to first frame record 1000 us, 64 read ahead
+  trial 34 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 1293 us, 99 read ahead
+  trial 35 (replaced):  65 frames, last index 16, interval 2500-2500 us, command record to first frame record 961 us, 64 read ahead
+  trial 36 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 1320 us, 99 read ahead
+  trial 37 (replaced):  64 frames, last index 17, interval 2500-2500 us, command record to first frame record 968 us, 63 read ahead
+  trial 38 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 1295 us, 99 read ahead
+  trial 39 (whole): 100 frames, last index 1, interval 2500-2500 us, command record to first frame record 989 us, 99 read ahead
+intervals over all trials: min 2500 max 2500 us, 3288 intervals
+frames read from the card ahead of time: 3288 of 3328 (the first of a trial never is: 40 trials)
+trial changes (a trial started while the one before showed): 19; last frame of the old trial to first frame of the new one: 2500-2500 us; first record counts one unsent frame of the replaced trial in 1 ([24])
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 0
+ALL PASS
+wrote bench-10-10-v2/logs/open_loop_trial_20261230_053506.txt

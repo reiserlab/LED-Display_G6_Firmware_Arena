@@ -1,0 +1,336 @@
+=== -400 100 0
+wrap gap probe 2026-12-30 05:07:18 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 1 X001_conftest.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; -400 frames/s, 1000 ms, first frame 0
+       telemetry: 4699 earlier records read and discarded {'panel_temp': 4579, 'panel_status': 90, 'cmd': 22, 'state_change': 4, 'ring_overrun': 3, 'telemetry': 1}
+trial 0: 399 frame records; intervals over 2600 us at [3]: [5000]; frames sent 400, skipped frames 0, late slots 0, skipped slots 0
+    record   1: frame  19,  +2500 us, sd read 1054 us, send 2466 us, request age 1245 us, superseded 0
+    record   2: frame  18,  +2500 us, sd read 976 us, send 2465 us, request age 1246 us, superseded 0
+    record   3: frame  17,  +2500 us, sd read 859 us, send 2465 us, request age 1245 us, superseded 0
+    record   4: frame  16,  +5000 us, sd read 1158 us, send 2465 us, request age 3745 us, superseded 0
+    record   5: frame  15,  +2500 us, sd read 1051 us, send 2465 us, request age 2395 us, superseded 0
+    record   6: frame  14,  +2500 us, sd read 1027 us, send 2465 us, request age 2395 us, superseded 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 400, 'reads': 400, 'checkpoint': False}
+       telemetry: 5 earlier records read and discarded {'frame': 2, 'state_change': 1, 'sd_reads': 1, 'cmd': 1}
+trial 1: 399 frame records; intervals over 2600 us at [3]: [5000]; frames sent 400, skipped frames 0, late slots 0, skipped slots 0
+    record   1: frame  19,  +2500 us, sd read 1056 us, send 2466 us, request age 1246 us, superseded 0
+    record   2: frame  18,  +2500 us, sd read 976 us, send 2465 us, request age 1246 us, superseded 0
+    record   3: frame  17,  +2500 us, sd read 859 us, send 2465 us, request age 1244 us, superseded 0
+    record   4: frame  16,  +5000 us, sd read 1159 us, send 2465 us, request age 3746 us, superseded 0
+    record   5: frame  15,  +2500 us, sd read 1051 us, send 2465 us, request age 2395 us, superseded 0
+    record   6: frame  14,  +2500 us, sd read 1026 us, send 2465 us, request age 2395 us, superseded 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 400, 'reads': 400, 'checkpoint': False}
+       telemetry: 5 earlier records read and discarded {'frame': 2, 'state_change': 1, 'sd_reads': 1, 'cmd': 1}
+trial 2: 399 frame records; intervals over 2600 us at [3]: [5000]; frames sent 400, skipped frames 0, late slots 0, skipped slots 0
+    record   1: frame  19,  +2500 us, sd read 1056 us, send 2466 us, request age 1246 us, superseded 0
+    record   2: frame  18,  +2500 us, sd read 976 us, send 2465 us, request age 1246 us, superseded 0
+    record   3: frame  17,  +2500 us, sd read 859 us, send 2465 us, request age 1244 us, superseded 0
+    record   4: frame  16,  +5000 us, sd read 1158 us, send 2465 us, request age 3745 us, superseded 0
+    record   5: frame  15,  +2500 us, sd read 1051 us, send 2465 us, request age 2396 us, superseded 0
+    record   6: frame  14,  +2500 us, sd read 1026 us, send 2465 us, request age 2395 us, superseded 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 400, 'reads': 400, 'checkpoint': False}
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 6
+ALL PASS
+wrote bench-10-10-v2/logs/wrap_gap_probe_20261230_050723.txt
+exit 0
+=== -400 100 0 norange
+wrap gap probe 2026-12-30 05:07:23 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 1 X001_conftest.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; -400 frames/s, 1000 ms, first frame 0
+       telemetry: 23 earlier records read and discarded {'panel_temp': 3, 'cmd': 16, 'state_change': 3, 'telemetry': 1}
+trial 0: 399 frame records; intervals over 2600 us at [3]: [5000]; frames sent 400, skipped frames 0, late slots 0, skipped slots 0
+    record   1: frame  19,  +2500 us, sd read 1054 us, send 2465 us, request age 1245 us, superseded 0
+    record   2: frame  18,  +2500 us, sd read 976 us, send 2465 us, request age 1247 us, superseded 0
+    record   3: frame  17,  +2500 us, sd read 859 us, send 2465 us, request age 1244 us, superseded 0
+    record   4: frame  16,  +5000 us, sd read 1158 us, send 2465 us, request age 3745 us, superseded 0
+    record   5: frame  15,  +2500 us, sd read 1051 us, send 2465 us, request age 2396 us, superseded 0
+    record   6: frame  14,  +2500 us, sd read 1027 us, send 2465 us, request age 2394 us, superseded 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 400, 'reads': 400, 'checkpoint': False}
+       telemetry: 2 earlier records read and discarded {'panel_temp': 1, 'cmd': 1}
+trial 1: 399 frame records; intervals over 2600 us at [3]: [5000]; frames sent 400, skipped frames 0, late slots 0, skipped slots 0
+    record   1: frame  19,  +2500 us, sd read 1056 us, send 2465 us, request age 1247 us, superseded 0
+    record   2: frame  18,  +2500 us, sd read 976 us, send 2465 us, request age 1246 us, superseded 0
+    record   3: frame  17,  +2500 us, sd read 861 us, send 2465 us, request age 1246 us, superseded 0
+    record   4: frame  16,  +5000 us, sd read 1158 us, send 2465 us, request age 3745 us, superseded 0
+    record   5: frame  15,  +2500 us, sd read 1052 us, send 2465 us, request age 2397 us, superseded 0
+    record   6: frame  14,  +2500 us, sd read 1026 us, send 2465 us, request age 2394 us, superseded 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 400, 'reads': 400, 'checkpoint': False}
+       telemetry: 5 earlier records read and discarded {'frame': 2, 'state_change': 1, 'sd_reads': 1, 'cmd': 1}
+trial 2: 399 frame records; intervals over 2600 us at [3]: [5000]; frames sent 400, skipped frames 0, late slots 0, skipped slots 0
+    record   1: frame  19,  +2500 us, sd read 1055 us, send 2465 us, request age 1245 us, superseded 0
+    record   2: frame  18,  +2500 us, sd read 975 us, send 2465 us, request age 1245 us, superseded 0
+    record   3: frame  17,  +2500 us, sd read 858 us, send 2465 us, request age 1244 us, superseded 0
+    record   4: frame  16,  +5000 us, sd read 1158 us, send 2465 us, request age 3745 us, superseded 0
+    record   5: frame  15,  +2500 us, sd read 1050 us, send 2465 us, request age 2395 us, superseded 0
+    record   6: frame  14,  +2500 us, sd read 1026 us, send 2465 us, request age 2395 us, superseded 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 400, 'reads': 400, 'checkpoint': False}
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 6
+ALL PASS
+wrote bench-10-10-v2/logs/wrap_gap_probe_20261230_050727.txt
+exit 0
+=== -400 100 7
+wrap gap probe 2026-12-30 05:07:28 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 1 X001_conftest.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; -400 frames/s, 1000 ms, first frame 7
+       telemetry: 45 earlier records read and discarded {'frame': 3, 'state_change': 4, 'sd_reads': 1, 'cmd': 16, 'panel_temp': 20, 'telemetry': 1}
+trial 0: 399 frame records; intervals over 2600 us at [2]: [5000]; frames sent 400, skipped frames 0, late slots 0, skipped slots 0
+    record   0: frame   7,        us, sd read 1006 us, send 2465 us, request age 1244 us, superseded 1
+    record   1: frame   6,  +2500 us, sd read 1046 us, send 2465 us, request age 1244 us, superseded 0
+    record   2: frame   5,  +2500 us, sd read 887 us, send 2465 us, request age 1247 us, superseded 0
+    record   3: frame   4,  +5000 us, sd read 1199 us, send 2465 us, request age 3745 us, superseded 0
+    record   4: frame   3,  +2500 us, sd read 1073 us, send 2465 us, request age 2395 us, superseded 0
+    record   5: frame   2,  +2500 us, sd read 1036 us, send 2465 us, request age 2394 us, superseded 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 400, 'reads': 400, 'checkpoint': False}
+       telemetry: 2 earlier records read and discarded {'panel_temp': 1, 'cmd': 1}
+trial 1: 399 frame records; intervals over 2600 us at [2]: [5000]; frames sent 400, skipped frames 0, late slots 0, skipped slots 0
+    record   0: frame   7,        us, sd read 1059 us, send 2465 us, request age 1307 us, superseded 1
+    record   1: frame   6,  +2500 us, sd read 1036 us, send 2465 us, request age 1246 us, superseded 0
+    record   2: frame   5,  +2500 us, sd read 886 us, send 2465 us, request age 1245 us, superseded 0
+    record   3: frame   4,  +5000 us, sd read 1198 us, send 2465 us, request age 3744 us, superseded 0
+    record   4: frame   3,  +2500 us, sd read 1073 us, send 2465 us, request age 2396 us, superseded 0
+    record   5: frame   2,  +2500 us, sd read 1036 us, send 2465 us, request age 2394 us, superseded 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 400, 'reads': 400, 'checkpoint': False}
+       telemetry: 5 earlier records read and discarded {'frame': 2, 'state_change': 1, 'sd_reads': 1, 'cmd': 1}
+trial 2: 399 frame records; intervals over 2600 us at [2]: [5000]; frames sent 400, skipped frames 0, late slots 0, skipped slots 0
+    record   0: frame   7,        us, sd read 1057 us, send 2465 us, request age 1301 us, superseded 1
+    record   1: frame   6,  +2500 us, sd read 1046 us, send 2465 us, request age 1245 us, superseded 0
+    record   2: frame   5,  +2500 us, sd read 887 us, send 2465 us, request age 1245 us, superseded 0
+    record   3: frame   4,  +5000 us, sd read 1199 us, send 2465 us, request age 3745 us, superseded 0
+    record   4: frame   3,  +2500 us, sd read 1073 us, send 2465 us, request age 2395 us, superseded 0
+    record   5: frame   2,  +2500 us, sd read 1036 us, send 2465 us, request age 2394 us, superseded 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 400, 'reads': 400, 'checkpoint': False}
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 6
+ALL PASS
+wrote bench-10-10-v2/logs/wrap_gap_probe_20261230_050732.txt
+exit 0
+=== 400 200 0
+wrap gap probe 2026-12-30 05:07:33 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 1 X001_conftest.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; 400 frames/s, 2000 ms, first frame 0
+       telemetry: 46 earlier records read and discarded {'frame': 4, 'state_change': 4, 'sd_reads': 1, 'cmd': 16, 'panel_temp': 20, 'telemetry': 1}
+trial 0: 800 frame records; intervals over 2600 us at []: []; frames sent 800, skipped frames 0, late slots 0, skipped slots 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 800, 'reads': 800, 'checkpoint': False}
+       telemetry: 13 earlier records read and discarded {'panel_temp': 12, 'cmd': 1}
+trial 1: 800 frame records; intervals over 2600 us at []: []; frames sent 800, skipped frames 0, late slots 0, skipped slots 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 800, 'reads': 800, 'checkpoint': False}
+       telemetry: 6 earlier records read and discarded {'frame': 3, 'state_change': 1, 'sd_reads': 1, 'cmd': 1}
+trial 2: 800 frame records; intervals over 2600 us at []: []; frames sent 800, skipped frames 0, late slots 0, skipped slots 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 800, 'reads': 800, 'checkpoint': False}
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 6
+ALL PASS
+wrote bench-10-10-v2/logs/wrap_gap_probe_20261230_050740.txt
+exit 0
+=== -200 100 0
+wrap gap probe 2026-12-30 05:07:40 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 1 X001_conftest.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; -200 frames/s, 1000 ms, first frame 0
+       telemetry: 47 earlier records read and discarded {'frame': 5, 'state_change': 4, 'sd_reads': 1, 'cmd': 16, 'panel_temp': 20, 'telemetry': 1}
+trial 0: 200 frame records; intervals over 5100 us at [3, 7, 11, 15, 23, 27, 31, 35, 43, 47, 51, 55, 63, 67, 71, 75, 83, 87, 91, 95, 103, 107, 111, 115, 123, 127, 131, 135, 143, 147, 151, 155, 163, 167, 171, 175, 183, 187, 191, 195]: [7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500]; frames sent 400, skipped frames 0, late slots 0, skipped slots 0
+    record   1: frame  19,  +5000 us, sd read 1056 us, send 2467 us, request age 1246 us, superseded 0
+    record   2: frame  18,  +5000 us, sd read 976 us, send 2465 us, request age 1246 us, superseded 0
+    record   3: frame  17,  +5000 us, sd read 859 us, send 2465 us, request age 1244 us, superseded 0
+    record   4: frame  16,  +7500 us, sd read 1160 us, send 2465 us, request age 3746 us, superseded 0
+    record   5: frame  15,  +2500 us, sd read 1054 us, send 2467 us, request age 1244 us, superseded 0
+    record   6: frame  14,  +5000 us, sd read 1026 us, send 2465 us, request age 1246 us, superseded 0
+    record   5: frame  15,  +2500 us, sd read 1054 us, send 2467 us, request age 1244 us, superseded 0
+    record   6: frame  14,  +5000 us, sd read 1026 us, send 2465 us, request age 1246 us, superseded 0
+    record   7: frame  13,  +5000 us, sd read 886 us, send 2465 us, request age 1246 us, superseded 0
+    record   8: frame  12,  +7500 us, sd read 1179 us, send 2465 us, request age 3745 us, superseded 0
+    record   9: frame  11,  +2500 us, sd read 1064 us, send 2467 us, request age 1244 us, superseded 0
+    record  10: frame  10,  +5000 us, sd read 1014 us, send 2465 us, request age 1246 us, superseded 0
+    record   9: frame  11,  +2500 us, sd read 1064 us, send 2467 us, request age 1244 us, superseded 0
+    record  10: frame  10,  +5000 us, sd read 1014 us, send 2465 us, request age 1246 us, superseded 0
+    record  11: frame   9,  +5000 us, sd read 859 us, send 2465 us, request age 1246 us, superseded 0
+    record  12: frame   8,  +7500 us, sd read 1178 us, send 2465 us, request age 3744 us, superseded 0
+    record  13: frame   7,  +2500 us, sd read 1069 us, send 2467 us, request age 1244 us, superseded 0
+    record  14: frame   6,  +5000 us, sd read 1036 us, send 2465 us, request age 1246 us, superseded 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 200, 'reads': 200, 'checkpoint': False}
+       telemetry: 5 earlier records read and discarded {'frame': 2, 'state_change': 1, 'sd_reads': 1, 'cmd': 1}
+trial 1: 200 frame records; intervals over 5100 us at [3, 7, 11, 15, 23, 27, 31, 35, 43, 47, 51, 55, 63, 67, 71, 75, 83, 87, 91, 95, 103, 107, 111, 115, 123, 127, 131, 135, 143, 147, 151, 155, 163, 167, 171, 175, 183, 187, 191, 195]: [7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500]; frames sent 400, skipped frames 0, late slots 0, skipped slots 0
+    record   1: frame  19,  +5000 us, sd read 1055 us, send 2466 us, request age 1244 us, superseded 0
+    record   2: frame  18,  +5000 us, sd read 975 us, send 2465 us, request age 1245 us, superseded 0
+    record   3: frame  17,  +5000 us, sd read 859 us, send 2465 us, request age 1244 us, superseded 0
+    record   4: frame  16,  +7500 us, sd read 1159 us, send 2465 us, request age 3745 us, superseded 0
+    record   5: frame  15,  +2500 us, sd read 1054 us, send 2466 us, request age 1244 us, superseded 0
+    record   6: frame  14,  +5000 us, sd read 1025 us, send 2465 us, request age 1246 us, superseded 0
+    record   5: frame  15,  +2500 us, sd read 1054 us, send 2466 us, request age 1244 us, superseded 0
+    record   6: frame  14,  +5000 us, sd read 1025 us, send 2465 us, request age 1246 us, superseded 0
+    record   7: frame  13,  +5000 us, sd read 887 us, send 2465 us, request age 1246 us, superseded 0
+    record   8: frame  12,  +7500 us, sd read 1178 us, send 2465 us, request age 3744 us, superseded 0
+    record   9: frame  11,  +2500 us, sd read 1066 us, send 2468 us, request age 1246 us, superseded 0
+    record  10: frame  10,  +5000 us, sd read 1023 us, send 2465 us, request age 1244 us, superseded 0
+    record   9: frame  11,  +2500 us, sd read 1066 us, send 2468 us, request age 1246 us, superseded 0
+    record  10: frame  10,  +5000 us, sd read 1023 us, send 2465 us, request age 1244 us, superseded 0
+    record  11: frame   9,  +5000 us, sd read 859 us, send 2465 us, request age 1245 us, superseded 0
+    record  12: frame   8,  +7500 us, sd read 1179 us, send 2465 us, request age 3746 us, superseded 0
+    record  13: frame   7,  +2500 us, sd read 1071 us, send 2467 us, request age 1246 us, superseded 0
+    record  14: frame   6,  +5000 us, sd read 1036 us, send 2465 us, request age 1246 us, superseded 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 200, 'reads': 200, 'checkpoint': False}
+       telemetry: 2 earlier records read and discarded {'panel_temp': 1, 'cmd': 1}
+trial 2: 200 frame records; intervals over 5100 us at [3, 7, 11, 15, 23, 27, 31, 35, 43, 47, 51, 55, 63, 67, 71, 75, 83, 87, 91, 95, 103, 107, 111, 115, 123, 127, 131, 135, 143, 147, 151, 155, 163, 167, 171, 175, 183, 187, 191, 195]: [7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500, 7500]; frames sent 400, skipped frames 0, late slots 0, skipped slots 0
+    record   1: frame  19,  +5000 us, sd read 1056 us, send 2466 us, request age 1246 us, superseded 0
+    record   2: frame  18,  +5000 us, sd read 975 us, send 2465 us, request age 1245 us, superseded 0
+    record   3: frame  17,  +5000 us, sd read 860 us, send 2465 us, request age 1245 us, superseded 0
+    record   4: frame  16,  +7500 us, sd read 1160 us, send 2465 us, request age 3746 us, superseded 0
+    record   5: frame  15,  +2500 us, sd read 1050 us, send 2466 us, request age 1247 us, superseded 0
+    record   6: frame  14,  +5000 us, sd read 1023 us, send 2465 us, request age 1244 us, superseded 0
+    record   5: frame  15,  +2500 us, sd read 1050 us, send 2466 us, request age 1247 us, superseded 0
+    record   6: frame  14,  +5000 us, sd read 1023 us, send 2465 us, request age 1244 us, superseded 0
+    record   7: frame  13,  +5000 us, sd read 888 us, send 2465 us, request age 1246 us, superseded 0
+    record   8: frame  12,  +7500 us, sd read 1179 us, send 2465 us, request age 3745 us, superseded 0
+    record   9: frame  11,  +2500 us, sd read 1066 us, send 2468 us, request age 1246 us, superseded 0
+    record  10: frame  10,  +5000 us, sd read 1013 us, send 2465 us, request age 1246 us, superseded 0
+    record   9: frame  11,  +2500 us, sd read 1066 us, send 2468 us, request age 1246 us, superseded 0
+    record  10: frame  10,  +5000 us, sd read 1013 us, send 2465 us, request age 1246 us, superseded 0
+    record  11: frame   9,  +5000 us, sd read 860 us, send 2465 us, request age 1246 us, superseded 0
+    record  12: frame   8,  +7500 us, sd read 1179 us, send 2465 us, request age 3747 us, superseded 0
+    record  13: frame   7,  +2500 us, sd read 1069 us, send 2467 us, request age 1245 us, superseded 0
+    record  14: frame   6,  +5000 us, sd read 1035 us, send 2465 us, request age 1246 us, superseded 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 200, 'reads': 200, 'checkpoint': False}
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 6
+ALL PASS
+wrote bench-10-10-v2/logs/wrap_gap_probe_20261230_050745.txt
+exit 0
+=== -133 100 3
+wrap gap probe 2026-12-30 05:07:45 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 1 X001_conftest.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; -133 frames/s, 1000 ms, first frame 3
+       telemetry: 44 earlier records read and discarded {'frame': 2, 'state_change': 4, 'sd_reads': 1, 'cmd': 16, 'panel_temp': 20, 'telemetry': 1}
+trial 0: 133 frame records; intervals over 7618 us at [3, 6, 10]: [10000, 10000, 10000]; frames sent 400, skipped frames 0, late slots 0, skipped slots 0
+    record   1: frame   2,  +7500 us, sd read 1039 us, send 2466 us, request age 1230 us, superseded 0
+    record   2: frame   1,  +7500 us, sd read 867 us, send 2465 us, request age 1212 us, superseded 0
+    record   3: frame   0,  +7500 us, sd read 849 us, send 2465 us, request age 1195 us, superseded 0
+    record   4: frame  19, +10000 us, sd read 1060 us, send 2465 us, request age 3678 us, superseded 0
+    record   5: frame  18,  +5000 us, sd read 975 us, send 2467 us, request age 1157 us, superseded 0
+    record   6: frame  17,  +7500 us, sd read 864 us, send 2465 us, request age 1141 us, superseded 0
+    record   4: frame  19, +10000 us, sd read 1060 us, send 2465 us, request age 3678 us, superseded 0
+    record   5: frame  18,  +5000 us, sd read 975 us, send 2467 us, request age 1157 us, superseded 0
+    record   6: frame  17,  +7500 us, sd read 864 us, send 2465 us, request age 1141 us, superseded 0
+    record   7: frame  16, +10000 us, sd read 1159 us, send 2465 us, request age 3620 us, superseded 0
+    record   8: frame  15,  +7500 us, sd read 1051 us, send 2465 us, request age 3606 us, superseded 0
+    record   9: frame  14,  +7500 us, sd read 1020 us, send 2465 us, request age 3586 us, superseded 0
+    record   8: frame  15,  +7500 us, sd read 1051 us, send 2465 us, request age 3606 us, superseded 0
+    record   9: frame  14,  +7500 us, sd read 1020 us, send 2465 us, request age 3586 us, superseded 0
+    record  10: frame  13,  +5000 us, sd read 879 us, send 2466 us, request age 1068 us, superseded 0
+    record  11: frame  12, +10000 us, sd read 1185 us, send 2465 us, request age 3552 us, superseded 0
+    record  12: frame  11,  +7500 us, sd read 1071 us, send 2465 us, request age 3533 us, superseded 0
+    record  13: frame  10,  +7500 us, sd read 1022 us, send 2465 us, request age 3514 us, superseded 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 134, 'reads': 134, 'checkpoint': False}
+       telemetry: 4 earlier records read and discarded {'frame': 1, 'state_change': 1, 'sd_reads': 1, 'cmd': 1}
+trial 1: 133 frame records; intervals over 7618 us at [3, 6, 10]: [10000, 10000, 10000]; frames sent 400, skipped frames 0, late slots 0, skipped slots 0
+    record   1: frame   2,  +7500 us, sd read 1039 us, send 2466 us, request age 1230 us, superseded 0
+    record   2: frame   1,  +7500 us, sd read 869 us, send 2465 us, request age 1214 us, superseded 0
+    record   3: frame   0,  +7500 us, sd read 850 us, send 2465 us, request age 1196 us, superseded 0
+    record   4: frame  19, +10000 us, sd read 1060 us, send 2465 us, request age 3678 us, superseded 0
+    record   5: frame  18,  +5000 us, sd read 976 us, send 2467 us, request age 1158 us, superseded 0
+    record   6: frame  17,  +7500 us, sd read 863 us, send 2465 us, request age 1140 us, superseded 0
+    record   4: frame  19, +10000 us, sd read 1060 us, send 2465 us, request age 3678 us, superseded 0
+    record   5: frame  18,  +5000 us, sd read 976 us, send 2467 us, request age 1158 us, superseded 0
+    record   6: frame  17,  +7500 us, sd read 863 us, send 2465 us, request age 1140 us, superseded 0
+    record   7: frame  16, +10000 us, sd read 1159 us, send 2465 us, request age 3619 us, superseded 0
+    record   8: frame  15,  +7500 us, sd read 1050 us, send 2465 us, request age 3605 us, superseded 0
+    record   9: frame  14,  +7500 us, sd read 1019 us, send 2465 us, request age 3586 us, superseded 0
+    record   8: frame  15,  +7500 us, sd read 1050 us, send 2465 us, request age 3605 us, superseded 0
+    record   9: frame  14,  +7500 us, sd read 1019 us, send 2465 us, request age 3586 us, superseded 0
+    record  10: frame  13,  +5000 us, sd read 880 us, send 2466 us, request age 1070 us, superseded 0
+    record  11: frame  12, +10000 us, sd read 1184 us, send 2465 us, request age 3551 us, superseded 0
+    record  12: frame  11,  +7500 us, sd read 1072 us, send 2465 us, request age 3533 us, superseded 0
+    record  13: frame  10,  +7500 us, sd read 1023 us, send 2465 us, request age 3515 us, superseded 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 133, 'reads': 133, 'checkpoint': False}
+       telemetry: 13 earlier records read and discarded {'panel_temp': 12, 'cmd': 1}
+trial 2: 133 frame records; intervals over 7618 us at [3, 6, 10]: [10000, 10000, 10000]; frames sent 400, skipped frames 0, late slots 0, skipped slots 0
+    record   1: frame   2,  +7500 us, sd read 1039 us, send 2466 us, request age 1231 us, superseded 0
+    record   2: frame   1,  +7500 us, sd read 866 us, send 2465 us, request age 1212 us, superseded 0
+    record   3: frame   0,  +7500 us, sd read 851 us, send 2465 us, request age 1196 us, superseded 0
+    record   4: frame  19, +10000 us, sd read 1059 us, send 2465 us, request age 3678 us, superseded 0
+    record   5: frame  18,  +5000 us, sd read 976 us, send 2467 us, request age 1158 us, superseded 0
+    record   6: frame  17,  +7500 us, sd read 863 us, send 2465 us, request age 1140 us, superseded 0
+    record   4: frame  19, +10000 us, sd read 1059 us, send 2465 us, request age 3678 us, superseded 0
+    record   5: frame  18,  +5000 us, sd read 976 us, send 2467 us, request age 1158 us, superseded 0
+    record   6: frame  17,  +7500 us, sd read 863 us, send 2465 us, request age 1140 us, superseded 0
+    record   7: frame  16, +10000 us, sd read 1158 us, send 2465 us, request age 3620 us, superseded 0
+    record   8: frame  15,  +7500 us, sd read 1049 us, send 2465 us, request age 3605 us, superseded 0
+    record   9: frame  14,  +7500 us, sd read 1020 us, send 2465 us, request age 3587 us, superseded 0
+    record   8: frame  15,  +7500 us, sd read 1049 us, send 2465 us, request age 3605 us, superseded 0
+    record   9: frame  14,  +7500 us, sd read 1020 us, send 2465 us, request age 3587 us, superseded 0
+    record  10: frame  13,  +5000 us, sd read 881 us, send 2466 us, request age 1070 us, superseded 0
+    record  11: frame  12, +10000 us, sd read 1184 us, send 2465 us, request age 3551 us, superseded 0
+    record  12: frame  11,  +7500 us, sd read 1073 us, send 2465 us, request age 3533 us, superseded 0
+    record  13: frame  10,  +7500 us, sd read 1022 us, send 2465 us, request age 3515 us, superseded 0
+    state record: {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+    state record: {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    state record: {'kind': 2, 'kind_name': 'state_change', 'code': 0, 'arg': 1, 'state_name': 'ALL_OFF'}
+    state record: {'kind': 13, 'kind_name': 'sd_reads', 'code': 0, 'arg': 133, 'reads': 133, 'checkpoint': False}
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 6
+ALL PASS
+wrote bench-10-10-v2/logs/wrap_gap_probe_20261230_050750.txt
+exit 0

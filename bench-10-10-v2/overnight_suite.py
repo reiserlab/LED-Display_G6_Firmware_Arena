@@ -149,17 +149,28 @@ def run_pytest(cmd, log, timeout):
         def end_group():
             # SIGTERM, a moment to close the port, then SIGKILL to the whole group whether or not
             # its leader has gone: a child that ignores SIGTERM would keep the serial port.
-            for sig, wait in ((signal.SIGTERM, 5.0), (signal.SIGKILL, 5.0)):
+            def gone(sig):
+                """Signal the group; True when there is nobody left in it. macOS answers EPERM,
+                not ESRCH, for a group that holds only processes that have ended and are not
+                yet reaped. With the leader still running EPERM means what it says: the
+                group could not be ended, and the caller must not go on as if it had been."""
                 try:
                     os.killpg(p.pid, sig)
                 except ProcessLookupError:
+                    return True
+                except PermissionError:
+                    if p.poll() is None:
+                        raise
+                    return True
+                return False
+
+            for sig, wait in ((signal.SIGTERM, 5.0), (signal.SIGKILL, 5.0)):
+                if gone(sig):
                     return
                 t_end = time.time() + wait
                 while time.time() < t_end:
                     p.poll()
-                    try:
-                        os.killpg(p.pid, 0)
-                    except ProcessLookupError:
+                    if gone(0):
                         return
                     time.sleep(0.1)
 

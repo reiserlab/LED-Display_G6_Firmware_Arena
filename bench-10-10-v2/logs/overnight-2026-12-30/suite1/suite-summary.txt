@@ -1,0 +1,46 @@
+# 2026-12-30 01:08:54 build ca55d94e uptime 177 s state 0; 44 files
+test_active_rows.py: rc 0, 1 s, 6 tests, 0 failed, 0 errors, 0 skipped
+test_analog_cal.py: rc 0, 1 s, 9 tests, 0 failed, 0 errors, 1 skipped
+test_analog_sampler.py: rc 1, 19 s, 12 tests, 1 failed, 0 errors, 0 skipped; FAILED: test_no_misses_during_a_fingerprint_sweep
+test_arena_port.py: rc 0, 1 s, 13 tests, 0 failed, 0 errors, 0 skipped
+test_closed_loop_input.py: rc 1, 1 s, 7 tests, 3 failed, 0 errors, 4 skipped; FAILED: test_loop_input_values, test_sampler_config_refused_during_trial, test_trial_writes_loop_config_record
+test_commands.py: rc 0, 1 s, 14 tests, 0 failed, 0 errors, 0 skipped
+test_dio34.py: rc 0, 1 s, 7 tests, 0 failed, 0 errors, 1 skipped
+test_dio34_pwm.py: rc 0, 31 s, 19 tests, 0 failed, 0 errors, 0 skipped
+test_firmware_version.py: rc 1, 1 s, 9 tests, 2 failed, 0 errors, 0 skipped; FAILED: test_firmware_version_reply_shape, test_sd_diag_legacy_seek_applies_on_same_pattern_restart
+test_gh16_bulk_download.py: rc 1, 87 s, 4 tests, 2 failed, 0 errors, 0 skipped; FAILED: test_stalled_download_recovers, test_tcp_stays_responsive_during_serial_download
+test_gh18_pattern_info.py: rc 0, 1 s, 3 tests, 0 failed, 0 errors, 0 skipped
+test_gh4_trial_params_gain_duration.py: rc 1, 1 s, 3 tests, 3 failed, 0 errors, 0 skipped; FAILED: test_widened_gain_accepted, test_duration_zero_no_autostop, test_duration_autostop
+test_gh4_trial_params_signed_rate.py: rc 1, 1 s, 3 tests, 3 failed, 0 errors, 0 skipped; FAILED: test_forward_playback, test_reverse_playback, test_zero_rate_static
+test_gh5_set_pattern_id.py: rc 1, 1 s, 3 tests, 2 failed, 0 errors, 0 skipped; FAILED: test_load_and_show_frame, test_no_auto_advance
+test_gh6_panel_display_mode.py: rc 0, 1 s, 4 tests, 0 failed, 0 errors, 0 skipped
+test_health.py: rc 1, 6 s, 14 tests, 2 failed, 0 errors, 0 skipped; FAILED: test_cpu_load_rises_with_streamed_frames, test_cmd70_count_increments_per_set_frame_position
+test_io_roles.py: rc 1, 1 s, 11 tests, 1 failed, 0 errors, 0 skipped; FAILED: test_ao_frame_number_tracks_position
+test_lab385_open_loop_frames.py: rc 1, 1 s, 1 tests, 1 failed, 0 errors, 0 skipped; FAILED: test_open_loop_sends_every_frame_in_order
+test_larger_pattern.py: rc 1, 5 s, 6 tests, 1 failed, 0 errors, 3 skipped; FAILED: test_exact_size_has_no_rows_skipped_flag
+test_modes_metronome.py: rc 0, 8 s, 16 tests, 0 failed, 0 errors, 0 skipped
+test_panel_bank_windows.py: rc 0, 1 s, 13 tests, 0 failed, 0 errors, 5 skipped
+test_panel_diag.py: rc 0, 1 s, 5 tests, 0 failed, 0 errors, 1 skipped
+test_panel_identity.py: rc 0, 2 s, 23 tests, 0 failed, 0 errors, 7 skipped
+test_panel_inventory.py: rc 0, 59 s, 17 tests, 0 failed, 0 errors, 0 skipped; RESTART (uptime 395 -> 29 s)
+test_panel_reply.py: rc 0, 3 s, 6 tests, 0 failed, 0 errors, 0 skipped
+test_panel_tail.py: rc 0, 9 s, 8 tests, 0 failed, 0 errors, 0 skipped
+test_pattern_block.py: rc 0, 31 s, 17 tests, 0 failed, 0 errors, 0 skipped
+test_pr15_stuck_row_timeout.py: rc 0, 1 s, 2 tests, 0 failed, 0 errors, 2 skipped
+test_pr27_archive_async.py: rc 1, 4 s, 4 tests, 2 failed, 0 errors, 0 skipped; FAILED: test_second_archive_rejected_while_one_in_flight, test_stalled_archive_recovers
+test_pr27_upload_consume.py: rc 1, 1 s, 2 tests, 2 failed, 0 errors, 0 skipped; FAILED: test_rejected_upload_consumed_once_not_redispatched, test_firmware_upload_rejected_while_transfer_active
+test_pr27_wrap_safe_millis.py: rc 0, 1 s, 1 tests, 0 failed, 0 errors, 0 skipped
+test_pr27_zero_length_upload.py: rc 0, 1 s, 1 tests, 0 failed, 0 errors, 0 skipped
+test_pr42_four_rows.py: rc 5, 1 s, 0 tests, 0 failed, 0 errors, 0 skipped
+test_psram_replay.py: rc 0, 11 s, 15 tests, 0 failed, 0 errors, 0 skipped
+test_qwiic_i2c.py: rc 0, 2 s, 14 tests, 0 failed, 0 errors, 4 skipped
+test_qwiic_peripherals.py: rc 0, 6 s, 7 tests, 0 failed, 0 errors, 6 skipped
+test_qwiic_sensors_unit.py: rc 0, 1 s, 7 tests, 0 failed, 0 errors, 0 skipped
+test_sd_files.py: rc 0, 7 s, 18 tests, 0 failed, 0 errors, 0 skipped
+test_serial_only.py: rc 1, 1 s, 8 tests, 1 failed, 0 errors, 0 skipped; FAILED: test_diag_lines_emitted_when_enabled
+test_serial_partial_command.py: rc 0, 2 s, 4 tests, 0 failed, 0 errors, 0 skipped
+test_stream_trigger.py: rc 0, 1 s, 2 tests, 0 failed, 0 errors, 0 skipped
+test_telemetry.py: rc 1, 4 s, 12 tests, 2 failed, 0 errors, 1 skipped; FAILED: test_overfill_evicts_oldest_and_reports_dropped, test_frame_storm_yields_frame_records_in_index_order
+test_trial_range.py: rc 0, 18 s, 15 tests, 0 failed, 0 errors, 3 skipped
+test_usb_input_soak.py: rc 0, 1 s, 1 tests, 0 failed, 0 errors, 1 skipped
+# done 01:15:52

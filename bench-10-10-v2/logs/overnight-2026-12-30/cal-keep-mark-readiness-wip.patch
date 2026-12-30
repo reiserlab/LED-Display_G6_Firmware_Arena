@@ -1,0 +1,237 @@
+diff --git a/bench-10-10-v2/cal_keep_mark.py b/bench-10-10-v2/cal_keep_mark.py
+index e04ddc7..d8f0543 100644
+--- a/bench-10-10-v2/cal_keep_mark.py
++++ b/bench-10-10-v2/cal_keep_mark.py
+@@ -30,7 +30,12 @@ The typical run (flashes in between are done by hand):
+                                 calibrate1 expect-marked calibrate2 expect-clean levels
+   then again from the old firmware:   calibrate   and on the new one:   expect-marked clear2
+                                 expect-ch2-gone reset expect-ch2-gone clear status
+-Exit status: 0 every check passed, 1 a check failed, 2 a command was refused.
++Before the first step and after a reset the tool waits until the controller's start-up panel
++scan and fingerprint sweep are over (inventory flags, 0xD1): until then a reply can take more
++than a second. A reset after which another firmware answers, or the controller did not
++restart, ends the run there: no later step is sent.
++Exit status: 0 every check passed, 1 a check failed, 2 a command was refused or the controller
++did not get ready.
+ """
+ import struct
+ import sys
+@@ -43,6 +48,11 @@ from tests.test_health import HEALTH_FMT, HEALTH_LEN, Health  # noqa: E402
+ from tests.transport import SerialTransport  # noqa: E402
+ 
+ SET_AO, STOP, GET_HEALTH, RESET = 0xA0, 0x30, 0xCA, 0x01
++GET_INVENTORY = 0xD1
++FEATURE_BOOT_SCAN_FLAG = 12                 # 0xD1 flags bit 0x20 exists (tests/commands.py)
++INV_SWEEPING, INV_BOOT_SCAN_PENDING = 0x04, 0x20
++READY_LIMIT_S = 45.0       # start-up scan 3.5 s after a start, its repeat 4 s later, then the sweep
++NO_FLAG_UPTIME_S = 13.0    # firmware without the flag: measured end of the slow replies, 11.6 s
+ LOW_MV, HIGH_MV = 500, 4500
+ METHOD = 3
+ CHANNELS = {"calibrate": (1, 2), "calibrate1": (1,), "calibrate2": (2,)}
+@@ -82,6 +92,33 @@ def uptime_s(t):
+     return Health._make(struct.unpack(HEALTH_FMT, h)).uptime_ms / 1000.0
+ 
+ 
++def wait_ready(t, limit_s=READY_LIMIT_S, clock=time.monotonic, sleep=time.sleep):
++    """Wait until the start-up panel scan (and its repeat) and the fingerprint sweep are over.
++
++    Until then a reply can take more than a second: a panel position that does not answer costs
++    50 ms with the main loop blocked, and the analog reads of this tool time out after 1 s.
++    Reads only. Returns the seconds waited; ends the run (exit 2) when the controller is not
++    ready after limit_s. Firmware without the flag: wait until its uptime is NO_FLAG_UPTIME_S."""
++    t0 = clock()
++    if not ac.controller_features(cmd(t, ac.GET_INFO)) & (1 << FEATURE_BOOT_SCAN_FLAG):
++        up = uptime_s(t)
++        if up < NO_FLAG_UPTIME_S:
++            sleep(NO_FLAG_UPTIME_S - up)
++        return clock() - t0
++    while True:
++        page = cmd(t, GET_INVENTORY, bytes([0]), timeout=4.0)
++        if len(page) < 3:
++            print(f"inventory page is {len(page)} B: cannot tell whether the start-up scan is over")
++            sys.exit(2)
++        if not page[2] & (INV_SWEEPING | INV_BOOT_SCAN_PENDING):
++            return clock() - t0
++        if clock() - t0 > limit_s:
++            print(f"the controller is not ready after {limit_s:.0f} s (inventory flags 0x{page[2]:02X}): "
++                  "start-up scan or fingerprint sweep still running")
++            sys.exit(2)
++        sleep(0.25)
++
++
+ def check(name, ok, detail=""):
+     print(f"  {'pass' if ok else 'FAIL'}  {name}{': ' + detail if detail else ''}", flush=True)
+     if not ok:
+@@ -161,9 +198,12 @@ def main():
+         if why:
+             print(why)
+             return 2
++        waited = wait_ready(t)             # reads only
++        if waited > 1.0:
++            print(f"waited {waited:.1f} s for the start-up panel scan to end")
+         in_control = IN_CONTROL[0] = True
+         cmd(t, STOP)
+-        for step in steps:
++        for n_step, step in enumerate(steps):
+             print(f"== {step}", flush=True)
+             if step == "status":
+                 record(t)
+@@ -231,7 +271,17 @@ def main():
+                 fw1 = cmd(t, ac.GET_FW)[4:12].decode(errors="replace")
+                 check("the same firmware answers after the reset", fw1 == fw, f"{fw} before, {fw1} after")
+                 check("the controller restarted", up1 < min(up0, 40.0), f"uptime {up0:.1f} s before, {up1:.1f} s after")
+-                record(t)
++                # Not the controller this run was allowed to write to, or not the state the
++                # later steps expect: nothing more is sent to it.
++                if fw1 != fw or not up1 < min(up0, 40.0):
++                    print("the run ends here: no later step is sent (Analog Out 0 and Stop only)")
++                    break
++                why = refusal(steps[n_step + 1:], record(t), replace_real)
++                if why:
++                    print(why)
++                    fails.append("the record after the reset does not allow the steps that follow")
++                    break
++                wait_ready(t)
+         cmd(t, STOP)
+     finally:
+         if in_control:
+diff --git a/tests/test_bench_tools.py b/tests/test_bench_tools.py
+index 03b3946..a907007 100644
+--- a/tests/test_bench_tools.py
++++ b/tests/test_bench_tools.py
+@@ -1376,3 +1376,135 @@ def test_suite_fails_a_file_in_which_nothing_ran_and_stops_at_the_end_of_an_inte
+         o.main()
+     assert len(stops) == n + 3                             # at the start, before the file, and at the end
+     assert "Stop accepted" in (tmp_path / "b" / "suite-summary.txt").read_text()
++
++
++# ---- cal_keep_mark: the wait for the start-up panel scan, and a reset that goes wrong ----
++
++def _cal_record_method3():
++    ch = struct.pack("<BHhHhHI", 3, 1034 * 16, 500, 3102 * 16, 4500, 20, 1700000000)
++    return bytes([2, 12, 1, 0]) + ch + ch
++
++
++def _info_payload(features):
++    return bytes(8) + bytes([2]) + features.to_bytes(2, "little")
++
++
++class _CalPort:
++    """A controller for cal_keep_mark.main(): firmware name, calibration record, inventory flags
++    (one value per read, the last one repeats), uptime, and what a reset changes."""
++    def __init__(self, sent, pages, features=1 << 12, fw_after_reset=b"abcdef12", uptime_ms=(60000, 3000)):
++        self.sent, self.pages, self.features = sent, list(pages), features
++        self.fw, self.fw_after_reset, self.uptime = b"abcdef12", fw_after_reset, list(uptime_ms)
++
++    def __call__(self, port):              # stands in for the class: SerialTransport(port)
++        return self
++
++    def open(self):
++        pass
++
++    def close(self):
++        pass
++
++    def _send(self, frame):
++        self.sent.append(("reset", bytes(frame)))
++        self.fw = self.fw_after_reset
++
++    def command(self, op, data=b"", timeout=None):
++        k = cal_keep_mark
++        self.sent.append((op, bytes(data)))
++        if op == k.ac.GET_FW:
++            return 0, op, bytes(4) + self.fw + bytes(4), None
++        if op == k.ac.GET_CAL:
++            return 0, op, _cal_record_method3(), None
++        if op == k.ac.GET_INFO:
++            return 0, op, _info_payload(self.features), None
++        if op == k.GET_INVENTORY:
++            flags = self.pages.pop(0) if len(self.pages) > 1 else self.pages[0]
++            return 0, op, bytes([1, 40, flags]) + bytes(15), None
++        if op == k.GET_HEALTH:
++            h = [0] * len(k.Health._fields)
++            h[k.Health._fields.index("uptime_ms")] = self.uptime.pop(0) if len(self.uptime) > 1 else self.uptime[0]
++            return 0, op, struct.pack(k.HEALTH_FMT, *h), None
++        return 0, op, _cal_record_method3() if op == k.ac.SET_CAL else b"", None
++
++
++def test_cal_keep_mark_waits_for_the_start_up_scan(monkeypatch):
++    k = cal_keep_mark
++    monkeypatch.setattr(k, "IN_CONTROL", [False])
++    sent, slept, now = [], [], [0.0]
++
++    def sleep(s):
++        slept.append(s)
++        now[0] += s
++
++    # pending, then pending with the sweep running, then the sweep alone, then ready
++    port = _CalPort(sent, [0x21, 0x25, 0x05, 0x01])
++    waited = k.wait_ready(port, clock=lambda: now[0], sleep=sleep)
++    assert [op for op, _ in sent] == [k.ac.GET_INFO] + [k.GET_INVENTORY] * 4
++    assert slept == [0.25] * 3 and waited == pytest.approx(0.75)
++    # already ready: one read, no wait
++    sent.clear(), slept.clear()
++    assert k.wait_ready(_CalPort(sent, [0x01]), clock=lambda: now[0], sleep=sleep) == 0
++    assert len(sent) == 2 and slept == []
++    # never ready: the run ends, and nothing but reads was sent
++    sent.clear()
++    with pytest.raises(SystemExit) as e:
++        k.wait_ready(_CalPort(sent, [0x20]), limit_s=5.0, clock=lambda: now[0], sleep=sleep)
++    assert e.value.code == 2
++    assert {op for op, _ in sent} == {k.ac.GET_INFO, k.GET_INVENTORY}
++    # firmware without the flag: wait until its uptime is past the slow replies
++    sent.clear(), slept.clear()
++    k.wait_ready(_CalPort(sent, [0x20], features=0, uptime_ms=(5000,)), clock=lambda: now[0], sleep=sleep)
++    assert slept == [pytest.approx(8.0)] and k.GET_INVENTORY not in [op for op, _ in sent]
++    sent.clear(), slept.clear()
++    k.wait_ready(_CalPort(sent, [0x20], features=0, uptime_ms=(60000,)), clock=lambda: now[0], sleep=sleep)
++    assert slept == []
++
++
++@pytest.mark.parametrize("fw_after, uptime_ms, stops", [
++    (b"abcdef12", (60000, 3000), False),       # the same firmware, restarted: the run goes on
++    (b"00000000", (60000, 3000), True),        # another firmware answers after the reset
++    (b"abcdef12", (60000, 61000), True),       # the controller did not restart
++])
++def test_cal_keep_mark_ends_the_run_after_a_reset_that_went_wrong(monkeypatch, capsys, fw_after, uptime_ms, stops):
++    k = cal_keep_mark
++    sent = []
++    port = _CalPort(sent, [0x01], fw_after_reset=fw_after, uptime_ms=uptime_ms)
++    monkeypatch.setattr(k, "SerialTransport", port)
++    monkeypatch.setattr(k, "IN_CONTROL", [False])
++    monkeypatch.setattr(k, "fails", [])
++    monkeypatch.setattr(k.time, "sleep", lambda s: None)
++    monkeypatch.setattr(sys, "argv", ["cal_keep_mark.py", "PORT", "reset", "clear"])
++    status = k.main()
++    after = sent[[i for i, s in enumerate(sent) if s[0] == "reset"][0] + 1:]
++    clears = [s for s in after if s[0] == k.ac.SET_CAL]
++    if stops:
++        assert status == 1 and clears == [], "a calibration command went to a controller that failed the reset check"
++        assert "no later step is sent" in capsys.readouterr().out
++        assert {op for op, _ in after} <= {k.GET_HEALTH, k.ac.GET_FW, k.STOP, k.SET_AO}
++    else:
++        assert len(clears) == 2            # clear: both inputs (the fake record does not change, so the run reports that)
++
++
++def test_cal_keep_mark_checks_the_record_again_after_a_reset(monkeypatch, capsys):
++    """A real calibration that is on the board after the reset is not cleared by a later step."""
++    k = cal_keep_mark
++    sent = []
++    port = _CalPort(sent, [0x01])
++    records = iter([_cal_record_method3(), _cal_record(0)])   # before the reset: test points; after: driven points
++
++    def command(op, data=b"", timeout=None, inner=port.command):
++        if op == k.ac.GET_CAL:
++            sent.append((op, bytes(data)))
++            return 0, op, next(records), None
++        return inner(op, data, timeout)
++
++    port.command = command
++    monkeypatch.setattr(k, "SerialTransport", port)
++    monkeypatch.setattr(k, "IN_CONTROL", [False])
++    monkeypatch.setattr(k, "fails", [])
++    monkeypatch.setattr(k.time, "sleep", lambda s: None)
++    monkeypatch.setattr(sys, "argv", ["cal_keep_mark.py", "PORT", "reset", "clear"])
++    assert k.main() == 1
++    assert "no undo" in capsys.readouterr().out
++    assert not [s for s in sent if s[0] == k.ac.SET_CAL]

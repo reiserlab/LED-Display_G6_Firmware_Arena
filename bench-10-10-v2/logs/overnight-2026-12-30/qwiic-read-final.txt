@@ -1,0 +1,42 @@
+# serial /dev/cu.usbmodem208523401; TSL2591 gain=med atime=100 ms; AS7343 gain=64; round = 150 ms (~6.7 Hz) + 0 s; Ctrl-C for stats
+08:06:25.339  AS7343[root] 405:    0 425:    0 450:    0 475:    0 515:    0 550:    0 555:    1 600:    2 640:    2 690:    1 745:    0 855:    1 VIS:    3
+08:06:25.503  AS7343[root] 405:    0 425:    0 450:    0 475:    0 515:    0 550:    0 555:    1 600:    2 640:    2 690:    1 745:    0 855:    1 VIS:    3
+08:06:25.669  AS7343[root] 405:    0 425:    0 450:    0 475:    0 515:    0 550:    0 555:    1 600:    2 640:    2 690:    1 745:    0 855:    1 VIS:    2
+08:06:25.834  AS7343[root] 405:    0 425:    0 450:    0 475:    0 515:    0 550:    0 555:    1 600:    2 640:    2 690:    1 745:    0 855:    1 VIS:    2
+08:06:26.001  AS7343[root] 405:    0 425:    0 450:    0 475:    0 515:    0 550:    0 555:    1 600:    2 640:    2 690:    1 745:    0 855:    1 VIS:    2
+
+# 5 rounds in 0.8 s (6.0 Hz)
+#   AS7343[root].F1_405          min       0.0  max       0.0  mean       0.0  spread   0.0 %
+#   AS7343[root].F2_425          min       0.0  max       0.0  mean       0.0  spread   0.0 %
+#   AS7343[root].FZ_450          min       0.0  max       0.0  mean       0.0  spread   0.0 %
+#   AS7343[root].F3_475          min       0.0  max       0.0  mean       0.0  spread   0.0 %
+#   AS7343[root].F4_515          min       0.0  max       0.0  mean       0.0  spread   0.0 %
+#   AS7343[root].F5_550          min       0.0  max       0.0  mean       0.0  spread   0.0 %
+#   AS7343[root].FY_555          min       1.0  max       1.0  mean       1.0  spread   0.0 %
+#   AS7343[root].FXL_600         min       2.0  max       2.0  mean       2.0  spread   0.0 %
+#   AS7343[root].F6_640          min       2.0  max       2.0  mean       2.0  spread   0.0 %
+#   AS7343[root].F7_690          min       1.0  max       1.0  mean       1.0  spread   0.0 %
+#   AS7343[root].F8_745          min       0.0  max       0.0  mean       0.0  spread   0.0 %
+#   AS7343[root].NIR_855         min       1.0  max       1.0  mean       1.0  spread   0.0 %
+#   AS7343[root].VIS             min       2.0  max       3.0  mean       2.4  spread  41.7 %
+# serial /dev/cu.usbmodem208523401; TSL2591 gain=med atime=100 ms; AS7343 gain=64; round = 150 ms (~6.7 Hz) + 0 s; Ctrl-C for stats
+08:06:38.425  AS7343[root] 405:   95 425:   78 450:  103 475:  105 515:   26 550:    7 555:   96 600:  137 640:  114 690:   10 745:    2 855:    4 VIS:  165
+08:06:38.590  AS7343[root] 405:   95 425:   78 450:  103 475:  105 515:   26 550:    7 555:   96 600:  137 640:  114 690:   10 745:    2 855:    3 VIS:  164
+08:06:38.755  AS7343[root] 405:   95 425:   78 450:  103 475:  105 515:   26 550:    7 555:   96 600:  137 640:  114 690:   10 745:    2 855:    4 VIS:  164
+08:06:38.920  AS7343[root] 405:   95 425:   78 450:  103 475:  105 515:   26 550:    7 555:   96 600:  137 640:  114 690:   10 745:    2 855:    3 VIS:  164
+08:06:39.087  AS7343[root] 405:   95 425:   78 450:  103 475:  105 515:   26 550:    7 555:   96 600:  137 640:  114 690:   10 745:    2 855:    3 VIS:  164
+
+# 5 rounds in 0.8 s (6.1 Hz)
+#   AS7343[root].F1_405          min      95.0  max      95.0  mean      95.0  spread   0.0 %
+#   AS7343[root].F2_425          min      78.0  max      78.0  mean      78.0  spread   0.0 %
+#   AS7343[root].FZ_450          min     103.0  max     103.0  mean     103.0  spread   0.0 %
+#   AS7343[root].F3_475          min     105.0  max     105.0  mean     105.0  spread   0.0 %
+#   AS7343[root].F4_515          min      26.0  max      26.0  mean      26.0  spread   0.0 %
+#   AS7343[root].F5_550          min       7.0  max       7.0  mean       7.0  spread   0.0 %
+#   AS7343[root].FY_555          min      96.0  max      96.0  mean      96.0  spread   0.0 %
+#   AS7343[root].FXL_600         min     137.0  max     137.0  mean     137.0  spread   0.0 %
+#   AS7343[root].F6_640          min     114.0  max     114.0  mean     114.0  spread   0.0 %
+#   AS7343[root].F7_690          min      10.0  max      10.0  mean      10.0  spread   0.0 %
+#   AS7343[root].F8_745          min       2.0  max       2.0  mean       2.0  spread   0.0 %
+#   AS7343[root].NIR_855         min       3.0  max       4.0  mean       3.4  spread  29.4 %
+#   AS7343[root].VIS             min     164.0  max     164.7  mean     164.1  spread   0.4 %
