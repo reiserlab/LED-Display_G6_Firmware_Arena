@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 
 // G6 panel protocol v1 wire constants and helpers.
 // See: public/docs/development/g6_01-panel-protocol.md
@@ -154,16 +155,26 @@ constexpr uint8_t  info_flag_valid                  = 1u << 1;
 // Compute the parity bit (0 or 1) over a candidate message. The header byte
 // is passed *without* its own parity bit (i.e. version bits only); the parity
 // is set so the popcount across {version_bits, cmd, payload} is even.
+//
+// The parity of a sum of bit counts is the parity of the XOR of the values,
+// so the bytes are folded together first, four at a time, and counted once.
+// Counting each byte cost 25 processor cycles a byte: 0.33 ms for one pass
+// over a 16-level frame of 40 panels (8120 bytes), and a frame read from the
+// SD card is stamped twice (display mode, per-trial range). Measured on the
+// bench, 2026-12-30; debug/overnight-test-results-2026-12-30.md, finding 8.
 inline uint8_t compute_parity_bit(uint8_t version_byte,
                                   uint8_t cmd,
                                   const uint8_t *payload,
                                   size_t payload_len) {
-  uint8_t version_bits = version_byte & 0x7F;
-  int ones = __builtin_popcount(version_bits) + __builtin_popcount(cmd);
-  for (size_t i = 0; i < payload_len; ++i) {
-    ones += __builtin_popcount(payload[i]);
+  uint32_t fold = (uint32_t)(version_byte & 0x7F) ^ (uint32_t)cmd;
+  size_t i = 0;
+  for (; i + 4 <= payload_len; i += 4) {
+    uint32_t word;
+    memcpy(&word, payload + i, sizeof(word));   // any alignment
+    fold ^= word;
   }
-  return ones & 1;
+  for (; i < payload_len; ++i) fold ^= payload[i];
+  return (uint8_t)(__builtin_popcount(fold) & 1);
 }
 
 // Validate the parity bit on a wire-format message (header byte first).

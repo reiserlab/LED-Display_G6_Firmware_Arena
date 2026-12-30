@@ -72,6 +72,10 @@ class SpiManager {
   // True once after a disarm or a Stop dropped a frame that was still waiting
   // for its frame boundary: that frame never goes out.
   bool takeDroppedStaged() { const bool d = dropped_staged_; dropped_staged_ = false; return d; }
+  // frame_buf is the caller's own buffer (stream prefix, then the panel
+  // blocks) and must not change while this runs: the blocks are copied, and
+  // the replies the panels must give are computed from the same bytes after
+  // the copy. Keep it in cached memory (not DMAMEM, see spread_buf_).
   bool submitFrame(const uint8_t *frame_buf, uint16_t block_byte_count, uint32_t tag,
                    bool *replaced = nullptr, Presented *before = nullptr);
   bool stagedPending() const { return staged_ready_; }

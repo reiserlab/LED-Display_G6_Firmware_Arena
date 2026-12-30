@@ -59,6 +59,64 @@ static void test_range() {
   CHECK(G6::trig_edge_flags_mask == 0x01);
 }
 
+// ---- Header parity (G6PanelProtocol.h) ----
+// compute_parity_bit() folds the bytes four at a time. It must give the bit
+// the panel checks: even parity over the version bits, the command and every
+// payload byte, counted bit by bit here.
+static uint8_t parity_bit_by_bit(uint8_t version_byte, uint8_t cmd, const uint8_t *payload, size_t n) {
+  unsigned ones = 0;
+  for (int b = 0; b < 7; ++b) ones += (version_byte >> b) & 1u;
+  for (int b = 0; b < 8; ++b) ones += (cmd >> b) & 1u;
+  for (size_t i = 0; i < n; ++i) {
+    for (int b = 0; b < 8; ++b) ones += (payload[i] >> b) & 1u;
+  }
+  return (uint8_t)(ones & 1u);
+}
+
+static void test_parity() {
+  uint32_t seed = 0x2026C0DEu;
+  auto next = [&seed]() { seed = seed * 1664525u + 1013904223u; return (uint8_t)(seed >> 24); };
+  uint8_t buf[8 + 300];
+  // Every payload length from 0 to 300 (a 16-level block has 201, a panel
+  // firmware page 267), at every alignment of its first byte, with random bytes.
+  for (size_t len = 0; len <= 300; ++len) {
+    for (size_t off = 0; off < 8; ++off) {
+      for (size_t i = 0; i < sizeof(buf); ++i) buf[i] = next();
+      const uint8_t version = next(), cmd = next();
+      CHECK(G6::compute_parity_bit(version, cmd, buf + off, len) == parity_bit_by_bit(version, cmd, buf + off, len));
+      // The parity bit of the header byte passed in is not part of the count.
+      CHECK(G6::compute_parity_bit((uint8_t)(version ^ 0x80), cmd, buf + off, len) ==
+            G6::compute_parity_bit(version, cmd, buf + off, len));
+    }
+  }
+  // One bit changed anywhere in the payload changes the parity.
+  for (size_t len : { (size_t)1, (size_t)3, (size_t)4, (size_t)5, (size_t)51, (size_t)201 }) {
+    for (size_t i = 0; i < len; ++i) buf[i] = next();
+    const uint8_t before = G6::compute_parity_bit(0x01, 0x31, buf, len);
+    for (size_t i = 0; i < len; ++i) {
+      for (int b = 0; b < 8; ++b) {
+        buf[i] ^= (uint8_t)(1u << b);
+        CHECK(G6::compute_parity_bit(0x01, 0x31, buf, len) == (before ^ 1));
+        buf[i] ^= (uint8_t)(1u << b);
+      }
+    }
+  }
+  // A stamped block of each display size validates; a changed bit does not.
+  for (uint16_t blk : { G6::block_byte_count_gs2, G6::block_byte_count_gs16, G6::block_byte_count_psram_range }) {
+    uint8_t block[203];
+    for (size_t i = 0; i < sizeof(block); ++i) block[i] = next();
+    block[0] = G6::header_version_v1;
+    G6::stamp_header_parity(block, blk);
+    CHECK((block[0] & 0x7F) == G6::header_version_v1);
+    CHECK(G6::validate_parity(block, blk));
+    unsigned ones = 0;
+    for (uint16_t i = 0; i < blk; ++i) ones += (unsigned)__builtin_popcount(block[i]);
+    CHECK((ones & 1u) == 0);   // even over the whole block, parity bit included
+    block[blk - 1] ^= 0x10;
+    CHECK(!G6::validate_parity(block, blk));
+  }
+}
+
 // ---- Spread send (SpreadSchedule.h) ----
 // Runs the scheduler for `ticks` ticks. A pair put on the wire at tick t is
 // finished `pair_ticks_x10 / 10` ticks later (10 = exactly one tick: it ends
@@ -503,6 +561,7 @@ static void test_pattern_fit() {
 
 int main() {
   test_range();
+  test_parity();
   test_spread();
   test_ms_average();
   test_operating_mode();

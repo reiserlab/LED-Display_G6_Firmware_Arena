@@ -33,7 +33,10 @@ void SpiManager::dmaISR(EventResponderRef) {
 namespace {
 // The frame being sent and the frame the main loop hands over next. In the
 // DMAMEM area: the SPI library writes a transmit buffer there back from the
-// cache before it starts the DMA.
+// cache before it starts the DMA. That area is not cached (DmaCache.cpp), so
+// the processor only copies into these buffers and never computes over them:
+// a byte loop here runs about five times slower than on the caller's buffer
+// (check bytes of an 8120-byte frame: 363 us here, 68 us there).
 DMAMEM uint8_t spread_buf_[2][frame_buf_byte_count_max] __attribute__((aligned(32)));
 }  // namespace
 
@@ -82,8 +85,12 @@ bool SpiManager::submitFrame(const uint8_t *frame_buf, uint16_t block_byte_count
   staged_tag_    = tag;
   // Panel reply check (PanelReply.h): latched for the whole frame. The
   // expected replies wait with the frame until the interrupt takes both.
+  // Computed from the caller's buffer, which holds the bytes just copied:
+  // the copy is in memory that is not cached (see spread_buf_).
   staged_check_ = PanelReply::enabled();
-  if (staged_check_) PanelReply::stageFrame(spread_buf_[idx], panels, block_byte_count);
+  if (staged_check_) {
+    PanelReply::stageFrame(frame_buf + stream_frame_prefix_byte_count, panels, block_byte_count);
+  }
   staged_ready_ = true;
   if (replaced) *replaced = was_ready;
   return true;
