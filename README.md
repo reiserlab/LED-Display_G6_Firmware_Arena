@@ -49,6 +49,27 @@ Web Serial control panel) in step 4.
 The toolchain (PlatformIO, the Teensy compiler, Python, …) is installed automatically by pixi the
 first time you run a task — you don't install any of it yourself.
 
+**The release builds**, one per supported board, each with every subsystem the board has
+(`platformio.ini`): `arena-10-10-v2` for the arena_10-10 v2 (USB-C PD at start-up, power
+input record, Qwiic jack, LED scan, panel identity at start-up) and `arena-10-14` for the
+arena_10-14 (the same without the power input, PD and LED scan, which need parts that board
+does not have). Both send frames without blocking (metronome, operating modes).
+
+They are the builds the bring-up test is run against, on the way to a release candidate; not
+released. Known open points: the `arena-10-14` build has not run on a 10-14 board; USB-C PD
+at start-up has two unsolved power faults (`platformio.ini` names them); the identity sweep
+at start-up needs panel firmware with the v3 query (an older panel shows the PE04 glyph).
+
+```
+pixi run build-10-10-v2    # compile (arena_10-10 v2)
+pixi run deploy-10-10-v2   # compile and upload
+pixi run monitor-10-10-v2  # USB serial monitor (logs to log/)
+pixi run pio run -e arena-10-14              # compile (arena_10-14)
+pixi run pio run -e arena-10-14 -t upload    # compile and upload
+```
+
+Older environments:
+
 ```
 pixi run build-10-10     # compile (arena_10-10)
 pixi run deploy-10-10    # compile and upload (arena_10-10)
@@ -1216,6 +1237,42 @@ feature bitmap.
 - The query is not confirmed by the panel the way a frame is: the panel's
   reply to the first frame after a query is not judged by the panel reply
   check.
+
+### LED scan (`LED_SCAN` 0xDB / `GET_LED_SCAN` 0xDA) and the raw panel message (`PANEL_RAW` 0xD7)
+
+**LED scan, feature bit 18** (`led_scan`) of the `GET_CONTROLLER_INFO` (0xC2) feature bitmap:
+the arena lights one LED at a time and measures the supply current it adds, for every LED of
+a range of panels. It finds dead and weak LEDs. Only the build for the arena_10-10 v2 has it
+(it measures with that board's supply current monitor), and the panels need a firmware with
+the single-LED hold command (0x04, the "-led" panel images). Without the bit both opcodes are
+unknown commands. Source and record layouts: `src/LedScan.h`.
+
+| Request | Reply |
+|---|---|
+| `[04..08 DB mode first last [hold_10ms lit_ms dark_ms settle_ms]]` | starts a scan of panels `first..last` (1-based). `mode` 1 = panel by panel, 2 = one LED position on each panel in turn. Times 0 or absent = defaults (hold 20 ms, lit window 15 ms, dark window 12 ms, settle 3 ms). Reply: the status record |
+| `[02 DB 00]` | stops a running scan; the values measured so far stay. Reply: the status record |
+| `[01 DA]` | the 36-byte status record: state (idle, running, done, stopped, error), mode, panel range, panel and LED in progress, values done, elapsed ms, panels that did not answer, times, last dark current, error code |
+| `[03 DA panel row]` | one pixel row of results: 20 x int16 LE in 0.01 mA, lit minus dark; -32768 = not measured |
+
+- The display must be stopped (`CE_DISPLAY_ACTIVE` otherwise), and no panel fingerprint or
+  identity sweep may be running (the start is refused with a message). After a start of the
+  controller wait for both: `0xD1` shows the boot scan and the fingerprints done, then
+  `0xDE` shows the identity sweep done (this build starts one after the boot fingerprints).
+  A scan started while the start-up panel scan is still due is ended by it.
+- **Any command other than a plain status read ends a running scan** (`0xC2` included), so
+  read the feature bits before the start, not during the scan.
+- One panel takes about 15 s with the default times. A panel that is not there ends the
+  scan with error code 2 or shows in the no-answer bitmap.
+- Host example: `bench-10-10-v2/led_scan_check.py`.
+
+**Raw panel message, feature bit 19** (`panel_raw`): `[n D7 panel read_len msg...]` sends
+one panel (1-based) the 1 to 32 message bytes as given (the host sets the header parity),
+then, if `read_len` > 0 (32 at most), waits 2 ms and clocks `read_len` bytes; the reply is
+those bytes. Display must be stopped. It sends whatever the host gives, panel commands that
+write the panel's stored tables included, with none of the checks of `0xDD` / `0xDF` / `0xD9`
+(limits, wait for the store, read-back): a tool for tests and bring-up, not for experiments.
+The controller forgets the identity it had read from that panel (`0xDE`), since it cannot
+know what the message changed; read it again with `0xD0` action 2.
 
 ### Telemetry ring (`SET_TELEMETRY` 0xA8 / `GET_TELEMETRY_BLOCK` 0xA9)
 

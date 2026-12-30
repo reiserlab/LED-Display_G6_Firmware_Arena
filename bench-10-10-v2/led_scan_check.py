@@ -2,11 +2,12 @@
 
     pixi run python -u bench-10-10-v2/led_scan_check.py <port> <first panel> [<last panel>] [--mode 1]
 
-Needs an arena_10-10 v2 with a build that has the scan (-DBENCH_PANEL_RAW: the environments
-teensy41-10-10-v2-async-ledscan and teensy41-10-10-async-pd-boot) and panels whose firmware has
-the single-LED hold command (0x04, the "-led" panel images). The scan has no feature bit, so
-this tool cannot tell whether the build has it. On a build without it 0xDB is an unknown
-opcode, which lights the error glyph: do not run it there.
+Needs an arena_10-10 v2 with the build for that board (environment arena-10-10-v2) and panels
+whose firmware has the single-LED hold command (0x04, the "-led" panel images). The tool asks
+the controller's feature bits (0xC2) first and sends nothing more when bit 18 (LED scan) is
+clear, not even Stop: on a build without the scan 0xDB is an unknown opcode, which lights the
+error glyph. A build from before 2026-12-30 can have the scan and no bit; the tool refuses it
+too. (0xC2 itself ends an LED scan that another client is running.)
 
 The scan lights one LED at a time for 20 ms and takes the supply current with the LED on minus
 the current with it off (src/LedScan.h). One panel takes about 15 s. This tool starts the scan,
@@ -38,7 +39,8 @@ import sys
 import time
 
 sys.path.insert(0, ".")
-from tests.commands import STOP_DISPLAY_CMD  # noqa: E402
+from tests.commands import (FEATURE_LED_SCAN, GET_CONTROLLER_INFO_CMD, STOP_DISPLAY_CMD,  # noqa: E402
+                            controller_features)
 from tests.transport import SerialTransport  # noqa: E402
 
 GET_LED_SCAN, LED_SCAN = 0xDA, 0xDB
@@ -111,10 +113,13 @@ def main(argv=None):
         print("ABORTED, nothing sent: panels are 1..40, first <= last")
         return 2
     t = SerialTransport(a.port)
-    scan_ok = current_ok = False
+    scan_ok = current_ok = has_scan = False
     cleanup = []
     try:
         t.open()
+        if not controller_features(ask(t, GET_CONTROLLER_INFO_CMD)) >> FEATURE_LED_SCAN & 1:
+            raise RuntimeError("this build does not report the LED scan (feature bit 18 of 0xC2): nothing else sent")
+        has_scan = True                # from here on the tool has taken the controller: Stop first and last
         ask(t, STOP_DISPLAY_CMD)
         s = parse_status(ask(t, LED_SCAN, bytes([a.mode, first, last])))
         if (s["state"], s["mode"], s["first"], s["last"]) != (1, a.mode, first, last):
@@ -164,6 +169,8 @@ def main(argv=None):
         return 2
     finally:
         for name, op, args in (("scan stop", LED_SCAN, bytes([0])), ("Stop", STOP_DISPLAY_CMD, b"")):
+            if not has_scan:
+                continue                   # nothing was taken: no Stop, and 0xDB is an unknown opcode there
             try:
                 if t.command(op, args, timeout=2.0)[0] != 0:
                     cleanup.append(name)

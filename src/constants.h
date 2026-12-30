@@ -327,6 +327,10 @@ constexpr uint8_t feature_bit_power_input     = 16;  // this build has the power
 constexpr uint8_t feature_bit_larger_pattern  = 17;  // an SD pattern with the build's columns and MORE rows than the active rows is
                                                      // played: rows 1..active are sent, the others skipped (PatternFit.h); 0x88 still
                                                      // reports the file's rows; a refusal for the size names both sizes
+constexpr uint8_t feature_bit_led_scan        = 18;  // LED scan 0xDA/0xDB (LedScan.h): the supply current of every LED, one at a
+                                                     // time. Only builds for a board with the supply current monitor (arena_10-10
+                                                     // v2). Without this bit both opcodes are unknown commands
+constexpr uint8_t feature_bit_panel_raw       = 19;  // 0xD7: one raw message to one panel, with an optional read
 #ifdef PERF_ASYNC_FRAME
 constexpr bool modes_metronome_present = true;
 #else
@@ -337,6 +341,15 @@ constexpr bool power_input_present = true;
 #else
 constexpr bool power_input_present = false;
 #endif
+// The flag is named for its bench origin; it compiles in the raw panel message
+// and, on a board with the supply current monitor, the LED scan (LedScan.h).
+#ifdef BENCH_PANEL_RAW
+constexpr bool panel_raw_present = true;
+#else
+constexpr bool panel_raw_present = false;
+#endif
+constexpr bool led_scan_present = panel_raw_present && power_input_present;   // = LED_SCAN_ENABLED (LedScan.h),
+                                                                               // tied by static_asserts in CommandProcessor.cpp
 constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
                                                (qwiic_present ? (1u << feature_bit_qwiic_i2c) : 0u) |
                                                (1u << feature_bit_ai_sampler) |
@@ -354,7 +367,9 @@ constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventor
                                                (1u << feature_bit_range_byte) |
                                                (modes_metronome_present ? (1u << feature_bit_modes_metronome) : 0u) |
                                                (power_input_present ? (1u << feature_bit_power_input) : 0u) |
-                                               (1u << feature_bit_larger_pattern);
+                                               (1u << feature_bit_larger_pattern) |
+                                               (led_scan_present ? (1u << feature_bit_led_scan) : 0u) |
+                                               (panel_raw_present ? (1u << feature_bit_panel_raw) : 0u);
 
 // -----------------------------------------------------------------------------
 // SD pattern backend — Modes 2/3/4 load .pat files from the built-in SD slot.

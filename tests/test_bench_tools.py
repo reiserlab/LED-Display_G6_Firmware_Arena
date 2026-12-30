@@ -1701,8 +1701,9 @@ def test_led_scan_check_takes_only_the_whole_scan_it_asked_for(kw, text):
 class FakeScan:
     """An arena that answers the LED scan: one panel, 400 LEDs of `ma`."""
 
-    def __init__(self, ma=26.0, row_echo=0xDA, stop_status=0, done=400):
+    def __init__(self, ma=26.0, row_echo=0xDA, stop_status=0, done=400, features=1 << 18):
         self.ma, self.row_echo, self.stop_status, self.done, self.sent = ma, row_echo, stop_status, done, []
+        self.features = features
 
     def open(self): pass
     def close(self): pass
@@ -1711,6 +1712,8 @@ class FakeScan:
         self.sent.append((op, bytes(args)))
         if op == STOP_DISPLAY_CMD:
             return self.stop_status, op, b"", []
+        if op == GET_CONTROLLER_INFO_CMD:
+            return 0, op, bytes(8) + b"\x04" + self.features.to_bytes(4, "little"), []
         if op == 0xDB:
             state = 3 if bytes(args) == b"\0" else 1
             return 0, op, _led_status(state=state, first=1, last=1, done=0), []
@@ -1733,9 +1736,28 @@ def test_led_scan_check_main(tmp_path, monkeypatch, capsys, kw, rc, text):
     assert led_scan_check.main(["PORT", "1", "--csv", str(tmp_path / "v.csv")]) == rc
     out = capsys.readouterr().out
     assert text in out and ("ALL PASS" in out) == (rc == 0)
-    assert fake.sent[-2:] == [(0xDB, b"\0"), (STOP_DISPLAY_CMD, b"")]      # both sent at the end, always
+    assert fake.sent[0] == (GET_CONTROLLER_INFO_CMD, b"")                  # the feature bits are asked first
+    assert fake.sent[-2:] == [(0xDB, b"\0"), (STOP_DISPLAY_CMD, b"")]      # the scan's stop and Stop end every run
     if rc == 0:
         assert (tmp_path / "v.csv").read_text().splitlines()[1] == "1,0,0,26.00"
+
+
+def test_led_scan_check_does_not_send_the_scan_to_a_build_without_it(tmp_path, monkeypatch, capsys):
+    # every older bit and not the scan; the arena-10-14 build (raw message, bit 19, and no scan)
+    for features in ((1 << 18) - 1, 0x000AFFFF, 0):
+        fake = FakeScan(features=features)
+        monkeypatch.setattr(led_scan_check, "SerialTransport", lambda port: fake)
+        assert led_scan_check.main(["PORT", "1", "--csv", str(tmp_path / "v.csv")]) == 2
+        assert "feature bit 18" in capsys.readouterr().out
+        assert fake.sent == [(GET_CONTROLLER_INFO_CMD, b"")]               # not even Stop
+    # a reply too short to hold the feature list is "no scan" as well
+    fake = FakeScan()
+    short = fake.command
+    fake.command = lambda op, args=b"", timeout=5.0: ((0, op, bytes(8), []) if op == GET_CONTROLLER_INFO_CMD
+                                                       else short(op, args, timeout))
+    monkeypatch.setattr(led_scan_check, "SerialTransport", lambda port: fake)
+    assert led_scan_check.main(["PORT", "1", "--csv", str(tmp_path / "v.csv")]) == 2
+    assert not (tmp_path / "v.csv").exists()
 
 
 def test_led_scan_check_sends_nothing_for_a_bad_panel_range(monkeypatch, capsys):

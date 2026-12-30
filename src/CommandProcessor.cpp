@@ -92,6 +92,10 @@ void CommandProcessor::stopLedScanFor(const ParsedCommand &cmd) {
 #endif
 }
 
+#ifndef LED_SCAN_ENABLED
+static_assert(!led_scan_present, "feature bit 18 is set in a build without the LED scan");
+#endif
+
 void CommandProcessor::serviceLedScan() {
 #ifdef LED_SCAN_ENABLED
   if (!LedScan::running()) return;
@@ -1190,7 +1194,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
 
 #ifdef BENCH_PANEL_RAW
     case PANEL_RAW_CMD: {
-      // Bench only (commands.h): [n D7 panel read_len msg...].
+      // Feature bit 19 (commands.h): [n D7 panel read_len msg...].
       const uint8_t panel = claimed_len >= 4 ? buf[pos] : 0;
       const uint8_t read_len = claimed_len >= 4 ? buf[pos + 1] : 0;
       const size_t msg_len = claimed_len >= 4 ? (size_t)claimed_len - 3 : 0;
@@ -1211,6 +1215,9 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         current_source_->sendResponse(command_byte, 1, "panel not addressable");
         break;
       }
+      // The message may have changed what the panel stores (tables, label):
+      // the identity read earlier no longer describes it for certain.
+      identity_.forget(panel, panel);
       current_source_->sendResponse(command_byte, 0, raw, read_len);
       break;
     }
@@ -1218,7 +1225,8 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
 
 #ifdef LED_SCAN_ENABLED
     case GET_LED_SCAN_CMD: {
-      // Bench only (commands.h): [01 DA] status, [03 DA panel row] one row of results.
+      // Feature bit 18 (commands.h): [01 DA] status, [03 DA panel row] one row of results.
+      static_assert(led_scan_present, "feature bit 18 must be set in every build that has the LED scan");
       uint8_t out[LedScan::kRowBytes];
       static_assert(LedScan::kStatusBytes <= LedScan::kRowBytes, "reply buffer");
       if (claimed_len == 1) {
@@ -1231,7 +1239,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       break;
     }
     case LED_SCAN_CMD: {
-      // Bench only (commands.h): [02 DB 00] stop, [04..08 DB mode first last hold lit dark settle] start.
+      // Feature bit 18 (commands.h): [02 DB 00] stop, [04..08 DB mode first last hold lit dark settle] start.
       const char *err = nullptr;
       if (claimed_len == 2 && buf[pos] == 0) {
         LedScan::stop(isp_);

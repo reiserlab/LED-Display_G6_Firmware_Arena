@@ -236,7 +236,7 @@ void loop() {
   cmdProc.serviceArchive();   // 3d. Stream one 0x8A archive step, if one is in flight
   cmdProc.serviceI2c();       // 3d2. Qwiic I2C bridge: timeouts, deferred 0xB0/0xB1 reply
   cmdProc.serviceLateBootBlank(); // 3e. Late boot blank + presence scan (once, retried once), after the panels' PE window
-  cmdProc.serviceLedScan();   // 3g. Bench LED scan step (arena_10-10 v2 bench builds); nothing otherwise
+  cmdProc.serviceLedScan();   // 3g. LED scan step (builds with feature bit 18); nothing otherwise
   cmdProc.serviceInventory(); // 3f. Fingerprint one panel, if a sweep is pending and the display is idle
   cmdProc.serviceIdentity();  // 3h. Read one page of one panel's identity, if a sweep is pending and the display is idle
   Health::loadMark(Health::LOAD_BACKGROUND);
