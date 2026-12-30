@@ -443,6 +443,24 @@ chip. A voltmeter on the CC pins would tell these apart; a brief contact that co
 would not show in snapshots. With no CC at the start, the PD start at boot ends at once and
 is not tried again until a host asks (`0x9A`).
 
+**USB-C PD, settled the same morning: the first supply or its cable.** Three more reads with
+`bench-10-10-v2/logs/overnight-2026-12-30/pd_read.py` (`0x9B` and the raw registers; the
+PD-at-boot build `dda5264` throughout, no meter in line, Michael at the bench):
+
+| Time | Change | CC line | PD messages | Contract | Log |
+|---|---|---|---|---|---|
+| 10:13 | first supply straight into the wall outlet | none | 0 | none | `pd-read-wall-direct.txt` |
+| 10:15 | the USB-C plug turned over | none | 0 | none | `pd-read-plug-flipped.txt` |
+| 10:33 | **another supply** | 1 | 3, none failed | 5 V / 3 A | `pd-read-second-supply.txt` |
+
+With the second supply the controller negotiated at start-up as built: flags 0x7F, Type-C
+current 3 A, six source objects (5, 9, 12 and 15 V at 3 A, 20 V at 3.25 A, one adjustable),
+Status0 0x93. So the board's CC path, the FUSB302 and the firmware work, and the PD code is
+the code of 2026-12-21 (no change to it since `73fe36f`; only the supply-current reading
+changed). What the first supply and its cable do differently is not found out: both plug
+orientations fail, so it is not one broken CC wire. Not known: whether the cable was changed
+with the supply. The second supply offers 3 A at 5 V; the first gave 5 A on 2026-12-21.
+
 Bench checks (new tools `bench-10-10-v2/archive_check.py`, reads only, and
 `bench-10-10-v2/led_scan_check.py`; logs in `bench-10-10-v2/logs/overnight-2026-12-30/`):
 
