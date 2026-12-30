@@ -333,7 +333,12 @@ Changes are in the commit after `ff16816`. Logs: `bench-10-10-v2/logs/overnight-
      wait loop keeps the processor on the peripheral bus and the SPI data movers fall behind.
      Result: 2 to 4 skips a second, exactly 250 ms apart, when the late pairs fall past 99 us
      (in one probe build they fell at 96 to 97 us and none was skipped, which fits the
-     stretches of the night). The bench build has a PD contract and does not poll like this.
+     stretches of the night). (Corrected later the same day: this line said the bench build has a
+     PD contract and does not poll like this. It has none on this bench, see "Second
+     follow-up": both builds are in the PD-off state and poll every 250 ms. Why the skips
+     showed on the production build only is not explained; the bench build's pairs may end a
+     few us earlier, as in the probe build named above. No run on this bench had a PD
+     contract, so the timing with a contract is not measured.)
    - The other source: the three dark frames of a Stop or of a trial's end are blocking
      transfers: 13 skipped and at most 1 missed in 5.5 ms, every time, by design.
    - The frame-number write of the converter (I2C, once a frame) moves one pair a frame to
@@ -408,9 +413,35 @@ have it. New environment `teensy41-10-10-v2-async-ledscan`: the production flags
 flag (no PD at boot, no identity sweep at boot). The scan has no feature bit, so a host cannot
 ask whether a build has it.
 
-**USB-C PD.** On this bench today the power input record (`0x9B`) shows no CC line, no Type-C
-current and no contract on the production build and on the PD-at-boot build alike: the supply
-in use is not a PD source, so PD at boot changes nothing here.
+**USB-C PD.** On this bench the power input record (`0x9B`) shows power good, VBUS present,
+no CC line, no Type-C current and no contract, on the production build and on the PD-at-boot
+build alike. (An earlier version of this section said "the supply in use is not a PD source".
+That was a wrong conclusion: Michael has used this supply for PD tests many times.) What the
+logs show:
+
+- 2026-12-21 17:25 to 18:20, commit `1c366ad`: CC line 1, Type-C current 3 A, contract 5 V /
+  5 A, four source objects (`controller_snapshot_*_20261221_*.txt`).
+- 2026-12-29 23:48, the same commit `1c366ad`, as found before this session flashed
+  anything: no CC line, no contract. Every snapshot logged since reads the same: 33 snapshots
+  on 10 commit hashes (the build record does not name the environment; by the flash history
+  three environments). Between the two dates the arena's cables were taken off and put back.
+- Raw FUSB302 registers, 2026-12-30 about 09:56 (`[02 9B 01]`, six reads,
+  `bench-10-10-v2/logs/overnight-2026-12-30/fusb302-raw-dda5264.txt`): Switches0 alternates
+  0x07 / 0x0B (pull-downs on both CC lines, measuring CC1 then CC2), Power 0x07, Status0
+  0x80 on both: VBUS good, and neither CC line reads an advertised current (both under the
+  comparator's lowest level, nominally 0.2 V).
+
+Observed: VBUS and power good, no source current level on either CC line, no contract.
+Inferred: the firmware reads CC as it did on 2026-12-21, and the change came with the
+re-cabling. Not found out: the cause. Two things that give exactly this picture are on
+record in `bench-10-10-v2/validation-record.md`: power through USB-C **via the FNB58 meter**
+(the same register values, Switches0 0x07 / 0x0B and Status0 0x80; the charger direct C to C
+then read CC line 1 at 3 A), and the **barrel jack**, which shares the input node with the
+USB-C VBUS, so "VBUS good" does not say that the power comes in on USB-C. Also possible: a
+cable that does not carry CC, a weak pull-up, a fault on the board's CC lines or in the
+chip. A voltmeter on the CC pins would tell these apart; a brief contact that comes and goes
+would not show in snapshots. With no CC at the start, the PD start at boot ends at once and
+is not tried again until a host asks (`0x9A`).
 
 Bench checks (new tools `bench-10-10-v2/archive_check.py`, reads only, and
 `bench-10-10-v2/led_scan_check.py`; logs in `bench-10-10-v2/logs/overnight-2026-12-30/`):
