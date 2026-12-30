@@ -108,9 +108,11 @@ class CommandProcessor {
   // stored in the pattern flows through (default, and what messages that omit
   // the byte already mean); 1-7 = every frame this trial ships at range 0-6
   // instead (patchTrialRange in loadFrame — transmit-time only, SD data
-  // untouched). Cleared on ALL_OFF; SET_PATTERN_ID (0x03) declares no range
-  // so it clears too. Deliberately NOT a sticky global: brightness always
-  // appears in the command that started the trial it affects (see PR #34).
+  // untouched). It ends with the trial (endTrial(): Stop, all-off, all-on, a
+  // streamed frame, a PSRAM frame, the error glyph); SET_PATTERN_ID (0x03)
+  // declares no range so it clears too. Deliberately NOT a sticky global:
+  // brightness always appears in the command that started the trial it
+  // affects (see PR #34).
   uint8_t  trial_range_param_ = G6::trial_range_stored;
   // Range of the ALL_ON frame: the last one a host named with [02 FF range].
   uint8_t  all_on_range_    = AC::constants::all_on_range_default;
@@ -453,6 +455,7 @@ class CommandProcessor {
   void abortUpload();   // serviceUpload() teardown for a disconnected owning source
 
   // State transitions.
+  void endTrial();
   void enterAllOff();
  public:
   // Boot: push a dark frame so panels that HELD a stimulus through a watchdog /

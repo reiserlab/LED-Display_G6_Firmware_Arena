@@ -29,6 +29,8 @@ import pytest
 
 from .commands import (
     ALL_OFF_CMD,
+    ALL_ON_CMD,
+    SET_FRAME_POSITION_CMD,
     GET_PATTERN_INFO_CMD,
     PATTERN_INFO_FLAG_OLD_FILE,
     RANGE_MAX,
@@ -148,3 +150,25 @@ def test_old_file_needs_a_trial_range(transport, pat):
     # refused: a range that leaked from the trial above would let it play.
     st, _, _, _ = transport.command(SET_PATTERN_ID_CMD, struct.pack("<H", pat))
     assert st == 1, "the trial's range leaked into SET_PATTERN_ID"
+
+
+def test_range_ends_when_another_display_replaces_the_trial(transport, pat):
+    """The per-trial range belongs to the trial. All-on replaces the trial; a frame of the still
+    open pattern shown afterwards (0x70) gets the pattern's stored byte, and for an old file that
+    is a duty: refused. Before 2026-12-30 the replaced trial's range stayed in force."""
+    stored, flags = _get_pattern_range(transport, pat)
+    if not flags & PATTERN_INFO_FLAG_OLD_FILE:
+        pytest.skip("--pat stores a valid range byte; pass an old (duty) pattern to run this test")
+    st, _, _, _ = _trial_params(transport, mode=3, pat_id=pat, range_param=RANGE_MAX)
+    assert st == 0, "an old file must play when the trial names a range"
+    st, _, _, _ = transport.command(SET_FRAME_POSITION_CMD, struct.pack("<H", 0))
+    assert st == 0, "0x70 inside the trial uses the trial's range"
+    st, _, _, _ = transport.command(ALL_ON_CMD, bytes([RANGE_MAX]))
+    assert st == 0
+    st, _, text, _ = transport.command(SET_FRAME_POSITION_CMD, struct.pack("<H", 0))
+    assert st == 1, "the replaced trial's range was still in force for a later 0x70"
+    assert b"no pattern" not in bytes(text), "the pattern was closed: that is another reason for the refusal"
+    # the pattern is still open, and it still plays when a trial names a range again
+    time.sleep(ERROR_HOLD_S)
+    st, _, _, _ = _trial_params(transport, mode=3, pat_id=pat, range_param=RANGE_MAX)
+    assert st == 0

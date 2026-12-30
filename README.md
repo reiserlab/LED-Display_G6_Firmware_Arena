@@ -198,6 +198,8 @@ bitmap; the request/reply layout is specified in `src/PanelInventory.h`.
 
 Mode is selected by the `TRIAL_PARAMS` payload (`mode`, `pattern_id`, `frame_rate`, `gain`, `init_pos`; see `commands.h` / `CommandProcessor.cpp` for the byte layout, which is still being reconciled with the host). Mode 1 (TSI Position Function) is **not** implemented — it is a v2 / PSRAM feature.
 
+**What a trial owns.** A trial's duration (`TRIAL_PARAMS` Duration, ticks of 10 ms; 0 = no end) and its per-trial range (`param[11]`) belong to that trial and end with it. A `0x70` while the trial runs is part of the trial, whatever its mode: a Mode 2 or 4 trial goes on as Mode 3, and the end time and the range stay. Stop (`0x30`), all-off (`0x00`), all-on, a streamed frame, a PSRAM frame and the error glyph end the trial: the display they start is not cut by the old end time, and a later `0x70` on the still open pattern gets the range byte stored in the file. A new trial sets its own end and range. (Before 2026-12-30 a trial stopped early left its end time armed, and a display started inside the remaining time went dark when it passed.)
+
 ### Operating modes and the metronome (non-blocking builds, feature bit 15)
 
 The non-blocking builds (`PERF_ASYNC_FRAME`) have one timer, the metronome

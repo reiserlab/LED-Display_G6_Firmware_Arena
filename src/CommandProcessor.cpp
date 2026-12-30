@@ -3181,6 +3181,7 @@ void CommandProcessor::handleDisplayPsramIndex(const ParsedCommand &cmd) {
 
   // free-running refresh: no disarm per command; the arm below is idempotent
   buildPsramFrame(index, range);
+  endTrial();                    // this display is not that trial
   if (state_ != ArenaState::PSRAM_PLAY) {
     Telemetry::state(Telemetry::ST_STATE_CHANGE, (uint8_t)ArenaState::PSRAM_PLAY, 0);
   }
@@ -4315,7 +4316,21 @@ bool CommandProcessor::loadFrame(uint16_t frame_index) {
 // State transitions
 // ---------------------------------------------------------------------------
 
+// What a trial (0x08) owns: its end time (Duration) and its per-trial range.
+// Both end with the trial. Every display entry that is not that trial calls
+// this (all-off and Stop, all-on, a streamed frame, a PSRAM frame, the error
+// glyph): before, a trial stopped early left its deadline armed, and a display
+// started afterwards went dark when that old deadline passed; and a trial
+// replaced by all-on kept its range for a later 0x70 on the open pattern.
+// 0x70 while a trial runs is part of that trial, whatever its mode (a Mode 2
+// or 4 trial goes on as SHOW_FRAME): the end time and the range stay.
+void CommandProcessor::endTrial() {
+  trial_end_ms_ = 0;
+  trial_range_param_ = G6::trial_range_stored;
+}
+
 void CommandProcessor::enterAllOff() {
+  endTrial();
   Health::mark(Health::OP_CMD_DISARM, 0);  // the STOP-path PIT access (IntervalTimer::end)
 #ifdef PERF_ASYNC_FRAME
   // No further frame starts and the one in flight is finished at once (one
@@ -4348,7 +4363,6 @@ void CommandProcessor::enterAllOff() {
   frame_byte_count_ = 0;
   Telemetry::state(Telemetry::ST_STATE_CHANGE, (uint8_t)ArenaState::ALL_OFF, pattern_id_);
   flushOpenReads();
-  trial_range_param_ = G6::trial_range_stored;  // trial over: the per-trial range does not outlive it (#33)
 }
 
 // Stop (STOP_DISPLAY 0x30): every output the controller drives goes off.
@@ -4377,6 +4391,7 @@ bool CommandProcessor::outputsOff() {
 
 // False: the refresh could not start (the display is dark, ALL_OFF).
 bool CommandProcessor::enterAllOn() {
+  endTrial();                    // this display is not that trial
   spi_.disarmRefreshTimer();
   noteSendStopped();
   block_byte_count_ = G6::block_byte_count_gs16;
@@ -4404,6 +4419,7 @@ bool CommandProcessor::enterAllOn() {
 
 // False: the refresh could not start (the display is dark, ALL_OFF).
 bool CommandProcessor::enterStreamingFrame(uint16_t block_byte_count) {
+  endTrial();                    // this display is not that trial
   spi_.disarmRefreshTimer();
   noteSendStopped();
   block_byte_count_ = block_byte_count;
@@ -4467,6 +4483,8 @@ bool CommandProcessor::enterPatternMode(ArenaState mode, uint16_t pattern_id,
   trial_end_ms_ = duration_ticks
       ? millis() + (uint32_t)duration_ticks * AC::constants::duration_tick_ms
       : 0;
+  // 0 means "not armed": a deadline that lands on 0 (once in 49.7 days of uptime) ends 1 ms late.
+  if (duration_ticks && trial_end_ms_ == 0) trial_end_ms_ = 1;
   trial_end_us_ = now + (uint32_t)duration_ticks * AC::constants::duration_tick_ms * 1000u;
   state_ = mode;
   if (!spi_.armRefreshTimer(refresh_rate_hz_)) {
@@ -4496,6 +4514,7 @@ void CommandProcessor::showError(uint8_t code) {
     return;
   }
 #endif
+  endTrial();                    // the glyph has its own hold time; an old trial end must not cut it short
   spi_.disarmRefreshTimer();
   noteSendStopped();
   block_byte_count_ = G6::block_byte_count_gs16;
