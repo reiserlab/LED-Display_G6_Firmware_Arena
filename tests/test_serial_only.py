@@ -18,6 +18,10 @@ def test_settle_not_confused(transport):
 
 
 def test_diag_lines_emitted_when_enabled(transport):
+    # The text exists only in a DEBUG_SERIAL build (build record 0xCB, flags bit 1).
+    st, _, build, _ = transport.command(0xCB)
+    if st == 0 and len(build) >= 4 and not bytes(build)[3] & 0x02:
+        pytest.skip("not a DEBUG_SERIAL build: there is no diagnostic text to turn on")
     transport.command(SET_DIAG_OUTPUT_CMD, bytes([0x01]))
     _, _, _, diag = transport.command(ALL_OFF_CMD)
     assert any("[cmd]" in d for d in diag), f"no [cmd] diag line in: {diag!r}"

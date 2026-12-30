@@ -22,6 +22,20 @@ owns the ADC, and these points differ from the text below:
   not finish neither result is taken, so the number can be lower. `0xA5`
   returns the latest 1 ms mean; the minimum and maximum of a log sample are
   single conversions.
+- **`missed` is not always 0.** On these builds `missed` of `0x91` counts
+  the milliseconds in which neither input had a conversion: that millisecond
+  has no new sample (the 1 ms record repeats the last value, flagged held).
+  It happens while a blocking panel exchange holds the SPI bus for longer
+  than a millisecond: no conversion is started into a transfer, and one that
+  was running when it began is dropped. Blocking exchanges are the panel
+  scans, fingerprints and panel reads, which need a stopped display. Measured
+  on the arena_10-10 v2 bench board (2026-12-30): 141 such milliseconds in
+  three fingerprint sweeps of 20 panels (about 2.4 ms per panel), and about
+  195 in the first 12 s after a start (most likely the panel scan at boot; not
+  traced). While a display runs it must stay 0. The single conversions are
+  counted apart, in `GET_METRONOME` (0x95): skipped (not started) and missed
+  (not finished, or dropped for a transfer). `SET_METRONOME` (0x94) bit 0
+  clears those; `missed` of `0x91` restarts when sampling does.
 - **Calibration.** The calibration (0xA6) reads each input on the converter
   that samples it. The two converters differ by a few counts, so the stored
   record says which converter its Analog In 2 points were taken on. A record

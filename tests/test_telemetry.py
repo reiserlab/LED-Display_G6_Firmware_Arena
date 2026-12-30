@@ -372,8 +372,15 @@ def test_overfill_evicts_oldest_and_reports_dropped(transport):
     assert all(r.fields["code"] == OVERRUN_CODE_EVICTED for r in overruns)
     assert not any(r.fields["heap_collision"] for r in overruns)
     synth = [r for r in recs if r.type == REC_CMD and r.fields["cmd"] == SYNTHETIC_CMD]
+    # The marker is written at the FIRST eviction: from then on every new record evicts about one
+    # old one, so the number of records behind the marker is about the eviction count. (The test
+    # asked for "in the first half of the ring" before, which holds only when more than 1.5 rings
+    # of records were written: with a controller that answers in 0.1 ms the second of synthetic
+    # records is 5000 records, 1.3 rings, and the marker sits at about 2700 of 3856.)
     first_marker_pos = recs.index(overruns[0])
-    assert first_marker_pos < len(recs) // 2, "marker belongs to the start of the overflow, not its end"
+    behind = len(recs) - first_marker_pos
+    assert evicted // 2 <= behind <= evicted + 100, (
+        f"marker belongs to the start of the overflow: {behind} records behind it, {evicted} evicted")
     # The newest synthetic records survived (overwrite-oldest, not drop-newest).
     assert synth and synth[-1].fields["counter"] == max(r.fields["counter"] for r in synth)
     assert synth[-1].fields["counter"] + 1 >= len(synth) + evicted - 10, "counter accounts for evicted records"
