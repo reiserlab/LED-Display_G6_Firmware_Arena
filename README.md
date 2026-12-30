@@ -6,8 +6,8 @@ Structurally based on G4.1-ArenaSlim: single main loop, no QP framework, same re
 
 Current capabilities:
 
-- **G4 display Modes 2, 3, 4, and 5.** Mode 5 streams full arena frames over TCP/USB; Modes 2/3/4 play `.pat` files from the SD card (open-loop auto-advance, host-commanded frame, and AIN0 closed-loop velocity).
-- **Two command transports** — TCP (port 62222) and USB-CDC serial — sharing one parser and command set.
+- **G4 display Modes 2, 3, 4, and 5.** Mode 5 streams full arena frames over USB; Modes 2/3/4 play `.pat` files from the SD card (open-loop auto-advance, host-commanded frame, and AIN0 closed-loop velocity).
+- **Command transport: USB-CDC serial.** Current builds accept commands over USB-CDC only. A second transport, TCP (port 62222, the same wire framing and command set), is in the source. **TCP is not actively supported or tested; it worked in earlier firmware versions.** In the current builds the network start is commented out in `src/main.cpp`, so a controller does not answer on TCP — see [TCP transport](#tcp-transport--not-actively-supported).
 - **`get-controller-info` (0xC2)** capability handshake and a **controller error display** ("CE / NN" glyph) for SD/CRC/parameter faults.
 - **`get-health` (0xCA)** read-only telemetry (loop/SD/SPI/USB counters, reset cause) plus a **reset-surviving breadcrumb** for soak-testing the Mode-3 streaming wedge (issue #50) — see [Health + breadcrumb](#health--breadcrumb-get-health-0xca).
 - **`get-firmware-version` (0xCB)** compiled-in **build identity** (git SHA, branch, dirty flag, UTC build date, arena rows×cols) so any controller can be pinned to the exact build it runs — see [Build identity](#build-identity-get-firmware-version-0xcb).
@@ -166,7 +166,7 @@ All source files live in `src/`.
 
 ## Host command protocol
 
-Same wire framing as G4.1-ArenaSlim, accepted on both TCP and USB serial:
+Same wire framing as G4.1-ArenaSlim, accepted on USB serial (earlier firmware also accepted it over TCP):
 
 - **Incoming binary:** `[length, cmd, params...]`
 - **Incoming stream:** `[0x32, len_lo, len_hi, frame_data...]` — no `analog_x`/`analog_y` bytes (G6 dropped these)
@@ -1149,7 +1149,7 @@ saturating at 255).
   ports low (feature bit 14); `ALL_OFF` 0x00 does not touch them.
 - **Host timeout, 10 s after a reset.** A duty set with `SET_DIO34_PWM`
   (anything above 0, 1000 included) drops to 0 when the controller has
-  received no command from any host, on USB or Ethernet, for `timeout_s`.
+  received no command from any host, on USB or (in firmware with TCP on) Ethernet, for `timeout_s`.
   A complete command counts when it arrives, and so do bytes that really
   move in a file transfer, so a host that polls anything at all keeps the
   output alive (and so does any second client); a host that only listens
@@ -1603,12 +1603,17 @@ On any SD/CRC/parameter fault the controller shows a **"CE / NN" error glyph** o
 
 ## Hardware-in-the-loop tests
 
-`tests/` is a pytest suite that drives a live controller over USB-CDC or TCP
-(see `tests/conftest.py` for the transport options):
+`tests/` is a pytest suite that drives a live controller over USB-CDC (see
+`tests/conftest.py` for the transport options; the TCP option is kept, but TCP is not
+actively supported or tested). **The automated suite formats the SD card** and changes stored
+settings; run it on a spare card. Eleven tests of the serial suite also open a TCP
+connection to the controller (in `tests/test_gh16_bulk_download.py` and three
+`tests/test_pr27_*.py` files: the guards against two hosts at once) and fail on the current
+builds; some of them have changed the card before they get that far.
 
 ```sh
 pixi run test-serial            # automated suite over USB-CDC
-pixi run test-tcp -- --ip 10.0.0.x
+pixi run test-tcp -- --ip 10.0.0.x   # TCP: not actively supported, no answer from the current builds
 pixi run test-serial-visual     # opt-in guided tests (human at the arena; -s already set)
 pixi run -e debugad3 test-serial-ad3   # opt-in AD3-instrumented tests (Analog Discovery 3)
 ```
@@ -1630,7 +1635,8 @@ not shape, is the pass/fail discriminator).
   browser-based Web Serial control panel (buttons for every command, stream presets, raw-hex
   send, and `.bin` / `.pat` upload-and-stream), in webDisplayTools.
 - `scripts/all_on.py`, `controller_info.py`, `play_pattern.py`, `probe.py` — standalone
-  TCP clients (no `arena_interface` dependency).
+  TCP clients (no `arena_interface` dependency); for firmware with the TCP transport on, which
+  the current builds do not have.
 - `scripts/all_on_serial.py`, `scripts/multi_port_capture.py` — USB-CDC bench tools for the
   CIPO diagnostic (blocking `DEBUG_SERIAL` builds; no environment builds one now, see Build): drive all-on over serial and capture/parse the
   `[spi] CIPO` stream on the same pipe. `multi_port_capture.py` additionally taps both panels'
@@ -1639,6 +1645,12 @@ not shape, is the pass/fail discriminator).
   JSON-lines records, seq-gap tracking, Ctrl-C summary; `scripts/soak_mode3.py` — browser-free
   Mode-3 soak driver for issue #50.
 
-## TCP transport — known throughput limitation
+## TCP transport — not actively supported
 
-TCP upload throughput (host → controller → SD) is capped at approximately **84 kB/s** — around 6× slower than the USB-CDC serial path (~1370 kB/s) — and is unaffected by reducing LWIP's delayed-ACK timer (`TCP_TMR_INTERVAL`). The root cause lies inside QNEthernet's connection receive-buffer management: each call to `client_.available()` / `client_.read()` appears to expose only one LWIP pbuf worth of data at a time (~1 TCP segment ≈ 1460 bytes), regardless of how many segments have actually arrived from the host. Because the firmware must cycle through `readBulkBytes` → SD write (~3 ms) → `readBulkBytes` for every such chunk, and each cycle triggers two `Ethernet.loop()` passes whose overhead is non-trivial, throughput stalls well below what the network or SD card could sustain. The download direction (controller → host, ~5000 kB/s) is unaffected because there the bottleneck is the 100 Mbps Ethernet link, not the receive path. Closing the upload gap would require either patching QNEthernet's `ConnectionManager` to deliver all buffered pbufs in a single `read()` call, or restructuring the file-transfer path to use UDP datagrams (eliminating the receive-buffer issue entirely at the cost of application-level sequencing).
+TCP is not actively supported or tested; it worked in earlier firmware versions. In the
+current builds the network start (`net.begin()`) and the TCP service calls are commented out
+in `src/main.cpp`, because the start hung a board without an Ethernet link, so a controller
+does not answer on TCP. The code (`NetworkManager`), the `test-tcp` tasks and the TCP
+clients in `scripts/` are kept for a later return. What was known when it worked:
+
+**Throughput limitation.** TCP upload throughput (host → controller → SD) is capped at approximately **84 kB/s** — about 16× slower than the USB-CDC serial path (~1370 kB/s; this text said 6× until 2026-12-30, which does not fit the two figures) — and is unaffected by reducing LWIP's delayed-ACK timer (`TCP_TMR_INTERVAL`). The root cause was thought to lie inside QNEthernet's connection receive-buffer management (an explanation from that time, not proven): each call to `client_.available()` / `client_.read()` appears to expose only one LWIP pbuf worth of data at a time (~1 TCP segment ≈ 1460 bytes), regardless of how many segments have actually arrived from the host. Because the firmware must cycle through `readBulkBytes` → SD write (~3 ms) → `readBulkBytes` for every such chunk, and each cycle triggers two `Ethernet.loop()` passes whose overhead is non-trivial, throughput stalls well below what the network or SD card could sustain. The download direction (controller → host, ~5000 kB/s) is unaffected because there the bottleneck is the 100 Mbps Ethernet link, not the receive path. Closing the upload gap would require either patching QNEthernet's `ConnectionManager` to deliver all buffered pbufs in a single `read()` call, or restructuring the file-transfer path to use UDP datagrams (eliminating the receive-buffer issue entirely at the cost of application-level sequencing).

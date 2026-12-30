@@ -162,9 +162,15 @@ Read these before running a test against a controller:
   a snapshot afterward (active rows, modes), and the calibration with
   `pixi run python scripts/analog_cal.py PORT status` (the snapshot does not
   read it).
-- **TCP does not work on any build here**: the network start is commented out
-  in `src/main.cpp` (`net.begin()` hung boards without an Ethernet link), so
-  the `*-tcp` tasks and `--ip` cannot reach a controller. Use serial.
+- **TCP is not actively supported or tested; it worked in earlier firmware
+  versions.** In the builds here the network start is commented out in
+  `src/main.cpp` (`net.begin()` hung a board without an Ethernet link), so the
+  `*-tcp` tasks and `--transport=tcp` get no answer from a controller. `--ip`
+  alone does not select TCP: the suite then runs over serial on the attached
+  arena. Eleven tests of the serial suite also open a TCP connection to the
+  controller (`tests/test_gh16_bulk_download.py` and three
+  `tests/test_pr27_*.py` files) and fail on these builds, some after they
+  have changed the SD card.
 - `tests/test_arena_12_18_column_sweep_visual.py` is skipped (no build with 12
   columns).
 
@@ -172,7 +178,7 @@ Read these before running a test against a controller:
 pixi run test                       # = test-serial (default automated suite)
 pixi run test-serial                # HIL pytest suite over USB-CDC, excludes visual
 pixi run test-serial-visual         # guided visual tests; needs a human at the arena
-pixi run test-tcp -- --ip 10.0.0.x  # the suite over TCP (see above: no TCP today)
+pixi run test-tcp -- --ip 10.0.0.x  # the suite over TCP (not actively supported, see above)
 pixi run test-tcp-visual -- --ip 10.0.0.x
 pixi run -e debugad3 test-serial-ad3   # AD3-instrumented tests (needs Digilent WaveForms)
 pixi run webserial                  # serve the Arena Console web UI + open a browser
