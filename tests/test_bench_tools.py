@@ -1124,3 +1124,255 @@ def test_analog_cal_verify_logs_the_mark(tmp_path, monkeypatch, capsys):
         assert row["pass"] is True and row["calibrated"] is True and row["repeat_calibration"] is want
         assert ("REPEAT ITS CALIBRATION" in capsys.readouterr().out) is want
     assert ac.SET_CAL not in sent
+
+
+# ---- the unattended-night tools (overnight_suite, overnight_soak, cal_keep_mark, opcode_sweep) ---
+
+overnight_suite = importlib.import_module("overnight_suite")
+overnight_soak = importlib.import_module("overnight_soak")
+cal_keep_mark = importlib.import_module("cal_keep_mark")
+opcode_sweep = importlib.import_module("opcode_sweep")
+
+
+def test_suite_never_formats_the_sd_card_without_being_told():
+    sd = overnight_suite.SD_FORMAT
+    assert "test_sd_files.py" in sd and len(sd) >= 2          # every file that names the format command
+    files, problem = overnight_suite.choose_files(None, set())
+    assert files is None and "--only" in problem               # no list, no run
+    files, problem = overnight_suite.choose_files("all", set())
+    assert problem is None and files and not set(files) & set(sd)
+    # naming such a file is no way around it, however the path is spelled
+    for name in (sd[0], f"./{sd[0]}", f"../tests/{sd[0]}", f"tests/{sd[0]}", str(Path("tests").resolve() / sd[0])):
+        files, problem = overnight_suite.choose_files(f"test_health.py,{name}", set())
+        assert files is None and name in problem, name
+    files, problem = overnight_suite.choose_files(sd[0], set(), ["--full-brightness", "--network"])
+    assert files is None and "--sd" in problem
+
+
+def test_suite_gates_full_brightness_and_network_files():
+    o = overnight_suite
+    for name in ("test_panel_reply.py", "test_panel_tail.py", "test_active_rows.py", "test_commands.py", "test_panel_inventory.py",
+                 "test_stream_trigger.py", "test_trial_range.py", "test_psram_replay.py"):
+        assert name in o.FULL_BRIGHTNESS, name
+        assert (Path("tests") / name).is_file(), name
+    for name in ("test_pr27_upload_consume.py", "test_gh16_bulk_download.py"):
+        assert name in o.NETWORK, name
+    assert "test_panel_inventory.py" in o.RESETS and "test_telemetry.py" in o.RESETS
+    plain, _ = o.choose_files("all", set())
+    assert plain and not set(plain) & set(o.SD_FORMAT + o.FULL_BRIGHTNESS + o.NETWORK)
+    assert "test_gh4_trial_params_gain_duration.py" in plain and "test_health.py" in plain
+    files, problem = o.choose_files("test_panel_reply.py", set())
+    assert files is None and "--full-brightness" in problem
+    files, problem = o.choose_files("test_pr27_upload_consume.py", set(), ["--sd", "--full-brightness"])
+    assert files is None and "--network" in problem
+    bright, _ = o.choose_files("all", set(), ["--full-brightness"])
+    assert "test_panel_reply.py" in bright and not set(bright) & set(o.SD_FORMAT + o.NETWORK)
+    # every plain file is free of an all-on with no range (what the gate is for)
+    for name in plain:
+        text = (Path("tests") / name).read_text()
+        assert ".command(ALL_ON_CMD)" not in text, name
+
+
+def test_suite_runs_the_formatting_files_last_and_knows_its_files():
+    o = overnight_suite
+    sd = o.SD_FORMAT
+    everything = ["--sd", "--full-brightness", "--network"]
+    files, _ = o.choose_files("all", set(), everything)
+    assert sorted(files[-len(sd):]) == sd and not set(files[:-len(sd)]) & set(sd)
+    only_sd = [n for n in sd if n not in o.FULL_BRIGHTNESS + o.NETWORK][0]
+    files, _ = o.choose_files(f"{only_sd},test_health.py", set(), ["--sd"])
+    assert files == ["test_health.py", only_sd]
+    files, problem = o.choose_files("test_no_such_file.py", set(), everything)
+    assert files is None and "test_no_such_file.py" in problem
+    files, _ = o.choose_files("all", {"test_health.py"})
+    assert "test_health.py" not in files
+    assert o.choose_files("test_health.py", {"test_health.py"})[0] is None      # nothing left to run
+    for name in o.OFFLINE + o.LEAVE_OUT:
+        assert name not in files
+        assert o.choose_files(name, set(), everything)[0] is None      # not a hardware test file
+
+
+def test_suite_leaves_out_the_full_brightness_test():
+    # all-on with no range after a reset is range 0 (full brightness): not for an unattended run
+    assert any("test_display_started_before_boot_scan_cancels_it" in t for t in overnight_suite.DESELECT)
+    for t in overnight_suite.DESELECT:
+        path, name = t.split("::")
+        assert f"def {name}(" in Path(path).read_text(), f"{t} does not exist any more"
+
+
+def test_suite_timeout_ends_the_whole_process_group(tmp_path):
+    # a parent that starts two children which would write a marker after the timeout; one of them
+    # ignores SIGTERM (it would keep the serial port)
+    time = __import__("time")
+    markers = [tmp_path / "child-alive", tmp_path / "stubborn-child-alive"]
+    child = tmp_path / "child.py"
+    child.write_text("import signal, sys, time\n"
+                     "if sys.argv[2] == 'stubborn':\n    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                     "time.sleep(8)\nopen(sys.argv[1], 'w').close()\n")
+    parent = tmp_path / "parent.py"
+    parent.write_text("import subprocess, sys, time\n"
+                      f"subprocess.Popen([sys.executable, {str(child)!r}, {str(markers[0])!r}, 'plain'])\n"
+                      f"subprocess.Popen([sys.executable, {str(child)!r}, {str(markers[1])!r}, 'stubborn'])\n"
+                      "time.sleep(30)\n")
+    t0 = time.monotonic()
+    assert overnight_suite.run_pytest([sys.executable, str(parent)], tmp_path / "log", timeout=1.0) == -1
+    assert time.monotonic() - t0 < 8.0
+    time.sleep(8.5 - (time.monotonic() - t0))
+    for m in markers:
+        assert not m.exists(), f"{m.name}: a child of the timed-out run lived on (it would still hold the serial port)"
+    assert overnight_suite.run_pytest([sys.executable, "-c", "raise SystemExit(3)"], tmp_path / "log2", timeout=20) == 3
+
+
+def test_soak_closed_loop_expectation_knows_the_deadband():
+    f = overnight_soak.closed_loop_fps
+    assert f(2.0, 100, 20) == 20.0 and f(-1.5, -250, 20) == 37.5
+    assert f(0.004, 250, 20) == 0.0 and f(-0.010, 250, 20) == 0.0       # inside the deadband: the pattern stands
+    assert f(0.018, 250, 20) is None and f(-0.025, 250, 20) is None     # at its edge: not checked
+    assert f(0.004, 250, 0) == pytest.approx(0.1)                        # deadband 0: nothing is cut
+
+
+def test_soak_panel_reply_faults():
+    clean = dict(checked=1000, match=500, empty=0, none=0, mismatch=0, absent=500)
+    assert overnight_soak.reply_faults(clean) == ""
+    assert "3 none" in overnight_soak.reply_faults({**clean, "none": 3})
+    assert "1 mismatch" in overnight_soak.reply_faults({**clean, "mismatch": 1})
+    assert "2 empty" in overnight_soak.reply_faults({**clean, "empty": 2})
+    assert "no reply was checked" in overnight_soak.reply_faults({**clean, "checked": 0})
+    # every position absent: checks are counted, nothing answered
+    assert "no panel reply matched" in overnight_soak.reply_faults({**clean, "match": 0, "absent": 1000})
+
+
+def _cal_rec(valid1, valid2):
+    return {"flags": 0, "ch": [{"valid": valid1}, {"valid": valid2}]}
+
+
+def test_cal_keep_mark_never_replaces_a_real_calibration():
+    r = cal_keep_mark.refusal
+    assert r(["status", "levels", "expect-marked", "deadband", "reset"], _cal_rec(1, 2), False) is None   # nothing written
+    for steps in (["calibrate"], ["status", "clear2"], ["calibrate1"], ["clear"]):
+        for rec in (_cal_rec(1, 0), _cal_rec(0, 2), _cal_rec(3, 1)):
+            why = r(steps, rec, False)
+            assert why and "no undo" in why
+            assert r(steps, rec, True) is None
+    assert r(["calibrate", "clear"], _cal_rec(0, 0), False) is None
+    assert r(["calibrate", "clear"], _cal_rec(3, 3), False) is None      # the test's own approximate calibration
+    assert "unknown step" in r(["calibrate", "celar"], _cal_rec(0, 0), False)
+    # points held by a calibration in progress are not discarded
+    held = {**_cal_rec(0, 0), "flags": 0x02}
+    assert "not committed" in r(["calibrate"], held, False) and r(["status", "levels"], held, False) is None
+    assert cal_keep_mark.real_calibration(_cal_rec(1, 3)) == [1] and cal_keep_mark.real_calibration(_cal_rec(3, 2)) == [2]
+
+
+def test_opcode_sweep_lists_every_opcode_once():
+    o = opcode_sweep
+    names = o.known_opcodes()
+    sent = set(o.READ0) | set(o.READ0_MAY_REFUSE) | set(o.SETTERS) | {op for op, _ in o.READN} | set(o.RESERVED)
+    assert not sent & o.NEVER, "an opcode is both sent and on the never-send list"
+    assert not set(names) - sent - o.NEVER - {0x00, 0x30, 0x34, 0xC3}, "an opcode of commands.h is in no list"
+    for op in (0x01, 0x8F, 0x9A, 0xC8, 0xC9, 0xE0, 0xD9, 0xDD, 0xDF):   # reset, format, power input, panel programming
+        assert op in o.NEVER
+    assert o.GLYPH_ON_REFUSAL <= set(o.SETTERS)
+    lists = [o.READ0, o.READ0_MAY_REFUSE, o.SETTERS, [op for op, _ in o.READN], o.RESERVED]
+    flat = [op for lst in lists for op in lst]
+    assert len(flat) == len(set(flat)), "an opcode is in two of the lists, or twice in one"
+
+
+def test_cal_keep_mark_refusal_sends_reads_only(monkeypatch, capsys):
+    sent = []
+
+    class FakePort:
+        def __init__(self, port):
+            pass
+
+        def open(self):
+            pass
+
+        def close(self):
+            pass
+
+        def command(self, op, data=b"", timeout=None):
+            sent.append(op)
+            if op == cal_keep_mark.ac.GET_FW:
+                return 0, op, bytes(4) + b"abcdef12" + bytes(4), None
+            if op == cal_keep_mark.ac.GET_CAL:
+                return 0, op, _cal_record(0), None            # both inputs: driven points (a real calibration)
+            raise AssertionError(f"0x{op:02X} was sent to a board whose calibration the run refuses to touch")
+
+    monkeypatch.setattr(cal_keep_mark, "SerialTransport", FakePort)
+    monkeypatch.setattr(sys, "argv", ["cal_keep_mark.py", "PORT", "calibrate", "clear"])
+    assert cal_keep_mark.main() == 2
+    assert "no undo" in capsys.readouterr().out
+    assert sent == [cal_keep_mark.ac.GET_FW, cal_keep_mark.ac.GET_CAL]
+
+
+@pytest.mark.parametrize("reply", [
+    lambda op: (1, op, b"busy", None),                   # the read is refused
+    lambda op: (0, 0x30, b"", None),                     # the reply belongs to another command
+    lambda op: (0, op, bytes([1]) + bytes(24), None),    # a record of protocol version 1
+])
+def test_cal_keep_mark_sends_nothing_after_a_bad_preflight_read(monkeypatch, reply):
+    sent = []
+
+    class FakePort:
+        def __init__(self, port):
+            pass
+
+        def open(self):
+            pass
+
+        def close(self):
+            pass
+
+        def command(self, op, data=b"", timeout=None):
+            sent.append(op)
+            if op == cal_keep_mark.ac.GET_FW:
+                return 0, op, bytes(4) + b"abcdef12" + bytes(4), None
+            return reply(op)
+
+    monkeypatch.setattr(cal_keep_mark, "SerialTransport", FakePort)
+    monkeypatch.setattr(cal_keep_mark, "IN_CONTROL", [False])
+    monkeypatch.setattr(sys, "argv", ["cal_keep_mark.py", "PORT", "calibrate", "clear"])
+    with pytest.raises(SystemExit) as e:
+        cal_keep_mark.main()
+    assert e.value.code == 2
+    assert sent == [cal_keep_mark.ac.GET_FW, cal_keep_mark.ac.GET_CAL]
+
+
+def test_suite_stops_and_reports_when_stop_is_refused(monkeypatch, tmp_path):
+    o = overnight_suite
+    ran = []
+    answers = iter([("sha", 10.0, 0, True), ("sha", 11.0, 0, True), ("sha", 20.0, 0, False), ("sha", 21.0, 0, True)])
+    monkeypatch.setattr(o, "health", lambda port: next(answers))
+    monkeypatch.setattr(o, "run_pytest", lambda cmd, log, timeout: ran.append(cmd[3]) or 0)
+    monkeypatch.setattr(o, "counts", lambda xml: ({"tests": 3, "failures": 0, "errors": 0, "skipped": 0}, []))
+    monkeypatch.setattr(o.time, "sleep", lambda s: None)
+    monkeypatch.setattr(sys, "argv", ["overnight_suite.py", "PORT", "--out", str(tmp_path / "run"),
+                                      "--only", "test_health.py,test_firmware_version.py"])
+    assert o.main() == 2
+    assert ran == ["tests/test_health.py"]                 # the second file is not started
+    text = (tmp_path / "run" / "suite-summary.txt").read_text()
+    assert "STOP REFUSED" in text and "Stop accepted" in text.splitlines()[-1]
+    # the same folder is not written over
+    assert o.main() == 2 and ran == ["tests/test_health.py"]
+
+
+def test_suite_fails_a_file_in_which_nothing_ran_and_stops_at_the_end_of_an_interrupt(monkeypatch, tmp_path):
+    o = overnight_suite
+    stops = []
+    monkeypatch.setattr(o, "health", lambda port: stops.append(1) or ("sha", 10.0 * len(stops), 0, True))
+    monkeypatch.setattr(o, "run_pytest", lambda cmd, log, timeout: 0)
+    monkeypatch.setattr(o, "counts", lambda xml: ({"tests": 3, "failures": 0, "errors": 0, "skipped": 3}, []))
+    monkeypatch.setattr(o.time, "sleep", lambda s: None)
+    monkeypatch.setattr(sys, "argv", ["overnight_suite.py", "PORT", "--out", str(tmp_path / "a"), "--only", "test_health.py"])
+    assert o.main() == 1
+    assert "NO TEST RAN" in (tmp_path / "a" / "suite-summary.txt").read_text()
+
+    def interrupted(cmd, log, timeout):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(o, "run_pytest", interrupted)
+    monkeypatch.setattr(sys, "argv", ["overnight_suite.py", "PORT", "--out", str(tmp_path / "b"), "--only", "test_health.py"])
+    n = len(stops)
+    with pytest.raises(KeyboardInterrupt):
+        o.main()
+    assert len(stops) == n + 3                             # at the start, before the file, and at the end
+    assert "Stop accepted" in (tmp_path / "b" / "suite-summary.txt").read_text()
