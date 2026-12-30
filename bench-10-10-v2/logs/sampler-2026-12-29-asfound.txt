@@ -1,0 +1,18 @@
+controller snapshot snapshot 2026-12-29 23:48:51 port /dev/cu.usbmodem208523401
+0xC2 controller info: status 0 echo 0xC2 13 B 01e304e9e51fd17204ffff0100
+  feature bits set: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+0xCB build: status 0 echo 0xCB 46 B 02040afc3163333636616461323032362d31322d3231636c617564652f66772d6d6f6465732d72616e67652d3534
+  build record v2: 4 rows x 10 cols, flags 0xFC, sha 1c366ada, date 2026-12-21, branch claude/fw-modes-range-54
+0xD2 active rows: status 0 echo 0xD2 4 B 04040a01
+  active rows 4 of 4, 10 cols, source 1 (0 default, 1 stored, 2 damaged)
+0x1C panel display mode: status 0 echo 0x1C 1 B 00
+0x17 refresh rate: status 0 echo 0x17 2 B 9001
+  refresh rate 400 /s
+0xCA health: status 0 echo 0xCA 140 B 060129b10000ddf2dc003cd81200b5000000000000000000000000010000000c0000000000000000000000000000010000000000000000000000000000021102000000000000000000000000000000090000c80900e5f4dc0020250000e03500007f000000bc0100000102000000000000002100e703100011000300040008000100d3970600e80325000000
+  health v6: arena state 0, uptime 45.4 s, flags 0x01, reset cause 0x1, frames sent 12
+0x1E operating mode: status 0 echo 0x1E 16 B 0200000090010000401f140014000602
+  OperatingMode(version=2, mode=0, selected=0, panel_disp_mode=0, refresh_hz=400, tick_source=0, display_running=False, dark_on_error=False, metronome_hz=8000, ticks_per_frame=20, pairs=20, all_on_range=0, range_max=6, board_id=2)
+0x95 metronome: status 0 echo 0x95 52 B 0102401f000014007ce304000000000000000000000000000000000008d40400bf0e0000b40000006f9c0000b100000001000000
+  MetronomeCounters(version=1, sending=False, supply_sampled=True, analog_paused=False, metronome_hz=8000, ticks_per_frame=0, pairs=20, ticks_lost=0, ticks=320380, frames=0, late_slots=0, skipped_slots=0, skipped_frames=0, conversions=316424, conv_skipped=3775, conv_missed=180, samples=40047, samples_held=177, isr_max_us=1, last_frame_us=0)
+0x9B power input: status 0 echo 0x9B 24 B 010f0000009120227e030000000000000000000000000000
+wrote bench-10-10-v2/logs/controller_snapshot_snapshot_20261229_234852.txt

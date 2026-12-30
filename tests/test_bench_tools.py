@@ -14,7 +14,8 @@ from types import SimpleNamespace
 import pytest
 
 from . import metronome_codec as mc
-from .commands import (GET_ACTIVE_ROWS_CMD, GET_CONTROLLER_INFO_CMD, GET_OPERATING_MODE_CMD, GET_TELEMETRY_BLOCK_CMD,
+from .commands import (GET_ACTIVE_ROWS_CMD, GET_CONTROLLER_INFO_CMD, GET_HEALTH_CMD, GET_OPERATING_MODE_CMD,
+                       GET_TELEMETRY_BLOCK_CMD,
                        SET_OPERATING_MODE_CMD, STOP_DISPLAY_CMD, TRIAL_PARAMS_CMD)
 from .telemetry_codec import NO_ACK, REC_CMD, REC_FRAME, REC_STATE, ST_STATE_CHANGE, build_get_block
 
@@ -568,3 +569,483 @@ def test_find_pattern_checks_a_named_pattern_too(session):
                 s.find_pattern(3)
         s.finished()
 
+
+
+# ---- sampler_bench.py -------------------------------------------------------------------------
+sampler_bench = importlib.import_module("sampler_bench")
+
+
+class _Clock:
+    """The host's clock of a simulated run: sleeping and every command move it on."""
+
+    def __init__(self):
+        self.t = 1000.0
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, d):
+        self.t += d
+
+
+class SimArena:
+    """A controller for sampler_bench.py: 1 ms samples that follow Analog Out on both inputs (a
+    tee), the metronome counters, the supply window, the calibration record. Like the firmware,
+    a counter clear leaves the tick counter and the sample numbers running and sets the frame
+    counter to 0, and a command it does not know is an error here (on the arena it puts the
+    error glyph on the panels). The keyword arguments are the faults a run must not pass."""
+
+    def __init__(self, sample_hz=1000, ai2_gain=1.0, window_per_ms=8 / 7, held_ctr=0, cal_flags=0, running=False,
+                 features=(1 << 14) | (1 << 15) | (1 << 16), lose_cal_reply=False, sample_flags=0, window_counts=None,
+                 ghost_frames=0, cal_mean_offset=0, lit_extra_ma=270, drop_supply_after=None, tick_offset=0,
+                 supply_phase_ma=0, window_weighted=True, bad_next=False, window_sample_flags=0):
+        self.clock = _Clock()
+        self.sample_hz, self.ai2_gain, self.window_per_ms, self.held_ctr = sample_hz, ai2_gain, window_per_ms, held_ctr
+        self.cal_flags, self.running, self.features = cal_flags, running, features
+        self.lose_cal_reply, self.sample_flags, self.window_counts = lose_cal_reply, sample_flags, window_counts
+        self.ghost_frames, self.cal_mean_offset, self.lit_extra_ma = ghost_frames, cal_mean_offset, lit_extra_ma
+        self.drop_supply_after, self.tick_offset = drop_supply_after, tick_offset
+        self.supply_phase_ma, self.window_weighted, self.bad_next = supply_phase_ma, window_weighted, bad_next
+        self.window_sample_flags, self.in_window, self.op_mode, self.lit_s_clear = window_sample_flags, False, 0, 0.0
+        self.sent, self.args, self.ao, self.ao_seen, self.all_on_range, self.state = [], [], 0, [], 0, 0
+        self.t_boot = self.t_clear = self.t_win = self.t_last = self.clock.t - 30.0
+        self.lit_s, self.ghosts, self.sample_requests = 0.0, 0, 0
+
+    def open(self):
+        pass
+
+    def close(self):
+        pass
+
+    def _mv(self, gain, n):
+        counts = 2078 + self.ao * 1061 / 5000 * gain
+        return round((counts / 4095 - 0.5) * 20000) + (n * 7) % 3 - 1
+
+    def _supply_ma(self, n=0):
+        # supply_phase_ma: more current in the millisecond that holds two supply conversions.
+        return 890 + (self.lit_extra_ma if self.running else 0) + (self.supply_phase_ma if n % 7 == 1 else 0)
+
+    def _mode(self):
+        two_p = self.op_mode == mc.MODE_TWO_PHOTON
+        return struct.pack("<BBBBHBBHHBBBB", mc.OPERATING_MODE_VERSION, self.op_mode, self.op_mode, 2 if two_p else 0, 400, 0,
+                           (1 if self.running else 0) | (2 if two_p else 0), mc.METRONOME_HZ, 20, 20, self.all_on_range, 6, 2)
+
+    def _counters(self, held=0):
+        ticks = (int((self.clock.t - self.t_boot) * mc.METRONOME_HZ) + self.tick_offset) & 0xFFFFFFFF
+        conversions = int((self.clock.t - self.t_clear) * mc.METRONOME_HZ)
+        u32 = (ticks, int((self.lit_s - self.lit_s_clear) * 400) + self.ghosts, 0, 0, 0, conversions, 0, 0,
+               int((self.clock.t - self.t_boot) * self.sample_hz), held)
+        return (struct.pack("<BBHHBB", 1, (1 if self.running else 0) | 2, mc.METRONOME_HZ, 20, 20, 0)
+                + struct.pack("<10I", *u32) + struct.pack("<HH", 1, 0))
+
+    def command(self, op, args=b"", timeout=1.0):
+        from .test_health import HEALTH_FMT, HEALTH_VER, Health
+        self.clock.t += 0.0005
+        if self.running:
+            self.lit_s += self.clock.t - self.t_last
+        self.t_last = self.clock.t
+        args = bytes(args)
+        self.sent.append(op)
+        self.args.append(args)
+        ok = lambda payload=b"": (0, op, payload, [])    # noqa: E731
+        if op == GET_CONTROLLER_INFO_CMD:
+            return ok(_info(self.features))
+        if op == SET_OPERATING_MODE_CMD:
+            if self.running:
+                return 1, op, b"Stop display first", []
+            self.op_mode = args[0]
+            return ok(self._mode())
+        if op == GET_OPERATING_MODE_CMD:
+            return ok(self._mode())
+        if op == GET_ACTIVE_ROWS_CMD:
+            return ok(bytes([2, 4, 10, 1]))
+        if op == STOP_DISPLAY_CMD:
+            self.running, self.state, self.ao = False, 0, 0
+            return ok()
+        if op == sampler_bench.GET_FIRMWARE_VERSION_CMD:
+            return ok(bytes([1, 4, 10, 0]) + b"simsha00" + b"2026-12-30" + b"sim".ljust(24, b"\0"))
+        if op == sampler_bench.GET_ANALOG_CAL_CMD:
+            ch = struct.pack("<BHhHhHI", 0, 0, 0, 0, 0, 20, 0)
+            return ok(bytes([2, 12, 0, self.cal_flags]) + ch + ch)
+        if op == sampler_bench.SET_ANALOG_CAL_CMD:
+            ch, action = args[0], args[1]
+            bits = 0x06 if ch == 1 else 0x18
+            if action == sampler_bench.ACTION_DISCARD:
+                self.cal_flags &= ~bits
+                return ok()
+            assert action == sampler_bench.ACTION_SAMPLE_A, "the script stores nothing"
+            self.cal_flags |= bits & 0x0A
+            self.clock.t += 0.2
+            if self.lose_cal_reply:
+                raise TimeoutError("no reply")
+            c = round(2078 + self.ao * 1061 / 5000) + self.cal_mean_offset
+            return ok(struct.pack("<BBHHHHH", ch, 0, c * 16, 30, c - 4, c + 4, 1024))
+        if op == GET_HEALTH_CMD:
+            h = Health._make([0] * len(Health._fields))._replace(
+                ver=HEALTH_VER, state=self.state, uptime_ms=int((self.clock.t - self.t_boot) * 1000))
+            return ok(struct.pack(HEALTH_FMT, *h))
+        if op == sampler_bench.SET_METRONOME_CMD:
+            self.t_clear, self.lit_s_clear, self.ghosts = self.clock.t, self.lit_s, 0
+            return ok(self._counters())
+        if op == sampler_bench.GET_METRONOME_CMD:
+            self.ghosts += self.ghost_frames         # a display that came and went since the last read
+            return ok(self._counters(self.held_ctr))     # held since the counters were cleared
+        if op == sampler_bench.GET_ANALOG_SAMPLES_CMD:
+            first, count = struct.unpack("<IB", args)
+            now = int((self.clock.t - self.t_boot) * self.sample_hz)
+            if first == mc.SAMPLES_LATEST:
+                first = max(now - 1, 0)
+            n = max(0, min(count, mc.SAMPLES_MAX, now - first))
+            flags = self.sample_flags | (self.window_sample_flags if self.in_window else 0)
+            body = b"".join(struct.pack("<hhHB", self._mv(1.0, first + i), self._mv(self.ai2_gain, first + i),
+                                        self._supply_ma(first + i), flags) for i in range(n))
+            self.sample_requests += 1
+            present = self.drop_supply_after is None or self.sample_requests <= self.drop_supply_after
+            return ok(struct.pack("<BBIIB", 1, 4 if present else 0, first if self.bad_next and n else now, first, n) + body)
+        if op == sampler_bench.GET_POWER_INPUT_CMD:
+            n = int((self.clock.t - self.t_win) * 1000 * self.window_per_ms)
+            self.t_win, self.in_window = self.clock.t, not self.in_window
+            # The firmware weighs a 1 ms value by its conversions: of 8 in 7 ms, 2 are of the millisecond with two.
+            ma = self._supply_ma() + self.supply_phase_ma * (2 / 8 if self.window_weighted else 1 / 7)
+            c = round(ma / sampler_bench.SUPPLY_MA_PER_COUNT) if self.window_counts is None else self.window_counts
+            return ok(struct.pack("<IIHH", n, n * c, max(c - 4, 0), c + 5 if c else 0))
+        if op == sampler_bench.SET_AO_VOLTAGE_CMD:
+            self.ao = struct.unpack("<H", args)[0]
+            self.ao_seen.append(self.ao)
+            return ok()
+        if op == sampler_bench.GET_ANALOG_IN_RAW_CMD:
+            c = round(2078 + self.ao * 1061 / 5000)
+            return ok(struct.pack("<HH", c, c))
+        if op == sampler_bench.GET_ANALOG_IN_CMD:
+            return ok(struct.pack("<hhB", self._mv(1.0, 1), self._mv(self.ai2_gain, 1), 4))
+        if op == sampler_bench.ALL_ON_CMD:
+            self.running, self.state, self.all_on_range = True, 1, args[0]
+            return ok()
+        raise AssertionError(f"sampler_bench sent 0x{op:02X}: unknown to the firmware (error glyph on the panels)")
+
+
+def _sampler(monkeypatch, tmp_path, sim, *argv, raises=SystemExit):
+    import time as real_time
+    monkeypatch.setattr(bench_session, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(bench_session, "SerialTransport", lambda port: sim)
+    monkeypatch.setattr(sampler_bench, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(sampler_bench, "time", SimpleNamespace(monotonic=sim.clock.monotonic, sleep=sim.clock.sleep,
+                                                               strftime=real_time.strftime))
+    monkeypatch.setattr(sys, "argv", ["sampler_bench.py", "fake", "--label", "t", *argv])
+    with pytest.raises(raises) as e:
+        sampler_bench.main()
+    log = next(tmp_path.glob("sampler_bench_t_*.txt")).read_text()
+    raw = next(tmp_path.glob("sampler_bench_t_*.csv")).read_text().splitlines()
+    return (e.value.code if raises is SystemExit else None), log, raw
+
+
+READS_BEFORE_A_REFUSAL = [GET_CONTROLLER_INFO_CMD, GET_OPERATING_MODE_CMD, GET_ACTIVE_ROWS_CMD]
+SAMPLER_WRITES = {STOP_DISPLAY_CMD, SET_OPERATING_MODE_CMD, sampler_bench.SET_AO_VOLTAGE_CMD, sampler_bench.SET_METRONOME_CMD,
+                  sampler_bench.SET_ANALOG_CAL_CMD, sampler_bench.ALL_ON_CMD}
+QUICK = ("--no-display", "--no-cal-sample")
+
+
+def _cal_actions(sim):
+    return [(a[0], a[1]) for op, a in zip(sim.sent, sim.args) if op == sampler_bench.SET_ANALOG_CAL_CMD]
+
+
+def _failed(log, what):
+    return any(line.lstrip().startswith("FAIL") and what in line for line in log.splitlines())
+
+
+def test_sampler_bench_passes_on_a_sound_controller(monkeypatch, tmp_path):
+    sim = SimArena()
+    code, log, raw = _sampler(monkeypatch, tmp_path, sim)
+    assert code == 0 and "ALL PASS" in log and "FAIL" not in log, log
+    assert "firmware: sha simsha00" in log
+    # One sample and one discard per input, in that order; nothing that stores (2, 3, 0xFF).
+    assert _cal_actions(sim) == [(1, 0), (1, 4), (2, 0), (2, 4)] and sim.cal_flags == 0
+    assert sim.ao_seen == [0, 1000, 2000, 3000, 4000, 5000, 2500]
+    assert not sim.running and sim.all_on_range == 4 and sim.sent.count(sampler_bench.ALL_ON_CMD) == 1
+    # Raw file: a header and a row per sample of the nine records and the two window seconds, seven fields each.
+    assert raw[0] == "condition,sample_no,ai1_mv,ai2_mv,supply_ma,flags,request" and len(raw) > 45000
+    assert all(len(r.split(",")) == 7 for r in raw)
+
+
+def test_sampler_bench_passes_over_a_tick_counter_wrap(monkeypatch, tmp_path):
+    # The tick counter runs on over a clear and wraps every 6.2 days at 8 kHz.
+    sim = SimArena(tick_offset=2 ** 32 - 30 * 8000 - 100_000)       # wraps 12.5 s into the run
+    assert _sampler(monkeypatch, tmp_path, sim, *QUICK)[0] == 0
+
+
+def test_sampler_bench_refuses_a_running_display_with_reads_only(monkeypatch, tmp_path):
+    # A display that runs is another user's: reads, no Stop, no mode write, and it still runs.
+    sim = SimArena(running=True)
+    code, log, raw = _sampler(monkeypatch, tmp_path, sim)
+    assert sim.sent == READS_BEFORE_A_REFUSAL and sim.running
+    assert code == 2 and "a display is running" in log and "ALL PASS" not in log
+    assert raw == ["condition,sample_no,ai1_mv,ai2_mv,supply_ma,flags,request"]     # written also for an aborted run
+
+
+def test_sampler_bench_sends_nothing_when_the_reads_fail_midway(monkeypatch, tmp_path):
+    # The terminal goes away while preflight prints what it found, with somebody's display
+    # running: the session's end must not send Stop (it would, were the session not read-only
+    # until the script's own first Stop).
+    sim = SimArena(running=True)
+    say = bench_session.Session.say
+
+    def broken(self, line):
+        if line.startswith("found:"):
+            raise BrokenPipeError("terminal closed")
+        say(self, line)
+    monkeypatch.setattr(bench_session.Session, "say", broken)
+    _sampler(monkeypatch, tmp_path, sim, raises=BrokenPipeError)
+    assert sim.sent == READS_BEFORE_A_REFUSAL and sim.running
+
+
+@pytest.mark.parametrize("kw,what", [
+    (dict(features=(1 << 14) | (1 << 15)), "no supply current input"),      # not the arena_10-10 v2
+    (dict(features=(1 << 15) | (1 << 16)), "no brightness range byte"),
+    (dict(cal_flags=0x80 | 0x01), None),                        # other flag bits are no reason to refuse
+])
+def test_sampler_bench_refusals_send_reads_only(monkeypatch, tmp_path, kw, what):
+    sim = SimArena(**kw)
+    code, log, _ = _sampler(monkeypatch, tmp_path, sim, *QUICK)
+    if what is None:
+        assert code == 0
+    else:
+        assert code == 2 and what in log and "only reads were sent" in log
+        assert not SAMPLER_WRITES & set(sim.sent)
+
+
+@pytest.mark.parametrize("kw,failed", [
+    (dict(ai2_gain=0.005), "both inputs follow Analog Out"),            # Analog In 2 nearly disconnected: 5 counts of span
+    (dict(ai2_gain=0.8), "both inputs follow Analog Out"),              # a tee gives both inputs the same span
+    (dict(sample_hz=800), "1000 samples and 8000 ticks a second"),      # a sampler that is slow, with counters that agree
+    (dict(window_per_ms=0.01), "0x9B window has the count"),
+    (dict(window_per_ms=1.0), "0x9B window has the count"),             # every tick or one in eight, not one in seven
+    (dict(window_counts=0), "0x9B window has the mean"),                # the right count of nothing
+    (dict(window_counts=700), "0x9B window has the mean"),              # 1147 mA in the window, 890 mA in the samples
+    (dict(supply_phase_ma=400, window_weighted=False), "0x9B window has the mean"),  # a window that weighs every value alike
+    (dict(window_sample_flags=mc.SAMPLE_CLIP_2), "0x9B window has the count"),  # clipped only while the window is read
+    (dict(held_ctr=3), "no sample held or clipped"),                    # the counter, with no held sample in the replies
+    (dict(sample_flags=mc.SAMPLE_HELD_SUPPLY), "no sample held or clipped"),
+    (dict(sample_flags=mc.SAMPLE_CLIP_2), "no sample held or clipped"),
+])
+def test_sampler_bench_does_not_pass_a_fault(monkeypatch, tmp_path, kw, failed):
+    code, log, _ = _sampler(monkeypatch, tmp_path, SimArena(**kw), *QUICK)
+    assert code in (1, 2) and "ALL PASS" not in log and _failed(log, failed), log
+
+
+def test_sampler_bench_old_supply_schedule_needs_its_flag(monkeypatch, tmp_path):
+    sim = SimArena(window_per_ms=1.0)
+    assert _sampler(monkeypatch, tmp_path, sim, *QUICK, "--supply-per-ms", "1")[0] == 0
+
+
+def test_sampler_bench_stops_at_the_first_record_without_samples(monkeypatch, tmp_path):
+    # No measurement: the sweep must not go on to drive higher levels into the inputs.
+    sim = SimArena(sample_hz=0)
+    code, log, raw = _sampler(monkeypatch, tmp_path, sim)
+    assert code == 2 and "the record is not complete" in log and "ALL PASS" not in log
+    assert sim.ao_seen == [0] and sampler_bench.ALL_ON_CMD not in sim.sent and not _cal_actions(sim)
+
+
+def test_sampler_bench_weighs_the_supply_values_like_the_window(monkeypatch, tmp_path):
+    # 400 mA more in the millisecond with two supply conversions: the window's mean is 100 mA
+    # above the level, the plain mean of the samples 57 mA. Only the weighed mean agrees.
+    assert _sampler(monkeypatch, tmp_path, SimArena(supply_phase_ma=400), *QUICK)[0] == 0
+
+
+@pytest.mark.parametrize("after", [1, 900])      # right after the reads before the run; in the middle of a record
+def test_sampler_bench_stops_when_the_supply_flag_goes_away(monkeypatch, tmp_path, after):
+    sim = SimArena(drop_supply_after=after)
+    code, log, _ = _sampler(monkeypatch, tmp_path, sim)
+    assert code == 2 and "are not those found before the run" in log
+    assert sampler_bench.ALL_ON_CMD not in sim.sent and not _cal_actions(sim)
+
+
+def test_sampler_bench_stops_on_a_reply_the_store_cannot_give(monkeypatch, tmp_path):
+    sim = SimArena(bad_next=True)       # samples in a reply whose header says none are stored yet
+    code, log, _ = _sampler(monkeypatch, tmp_path, sim)
+    assert code == 2 and "the next one to be stored is" in log and sim.ao_seen == [0]
+
+
+@pytest.mark.parametrize("kw,what", [
+    (dict(ai2_gain=0.005), "do not follow Analog Out"),
+    (dict(sample_flags=mc.SAMPLE_CLIP_1), "a check failed"),       # clipped inputs: the sweep ends at its first level
+    (dict(held_ctr=3), "a check failed"),
+])
+def test_sampler_bench_drives_nothing_more_after_a_failed_check(monkeypatch, tmp_path, kw, what):
+    sim = SimArena(**kw)
+    code, log, _ = _sampler(monkeypatch, tmp_path, sim)
+    assert code == 2 and what in log and "ALL PASS" not in log
+    assert sampler_bench.ALL_ON_CMD not in sim.sent and not _cal_actions(sim)
+    assert sim.ao_seen == ([0] if what == "a check failed" else [0, 1000, 2000, 3000, 4000, 5000])
+
+
+def test_sampler_bench_takes_no_second_calibration_sample_after_a_failed_one(monkeypatch, tmp_path):
+    sim = SimArena(cal_mean_offset=40)
+    code, log, _ = _sampler(monkeypatch, tmp_path, sim)
+    assert code == 2 and _failed(log, "0xA6 sample of Analog In 1 agrees")
+    assert _cal_actions(sim) == [(1, 0), (1, 4)] and sampler_bench.ALL_ON_CMD not in sim.sent
+
+
+@pytest.mark.parametrize("kw,failed", [
+    (dict(lit_extra_ma=0), "all-on draws more supply current"),         # frames counted, no panel lit
+])
+def test_sampler_bench_does_not_pass_a_fault_of_the_later_steps(monkeypatch, tmp_path, kw, failed):
+    code, log, _ = _sampler(monkeypatch, tmp_path, SimArena(**kw))
+    assert code in (1, 2) and "ALL PASS" not in log and _failed(log, failed), log
+
+
+def test_sampler_bench_leaves_waiting_calibration_points_alone(monkeypatch, tmp_path):
+    # A discard takes every waiting point of the input: with a point waiting, no 0xA6 at all.
+    sim = SimArena(cal_flags=0x02)
+    code, log, _ = _sampler(monkeypatch, tmp_path, sim, "--no-display")
+    assert code == 0 and "left out" in log and not _cal_actions(sim) and sim.cal_flags == 0x02
+
+
+def test_sampler_bench_discards_after_a_lost_calibration_reply(monkeypatch, tmp_path):
+    # The controller keeps the point before it answers: with the answer lost, the discard still goes out.
+    sim = SimArena(lose_cal_reply=True)
+    _, log, raw = _sampler(monkeypatch, tmp_path, sim, raises=TimeoutError)
+    assert _cal_actions(sim) == [(1, 0), (1, 4)] and sim.cal_flags == 0
+    assert "ABORTED" in log and "ALL PASS" not in log and len(raw) > 28000      # the records until then are kept
+
+
+def test_sampler_bench_keeps_the_samples_of_an_interrupted_record(monkeypatch, tmp_path):
+    sim = SimArena()
+    command, calls = sim.command, [0]
+
+    def dies(op, args=b"", timeout=1.0):
+        if op == sampler_bench.GET_ANALOG_SAMPLES_CMD:
+            calls[0] += 1
+            if calls[0] == 300:
+                raise TimeoutError("unplugged")
+        return command(op, args, timeout)
+    sim.command = dies
+    _, log, raw = _sampler(monkeypatch, tmp_path, sim, raises=TimeoutError)
+    assert len(raw) > 1000 and "ABORTED" in log
+
+
+def _with(sim, hook):
+    """Let `hook(op, args)` act on the simulated controller before each command: another tool."""
+    command = sim.command
+
+    def wrapped(op, args=b"", timeout=1.0):
+        r = hook(op, bytes(args))
+        return r if r is not None else command(op, args, timeout)
+    sim.command = wrapped
+    return sim
+
+
+def _starts_a_display_at_2v(sim):
+    def hook(op, args):
+        if op == sampler_bench.SET_AO_VOLTAGE_CMD and args == struct.pack("<H", 2000):
+            sim.running, sim.state = True, 2
+    return _with(sim, hook)
+
+
+def test_sampler_bench_leaves_another_tools_display_running(monkeypatch, tmp_path):
+    # A display that somebody starts while this script has the display stopped is not this
+    # script's: the run ends and nothing more is sent. No Stop, and no setting is written back.
+    sim = _starts_a_display_at_2v(SimArena())
+    code, log, _ = _sampler(monkeypatch, tmp_path, sim)
+    assert code == 2 and "frames were sent with the display stopped" in log
+    assert sim.running and sim.sent.count(STOP_DISPLAY_CMD) == 1 and SET_OPERATING_MODE_CMD not in sim.sent
+    assert sim.ao_seen == [0, 1000, 2000]
+
+
+def test_sampler_bench_leaves_it_running_also_when_the_next_read_fails(monkeypatch, tmp_path):
+    # The counters already show the other display; the health read that would confirm it is lost.
+    sim = _starts_a_display_at_2v(SimArena())
+
+    def hook(op, args):
+        if op == GET_HEALTH_CMD and sim.running:
+            raise TimeoutError("no reply")
+    _with(sim, hook)
+    _sampler(monkeypatch, tmp_path, sim, raises=TimeoutError)
+    assert sim.running and sim.sent.count(STOP_DISPLAY_CMD) == 1 and SET_OPERATING_MODE_CMD not in sim.sent
+
+
+def test_sampler_bench_leaves_a_display_that_starts_before_the_mode_is_selected(monkeypatch, tmp_path):
+    # Started between the last stopped check and 0x1D: the firmware refuses the mode, and the
+    # display is not this script's.
+    sim = SimArena()
+
+    def hook(op, args):
+        if op == SET_OPERATING_MODE_CMD:
+            sim.running, sim.state = True, 2
+    _with(sim, hook)
+    code, log, _ = _sampler(monkeypatch, tmp_path, sim, "--no-cal-sample")
+    assert code == 2 and sim.running and sim.sent.count(STOP_DISPLAY_CMD) == 1
+    assert sampler_bench.ALL_ON_CMD not in sim.sent
+
+
+def test_sampler_bench_does_not_write_over_a_mode_another_tool_selected(monkeypatch, tmp_path):
+    sim = SimArena()
+
+    def hook(op, args):
+        if op == sampler_bench.SET_AO_VOLTAGE_CMD and args == struct.pack("<H", 3000):
+            sim.op_mode = mc.MODE_TWO_PHOTON
+    _with(sim, hook)
+    code, log, _ = _sampler(monkeypatch, tmp_path, sim)
+    assert code == 2 and "the settings changed" in log and sim.op_mode == mc.MODE_TWO_PHOTON
+    assert sim.sent.count(STOP_DISPLAY_CMD) == 1 and SET_OPERATING_MODE_CMD not in sim.sent
+
+
+def test_sampler_bench_sees_a_display_that_came_and_went(monkeypatch, tmp_path):
+    # Frames in a stopped record, with the display stopped again when the record ends.
+    sim = SimArena(ghost_frames=200)
+    code, log, _ = _sampler(monkeypatch, tmp_path, sim)
+    assert code == 2 and "200 frames" in log and sim.ao_seen == [0] and sim.sent.count(STOP_DISPLAY_CMD) == 1
+
+
+def test_sampler_bench_stops_its_own_all_on_at_once_when_the_range_is_wrong(monkeypatch, tmp_path):
+    # With all-on the light may be this script's: the session's Stop goes out, the mode is not
+    # rewritten. A range other than the one asked for is seen before the 15 s record, not after.
+    sim = SimArena()
+    command = sim.command
+
+    def other_tool(op, args=b"", timeout=1.0):
+        r = command(op, args, timeout)
+        if op == sampler_bench.ALL_ON_CMD:
+            sim.all_on_range = 2
+        return r
+    sim.command = other_tool
+    code, log, _ = _sampler(monkeypatch, tmp_path, sim, "--no-cal-sample")
+    assert code == 2 and "all-on range 2, 4 was asked for" in log and "NOT restored" in log
+    assert not sim.running and sim.sent[-2:] == [STOP_DISPLAY_CMD, GET_OPERATING_MODE_CMD]
+    assert sim.lit_s < 1.0
+
+
+def test_sampler_bench_fails_when_the_inputs_leave_their_level_under_all_on(monkeypatch, tmp_path):
+    sim = SimArena()
+
+    def hook(op, args):
+        if sim.running:
+            sim.ao = 0
+    _with(sim, hook)
+    code, log, _ = _sampler(monkeypatch, tmp_path, sim, "--no-cal-sample")
+    assert code == 1 and _failed(log, "both inputs stay at the level") and not sim.running
+
+
+def test_sampler_bench_counts_of_inverts_the_conversion():
+    # Not calibrated: the firmware's nominal scale, (counts / 4095 - 0.5) * 20 V.
+    none = dict(valid=0)
+    for counts in (0, 1000, 2047.5, 4095):
+        mv = (counts / 4095 - 0.5) * 20000
+        assert abs(sampler_bench.counts_of(mv, none) - counts) < 1e-6
+    # Calibrated: the straight line through the two stored points.
+    cal = dict(valid=1, raw_a=2000.0, mv_a=-500, raw_b=3000.0, mv_b=4500)
+    assert sampler_bench.counts_of(-500, cal) == 2000.0 and sampler_bench.counts_of(4500, cal) == 3000.0
+    assert abs(sampler_bench.counts_of(2000, cal) - 2500.0) < 1e-9
+
+
+def test_sampler_bench_parse_cal():
+    ch1 = struct.pack("<BHhHhHI", 1, 2000 * 16, -500, 3000 * 16, 4500, 20, 1700000000)
+    ch2 = struct.pack("<BHhHhHI", 0, 0, 0, 0, 0, 35, 0)
+    rec = sampler_bench.parse_cal(bytes([2, 12, 1, 0x05]) + ch1 + ch2)
+    assert (rec["version"], rec["adc_bits"], rec["flags"]) == (2, 12, 0x05)
+    assert rec["ch"][0] == dict(valid=1, raw_a=2000.0, mv_a=-500, raw_b=3000.0, mv_b=4500, deadband=20, time=1700000000)
+    assert rec["ch"][1]["valid"] == 0 and rec["ch"][1]["deadband"] == 35
+    with pytest.raises(bench_session.BenchError):
+        sampler_bench.parse_cal(bytes(33))
+    bad = struct.pack("<BHhHhHI", 1, 2000 * 16, 500, 2000 * 16, 4500, 20, 0)
+    with pytest.raises(bench_session.BenchError):
+        sampler_bench.parse_cal(bytes([2, 12, 1, 0]) + bad + ch2)      # valid with two equal points
