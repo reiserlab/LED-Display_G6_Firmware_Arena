@@ -233,7 +233,9 @@ rows, does not play. The bench tools need the new file.
    cards. A read ahead that fails leaves a STATE `sd_slow` record with the error flag, whatever
    it took (second Codex pass), since the step reads the frame again and may succeed.
 10. **Single analog conversions are not started, now and then, while a display runs** (small;
-   no documented limit is broken; cause read from the code, not measured). The counter is
+   no documented limit is broken; cause read from the code, not measured). **Traced and
+   changed the same day: see "Follow-up of the same day", point 4. The guess about USB below
+   was wrong.** The counter is
    `conv_skipped` of `0x95`. The firmware counts there in three places
    (`src/Metronome.cpp`): the SPI bus is held by a blocking exchange, a pair is still on the
    wire at the next tick, or a pair ends with less than 26 us of the tick left
@@ -258,9 +260,131 @@ rows, does not play. The bench tools need the new file.
    10 us in both. Not changed. Ways to make room, each to be measured: start the conversion
    with less than 26 us left if the conversion is shorter than that, or end the pair sooner.
 
+## Follow-up of the same day (Michael's five points, 08:20 to 09:30)
+
+Changes are in the commit after `ff16816`. Logs: `bench-10-10-v2/logs/overnight-2026-12-30/`
+(`lead-probe-*`, `conv-skip-timeline-*`, `open-loop-*lead500*`, `wrap-gap-lead500*`,
+`pattern-run-lead500*`, `soak-lead500-v2perf.txt`).
+
+1. **Analog Out frame-number lead: 0.5 ms** (`playback_lead_us` in `src/constants.h`; it was
+   half a refresh period, 1.25 ms). The playback step now starts 0.5 ms before its frame's
+   first pair goes on the wire; the write of the converter comes about 0.05 ms into the step,
+   so the output leads by about 0.45 ms (an estimate: no instrument was on the output).
+   Measured (FRAME records, request age = step start to first pair):
+   - bench build, one trial of 60 s: 23,999 frames, all on time, 476 to 497 us; 40 trials
+     forward and 40 backward (`open_loop_trial.py`): every interval 2499 or 2500 us, every
+     frame there; -400, -200, 133 and 200 frames/s (`wrap_gap_probe.py`): pass.
+   - production v2 build, 60 trials of 1.5 s without the converter write: no late frame, 429
+     to 498 us; 40 trials with the write in every step (`--ao`): no late frame, 420 to 497 us.
+     The smallest values (4 trials of 60, 2 of 40) are trials in which something held the
+     step for up to 75 us, most likely the power-input poll (point 4).
+   - **Why not smaller.** Temporary production builds (never committed), 40 trials each,
+     without the converter write: 300 us, no late frame, but one step started 138 us late and
+     had 162 us left; 200 us, a frame a refresh period late in 2 of 40 trials; 100 us, every
+     frame a refresh period late. The step takes 0.1 to 0.2 ms (0.2 ms with the converter write, from the night's
+     probe), and the main loop was seen to hold it for up to 0.14 ms. So 0.5 ms
+     leaves about 0.15 ms; 0.3 ms would not hold with the write on. To go lower the write of
+     the converter (a blocking I2C transfer of 0.1 ms in the main loop) has to leave the step,
+     or the step has to run from the tick: a design change, not a constant.
+   - Costs, from the review: a frame whose read ahead failed is read at the step (0.46 to
+     1.2 ms) and is now always a refresh period late (the half period sometimes held it). At a
+     frame rate that does not divide the refresh rate, the old weakness stays: the trial-end
+     rule can let the output step to a frame that the trial's end then keeps from the panels;
+     which trials meet it has changed. A change of the refresh rate while a pattern plays does
+     not set the playback clock again (older).
+2. **RAM1.** The archive index (`ar_entries_`, 44 KB) is the table of the SD archive
+   download (`0x8A`): one entry per file with its name, size, check sum and place in the ZIP
+   stream, for the 2 manifests and up to 256 patterns. It was a local static and is used only
+   while an archive is sent. Moved to RAM2 it would be read a little slower (RAM2 is not
+   cached in this firmware) at a place where the card and USB set the pace, and it must be
+   filled before it is read (RAM2 is not zeroed at start; the code fills it when an archive
+   starts). Nothing else is lost. **Not moved** (waits for Michael). The 4 KB of zeros are
+   moved to flash (`PROGMEM`): RAM1 variables 214,336 -> 210,240 bytes, 4 KB more stack.
+   The bench build's code now ends **76 bytes** under the 32 KB step (production v2 build:
+   4.4 KB); the next code in the bench build takes 32 KB of stack (51.8 -> 19.8 KB) unless
+   the index moves first.
+   Sizes, `origin/main` against this branch (bytes; FLASH code, RAM1 code, stack, RAM2):
+   production v2 build 273,440 / 258,116 / 51,904 / 56,224 on main, 286,608 / 257,700 /
+   51,904 / 105,248 here; bench build 277,888 / 262,356 / 19,072 / 88,224 on main (main's
+   bench build is already past the step), 291,176 / 262,068 / 51,840 / 137,248 here; blocking
+   10-10 performance build 264,592 / 249,268 / 61,536 / 56,224 on main, 270,984 / 243,012 /
+   57,792 / 56,224 here (at `ff16816`). The branch is 13 KB
+   larger in flash and 49 KB in RAM2 (by my reading mostly the store of 1 ms samples and
+   the read-ahead buffer), not smaller: it adds the modes, the metronome and the 1 ms sampler and removes nothing yet
+   (the blocking path is still compiled for the blocking environments).
+3. **Default all-on range: 2** (a quarter of full; each range step halves the light).
+   Read back after a start (`0x1E` byte 13 = 2). A host that wants full sends `[02 FF 00]`,
+   and that stays in memory until a restart.
+4. **Finding 10, traced.** A probe build (`conv-probe.patch`, never committed) recorded every
+   pair's end, every skipped conversion with the interrupts before it, and the main-loop step
+   that was running (`conv_skip_timeline.py`). Production v2 build, pattern at 400 frames/s:
+   - The tick is 125 us. A pair of 40 panels goes on the wire at the tick; the first bus is
+     done at 77 us, the second at 88 us, the replies are checked, and the pair is done at
+     91 us (nine in ten), 93 to 95 us otherwise. One conversion of the two inputs takes
+     20.9 us (measured). The firmware asked for 26 us, so a pair had to be done by 99 us: 4
+     to 8 us to spare.
+   - **Every skip that was not behind a blocking transfer came while the main loop was in the
+     power-input service** (120 of 120, and 80 of 80 with the converter write on). A v2 board
+     without a PD contract reads the USB-C controller over I2C every 250 ms. While that
+     exchange runs, the pair on the second bus is done 5 to 9 us later (96 to 100 us). The
+     interrupts are not late (the tick interrupt started within 1 us in 280,000 ticks, and in
+     116 of the 120 no other interrupt ran in that tick): the transfer itself is longer. My reading, not shown: the I2C
+     wait loop keeps the processor on the peripheral bus and the SPI data movers fall behind.
+     Result: 2 to 4 skips a second, exactly 250 ms apart, when the late pairs fall past 99 us
+     (in one probe build they fell at 96 to 97 us and none was skipped, which fits the
+     stretches of the night). The bench build has a PD contract and does not poll like this.
+   - The other source: the three dark frames of a Stop or of a trial's end are blocking
+     transfers: 13 skipped and at most 1 missed in 5.5 ms, every time, by design.
+   - The frame-number write of the converter (I2C, once a frame) moves one pair a frame to
+     94 or 95 us and skips nothing.
+   - **Change: the budget is 23 us** (`kAdcBudgetUs`; a pair may be done by 102 us). A
+     conversion that is not finished at the next tick is stopped there and counted as missed,
+     so it cannot run into a send. Production v2 build after the change: 180 s of pattern,
+     **0 skipped, 0 missed** (it was 2331 in 600 s). The 20.9 us are from one board; the
+     converters run from their own oscillator, so on another board watch `conv_missed`.
+   - Soak of the production v2 build with all of today's changes (09:00 to 09:14, seed 61,
+     `soak-lead500-v2perf.txt`): **pass**, 81 trials in 13.8 min (31 open loop, 19 closed
+     loop, 11 show frame, 10 stream, 4 all-on, 6 mode), no failed check, 6,606,460 panel
+     replies matched, none wrong. Conversions skipped inside the trials: 0 in 308 s of
+     all-on, 375 s of closed loop, 84 s of open loop and 38 s of show frame; 1 in 17 s of
+     streamed frames (it was 0.5 to 1 a second; the streamed case was not traced, so why
+     it fell is my guess: the same margin).
+5. **Feature comparison with `origin/main`** (read of the code by a subagent, spot-checked;
+   nothing was built for it). The branch removes no command, file or environment. What a
+   host of main's firmware meets on this branch:
+   - Brightness is a range 0 to 6 where main took a duty 0 to 255: all-on (`0xFF`), streamed
+     frames (`0x32`, last byte of a block above 6 is refused), PSRAM frames (`0x3A`), the
+     per-trial value (`0x08` param 11: 1 to 7 = range 0 to 6).
+   - Pattern files written with a duty (stored byte above 6) are refused (`CE_OLD_PATTERN`)
+     unless the trial names a range; `0x03` cannot name one, so it cannot play them.
+   - `0x88` answers 13 bytes (12 on main).
+   - Stop also turns the outputs off (Analog Out 0 V, programmable digital outputs low, PWM
+     off).
+   - Non-blocking builds: the refresh rate must divide 8000 and leave a tick per panel pair
+     (40 panels: 400, 320, 250, 200, 160, 125, 100 and lower; 300, 500, 1000 and 1200 are
+     refused), where main took any rate; the default is 400 for 2-level frames too (main:
+     1200); the panel display mode after a start is one-shot (main: persistent); Analog In
+     samples always and `0xA4`/`0xA5` give 1 ms means; Analog In 2 is on the second
+     converter, and a calibration saved by these builds reads as none on main's firmware.
+   - The frame-scan output is high for the whole spread frame, not one burst.
+   - No non-blocking environment exists for the 2-10 (CSHL) and 12-18 boards, on main or
+     here; Ethernet is compiled out of the main loop on both.
+   - Not in the README yet: the range byte on `0xFF`/`0x32`/`0x08`, the 13-byte `0x88`
+     reply, `CE_OLD_PATTERN` (they are in `src/commands.h` and the contract note).
+   Not determined here: what Studio, webDisplayTools and maDisplayTools send today, and
+   which pattern files in the lab store a duty.
+
+Review of these changes (Codex, one pass, 2026-12-30 08:54): no defect found in the firmware
+changes; it asked for the lead to be tested with the converter write on (done, above), found
+that the lead probe dropped a trial's first interval (fixed) and that the conversion probe
+called late pairs skips (labels fixed), and advised against merging the lead change before
+the trial-end rule goes by frame boundaries and the output's timing is measured at the BNC.
+Not re-reviewed after those fixes. The probes have no tests.
+
 ## Open
 
-For Michael to decide:
+For Michael to decide (points 1 and 3 were decided on 2026-12-30, see the follow-up above;
+point 2: the zero block is moved, the archive index waits):
 
 1. **Analog Out frame-number lead.** After `2a746e7` the output changes 1.2 ms before the
    frame's first pair goes on the wire (was 0.05 to 0.7 ms, changing with the card). The step

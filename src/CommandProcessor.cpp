@@ -3345,17 +3345,17 @@ void CommandProcessor::handlePresented(const SpiManager::Presented &pr) {
   if (playback_rebase_) {
     // First frame of a pattern display. The frame clock of the sender started
     // with it, so every later frame boundary is a whole number of refresh
-    // periods after t_us. The playback clock (serviceOpenLoop) is set half a
-    // refresh period ahead of those boundaries: the next frame, read from the
-    // SD card ahead of time (readAhead), is then patched and handed over
-    // (about 0.2 ms) before the boundary it is due at; a frame that was not
-    // read ahead is read then (0.5 to 1.2 ms for the largest frame, which the
-    // half period does not always hold). With the clock left at the trial start, which lies just
+    // periods after t_us. The playback clock (serviceOpenLoop) is set
+    // playbackLeadUs() (0.5 ms) ahead of those boundaries: the next frame,
+    // read from the SD card ahead of time (readAhead), is then patched and
+    // handed over (about 0.2 ms) before the boundary it is due at; a frame
+    // that was not read ahead is read then (0.5 to 1.2 ms for the largest
+    // frame) and goes out one refresh period late. With the clock left at the trial start, which lies just
     // before the first presentation, every read ended just after its
     // boundary: the first frame went out twice, every later frame one
     // refresh period late, and the last frame of a timed trial not at all.
     playback_rebase_ = false;
-    if (refresh_rate_hz_ > 0) last_advance_us_ = t_us - (microseconds_per_second / 2u) / refresh_rate_hz_;
+    if (refresh_rate_hz_ > 0) last_advance_us_ = t_us - playbackLeadUs();
   }
   sub_.presented = true;
   if (!frame_dirty_) buf_presented_ = true;   // the buffer still holds what went out
@@ -3688,13 +3688,13 @@ void CommandProcessor::serviceOpenLoop() {
   if ((now - last_advance_us_) < period_us) return;
 #endif
 #ifdef PERF_ASYNC_FRAME
-  // A timed trial that ends before the next frame boundary (half a refresh
-  // period from here, see handlePresented): a frame read now would never go
+  // A timed trial that ends before the next frame boundary (playbackLeadUs()
+  // from here, see handlePresented): a frame read now would never go
   // out, and would be counted as superseded in the next trial. Compared in
   // microseconds, on the clock the playback uses (a trial lasts at most
   // 655 s, so the difference fits 32 bits signed).
   if (trial_end_ms_ != 0 && refresh_rate_hz_ > 0 &&
-      (int32_t)(trial_end_us_ - now) < (int32_t)((microseconds_per_second / 2u) / refresh_rate_hz_)) {
+      (int32_t)(trial_end_us_ - now) < (int32_t)playbackLeadUs()) {
     return;
   }
 #endif
@@ -3722,16 +3722,24 @@ void CommandProcessor::serviceOpenLoop() {
 }
 
 #ifdef PERF_ASYNC_FRAME
+// The lead of the playback clock on the frame boundaries (constants.h,
+// playback_lead_us), and at most half a refresh period (a refresh rate above
+// 1000 /s, with few panels). The callers have checked the refresh rate.
+uint32_t CommandProcessor::playbackLeadUs() const {
+  const uint32_t half = (microseconds_per_second / 2u) / refresh_rate_hz_;
+  return half < playback_lead_us ? half : playback_lead_us;
+}
+
 // Open-loop playback: read the frame that is due next while there is time.
 //
-// The playback clock asks for a frame half a refresh period before the frame
-// boundary it is due at (handlePresented): 1.25 ms at 400 frames/s. A read of
+// The playback clock asks for a frame playbackLeadUs() (0.5 ms) before the
+// frame boundary it is due at (handlePresented). A read of
 // a 16-level frame of 40 panels takes 0.46 ms when it follows the last one in
 // the file and 0.85 to 1.2 ms when it does not (the wrap of the pattern, and
 // every frame of a pattern played backwards); with the patches and the
-// hand-over that was more than the 1.25 ms, and the frame went out one
-// refresh period late (bench 2026-12-30, debug/overnight-test-results-
-// 2026-12-30.md, finding 9). So the read is done here, in the main loop
+// hand-over that was more than the 1.25 ms the clock was ahead by then, and
+// the frame went out one refresh period late (bench 2026-12-30,
+// debug/overnight-test-results-2026-12-30.md, finding 9). So the read is done here, in the main loop
 // passes between two steps of the clock, into a buffer of its own; at the
 // step loadFrame() copies it, and what is left there is the patches, the
 // frame-number output and the hand-over (about 0.2 ms). Only that step takes
@@ -3751,7 +3759,7 @@ void CommandProcessor::readAhead(uint32_t period_us) {
   if (ahead_state_ != kAheadNone || !frame_buf_is_frame_ || frame_dirty_) return;
   if (trial_end_ms_ != 0 && refresh_rate_hz_ > 0 &&
       (int32_t)(trial_end_us_ - (last_advance_us_ + period_us)) <
-          (int32_t)((microseconds_per_second / 2u) / refresh_rate_hz_)) {
+          (int32_t)playbackLeadUs()) {
     return;
   }
   int32_t idx = (int32_t)cur_frame_index_ + (frame_rate_hz_ > 0 ? 1 : -1);
@@ -5869,7 +5877,7 @@ void CommandProcessor::serviceArchive() {
 
   static constexpr size_t kChunkBytes = 4096;
   static uint8_t chunk[kChunkBytes];
-  static const uint8_t kZeros[kChunkBytes] = {};
+  static const uint8_t kZeros[kChunkBytes] PROGMEM = {};   // read from flash: 4 KB less of RAM1
 
   switch (ar_phase_) {
     case ArchivePhase::kLocalHeader: {

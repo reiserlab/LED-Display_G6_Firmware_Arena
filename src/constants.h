@@ -671,8 +671,10 @@ constexpr uint32_t error_display_hold_ms = 750;  // spec floor is 500 ms
 // use 1). Open point of 2026-12-21, kept in this one place. In the 2P imaging
 // mode no glyph is shown at all: the arena goes dark on an error.
 constexpr uint8_t  error_glyph_range = 1;
-// Range of ALL_ON (0xFF) until a host names one ([02 FF range]); 0 = full.
-constexpr uint8_t  all_on_range_default = 0;
+// Range of ALL_ON (0xFF) until a host names one ([02 FF range]): range 2, a
+// quarter of full (each range step halves the light). Range 0 (full) is for
+// a host that asks for it.
+constexpr uint8_t  all_on_range_default = 2;
 
 enum ControllerError : uint8_t {
   CE_NONE            = 0,
@@ -696,6 +698,19 @@ enum ControllerError : uint8_t {
 // -----------------------------------------------------------------------------
 
 constexpr uint32_t microseconds_per_second = 1'000'000;
+// Open-loop pattern playback (metronome builds): how long before a frame
+// boundary the playback clock steps to the frame that is due at it. In that
+// time the main loop copies the frame it read ahead, patches it, writes the
+// frame-number output and hands the frame to the send: about 0.2 ms, half of
+// it the write of the Analog Out converter. The rest is for whatever the main
+// loop is busy with when the step is due (a host command, the power-input
+// poll: up to 0.14 ms seen on the bench, 2026-12-30; with a lead of 0.2 ms
+// frames were late, 0.3 ms held without the converter write). The
+// frame-number output on Analog Out leads the frame's first panel pair by
+// this time less about 0.05 ms (not measured at the output). A step that is
+// handed over after its boundary goes out one refresh period late.
+// Never more than half a refresh period (CommandProcessor::playbackLeadUs).
+constexpr uint32_t playback_lead_us = 500;
 constexpr uint32_t milliseconds_per_second = 1'000;
 constexpr uint32_t duration_tick_ms = 10;  // trial_params (0x08) Duration field unit
 

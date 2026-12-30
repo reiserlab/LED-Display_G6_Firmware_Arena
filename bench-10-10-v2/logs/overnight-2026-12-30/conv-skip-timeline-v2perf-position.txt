@@ -1,0 +1,30 @@
+conversion skip timeline 2026-12-30 08:29:42 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+       telemetry: 436 earlier records read and discarded {'kind250': 4, 'kind249': 14, 'kind248': 2, 'cmd': 12, 'state_change': 3, 'kind251': 36, 'kind252': 36, 'kind253': 144, 'kind254': 144, 'panel_temp': 20, 'panel_status': 20, 'telemetry': 1}
+pattern 21 zz_overnight_range5.pat, 400 frames/s, 30 s; poll position, ring read every 0.25 s
+metronome: conversions 281726, skipped 13, missed 1, ticks lost 0, frames 12000, late slots 0
+pair ends counted: 240000; us after the tick was due: count
+  91: 215656, 92: 2264, 93: 14263, 94: 7550, 95: 147, 97: 119, 98: 1
+  50 %: 91 us, 99 %: 94 us, 99.9 %: 95 us, 99.99 %: 97 us; a conversion still starts up to 99 us
+tick interrupt start, us late: 0: 280000
+skips by reason: blocking transfer: 25
+skip events recorded: 13
+  +      0.0 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; tick at 65410 for 2; tick at 65410 for 2; tick at 65410 for 2; last command 0x72 18439 us before
+  +      0.1 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -49 for 0; DMA at -74 for 0; last command 0x72 18564 us before
+  +      0.2 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0; last command 0x72 18689 us before
+  +      0.4 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0; last command 0x72 18814 us before
+  +      0.5 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -75 for 0; last command 0x72 18939 us before
+  +      2.6 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0; last command 0x72 21064 us before
+  +      2.8 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -49 for 0; DMA at -74 for 0; last command 0x72 21189 us before
+  +      2.9 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0; last command 0x72 21314 us before
+  +      3.0 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0; last command 0x72 21439 us before
+  +      5.1 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -26 for 0; DMA at -50 for 0; tick at 65410 for 2; last command 0x72 23564 us before
+  +      5.2 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0; last command 0x72 23689 us before
+  +      5.4 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0; last command 0x72 23814 us before
+  +      5.5 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0; last command 0x72 23939 us before
+skips by what ran in that tick: no interrupt seen: 13
+skips within 2 ms after a host command arrived: 0 of 13 
+seconds with a skip: 1 of 30; most in one second: 13
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 0
+ALL PASS
+wrote bench-10-10-v2/logs/conv_skip_timeline_20261230_083018.txt

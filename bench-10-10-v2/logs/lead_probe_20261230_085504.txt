@@ -1,0 +1,12 @@
+lead probe 2026-12-30 08:53:42 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 21 zz_overnight_range5.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; 400 frames/s, 40 trial(s) of 1.5 s
+       telemetry: 2659 earlier records read and discarded {'frame': 2382, 'cmd': 38, 'panel_temp': 200, 'state_change': 7, 'sd_reads': 1, 'boot': 1, 'ring_overrun': 5, 'panel_status': 20, 'panel_reply': 2, 'panel_reply_raw': 2, 'telemetry': 1}
+  pass  frames 23960, read ahead 23960; intervals 2500 to 2500 us, over 2600 us: 0 (in 0 of 40 trials)
+request age (us): min 162, 0.01 % 179, 0.1 % 292, 1 % 296, median 299, 99 % 300, max 300
+smallest ten: 162, 179, 179, 179, 180, 181, 278, 278, 278, 279
+smallest request age of each trial (us), sorted: 162, 278, 278, 279, 281, 281, 281, 283, 284, 290, 290, 292, 292, 292, 292, 293, 294, 294, 294, 294, 294, 295, 295, 295, 295, 295, 295, 296, 296, 296, 296, 296, 296, 296, 296, 296, 296, 296, 296, 296
+histogram (100 us bins, count): 100: 6, 200: 17013, 300: 6941
+frames sent 24000, late slots 0, skipped frames 0, conversions skipped 507, missed 52
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 2
+ALL PASS

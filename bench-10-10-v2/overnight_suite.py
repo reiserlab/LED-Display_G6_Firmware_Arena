@@ -12,7 +12,8 @@ file run only when their flag is given (bare file names only):
   --sd               files that format the SD card (PURGE_MEMORY, 0x8F); they run last. Back the
                      card up first: the format takes everything on it.
   --full-brightness  files that send all-on with no range. That is the range in the
-                     controller's memory: 0, full brightness, after every start.
+                     controller's memory: 2 (a quarter of full) after a start, 0 (full) on
+                     firmware before 2026-12-30 or after a host asked for it.
   --network          files that open a TCP connection to the controller (no Ethernet: they fail).
 The kinds are found by searching the test sources, plus the files listed by hand below: a second
 line of defence, not a proof. Tests in DESELECT never run here (see the reason beside each).
@@ -52,7 +53,9 @@ def _files(pattern):
 
 # Files whose tests format the SD card: every file that names the command.
 SD_FORMAT = _files(r"PURGE_MEMORY_CMD")
-# Files that send all-on with no range: the range in memory, 0 (full brightness) after a start.
+# Files that send all-on with no range: the range in memory. After a start that is 2 (a quarter
+# of full; 0, full brightness, on firmware before 2026-12-30), and 0 once a host asked for it.
+# The gate stays: a quarter of full on every panel is still above what this board ran unattended.
 # By hand: a streamed white frame at range 0, trials at range 0, PSRAM frames at range 0.
 FULL_BRIGHTNESS = sorted(set(_files(r"\.command\(ALL_ON_CMD(\)|,\s*timeout)"))
                          | {"test_stream_trigger.py", "test_trial_range.py", "test_psram_replay.py"})
@@ -67,7 +70,8 @@ LEAVE_OUT = ["test_arena_12_18_column_sweep_visual.py", "test_gh6_panel_display_
 # Single tests left out of an unattended run.
 DESELECT = {
     # Resets the controller and sends all-on with no range as the first command: the boot default
-    # is range 0, full brightness on every panel for about 3 s. This board has restarted when a
+    # (range 2, a quarter of full, from 2026-12-30; range 0, full brightness, before) on every
+    # panel for about 3 s. This board has restarted when a
     # full load was released, so nobody should start that with no one at the bench.
     "tests/test_panel_inventory.py::test_display_started_before_boot_scan_cancels_it",
 }

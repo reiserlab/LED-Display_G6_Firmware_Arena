@@ -503,6 +503,7 @@ class CommandProcessor {
   uint8_t readFrameCounted(uint16_t frame_index, uint8_t *dest, size_t dest_cap, uint32_t &t_sd, bool ahead = false);
 #ifdef PERF_ASYNC_FRAME
   void readAhead(uint32_t period_us);    // open-loop playback: the next frame, before it is due
+  uint32_t playbackLeadUs() const;       // the playback clock's lead on the frame boundaries
 #endif
   void flushOpenReads();                 // STATE(sd_reads) for the pattern being left
   void invalidateFrameBuf();             // buffer ownership changes: drop SD validity + provenance, count an unpresented frame

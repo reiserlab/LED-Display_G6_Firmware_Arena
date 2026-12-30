@@ -17,6 +17,8 @@ The SD backup and restore tool that came out of the night is `bench-10-10-v2/sd_
 | `conv_skip_probe.py <port>` | skipped analog conversions against four kinds of command traffic (finding 10) | none (all-on at range 4, then Stop) |
 | `wrap_gap_probe.py`, `load_probe.py` | frame intervals at any rate and direction; processor load while a pattern plays | none |
 | `slip_timeline.py` | time line of one trial from the state records of a probe build (`slip-probe.patch`, `slip-probe-on-fix.patch`: never committed) | none; useless without that build |
+| `lead_probe.py <port> [--trials N]` | how long before its frame boundary a frame of an open-loop pattern is handed to the send (request age of the FRAME records), over one long trial or many short ones | none (ends with Stop) |
+| `conv_skip_timeline.py <port>` | when, and behind what, an analog conversion is skipped (finding 10): reads the records of a probe build (`conv-probe.patch`: never committed; it was made against the source of `ff16816` and may not apply to a later one) | none; useless without that build |
 | `cal-keep-mark-readiness-wip.patch` | unfinished rework of `cal_keep_mark.py` (a readiness check in place of a fixed wait) | not applied |
 
 Logs: `<step>-<label>.txt` for the labels `6e770b6`, `fix8`, `fix9`, `fix9c` (builds of the

@@ -73,7 +73,15 @@ namespace Metronome {
 constexpr uint32_t kHz           = AC::constants::metronome_hz;
 constexpr uint32_t kTicksPerMs   = kHz / 1000;
 constexpr uint32_t kStoreSamples = 4096;   // 1 ms samples kept: about 4 s
-constexpr uint32_t kAdcBudgetUs  = 26;     // a conversion starts only when this much of the tick is left
+// A conversion starts only when this much of the tick is left. One conversion
+// of the two inputs takes 20.9 us (measured 2026-12-30, averaging 4; the
+// converters run from their own oscillator, so a tenth is allowed on top).
+// One that is not finished at the next tick is stopped there and counted as
+// missed: it never runs into a send. It was 26 us until 2026-12-30: a pair of
+// 40 panels ends 91 to 95 us after its tick, and 96 to 100 us while the main
+// loop talks to the USB-C controller (every 250 ms on a v2 board without a
+// PD contract), which was past the 99 us that 26 us allowed.
+constexpr uint32_t kAdcBudgetUs  = 23;
 
 static_assert(kHz % 1000 == 0, "the metronome rate must be a whole number of ticks per millisecond");
 static_assert(24000000u % kHz == 0, "the metronome period must be a whole number of 24 MHz timer counts");

@@ -1237,7 +1237,8 @@ def test_suite_runs_the_formatting_files_last_and_knows_its_files():
 
 
 def test_suite_leaves_out_the_full_brightness_test():
-    # all-on with no range after a reset is range 0 (full brightness): not for an unattended run
+    # all-on with no range after a reset is the boot default (range 2; range 0, full brightness,
+    # on firmware before 2026-12-30): not for an unattended run
     assert any("test_display_started_before_boot_scan_cancels_it" in t for t in overnight_suite.DESELECT)
     for t in overnight_suite.DESELECT:
         path, name = t.split("::")

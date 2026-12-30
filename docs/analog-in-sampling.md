@@ -35,14 +35,24 @@ owns the ADC, and these points differ from the text below:
   traced). While a display runs it must stay 0. The single conversions are
   counted apart, in `GET_METRONOME` (0x95): skipped (not started) and missed
   (not finished, or dropped for a transfer). A conversion is skipped when its
-  panel pair leaves less than 26 us of the tick. With 20 pairs at 400 frames/s
-  a pair ends about 35 us before the next tick, so about 10 us are to spare,
-  and skips are seen with no pair that is too long. Measured on the same board
-  (2026-12-30), of 8000 conversion slots per second: 0.5 to 1 skipped per
-  second while frames are streamed over USB, and from none to 4 per second,
-  in stretches, with other displays; no 1 ms sample was held for it. The
-  likely cause is another interrupt (USB) that delays the end of the pair; it
-  was not measured.
+  panel pair leaves less than 23 us of the tick (one conversion of the two
+  inputs takes 20.9 us), or when a blocking transfer has the bus. Measured on
+  the same board (2026-12-30, 20 pairs at 400 frames/s, a probe build that
+  records every pair's end): a pair ends 91 us after its tick (nine in ten),
+  93 to 95 us otherwise, so 7 to 11 us are to spare. Two things were found to
+  skip conversions while a display runs. (1) The three dark frames of a Stop
+  or of a trial's end are blocking transfers: 13 conversions skipped and at
+  most one missed, in 5.5 ms, every time. (2) On a v2 board without a USB-C
+  PD contract the main loop reads the USB-C controller over I2C every 250 ms;
+  while it does, the pair on the second bus ends 5 to 9 us later (96 to
+  100 us; the interrupts are not late, the transfer itself is longer). With
+  the 26 us that were asked for until 2026-12-30 (a pair had to end by 99 us)
+  that skipped 2 to 4 conversions per second, 250 ms apart, in some runs and
+  builds and not in others (in one probe build the same pairs ended at 96 to
+  97 us and none was skipped). The write of the frame-number output (I2C,
+  once a frame) moves a pair to 94 or 95 us and skips nothing. No 1 ms sample
+  was held for a skipped conversion in any run. Streamed frames (0.5 to 1
+  skipped per second, measured before the change) were not traced.
   `SET_METRONOME` (0x94) bit 0
   clears those; `missed` of `0x91` restarts when sampling does.
 - **Calibration.** The calibration (0xA6) reads each input on the converter

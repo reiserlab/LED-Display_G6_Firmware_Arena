@@ -219,17 +219,25 @@ The non-blocking builds (`PERF_ASYNC_FRAME`) have one timer, the metronome
   flight is sent at once, one pair per tick; Stop lets no further frame
   start before it turns the outputs off, then sends the dark frames. The
   frame clock starts on the tick where the first frame of a display is ready.
-  Pattern playback (open loop) sets its own clock from that moment, half a
-  refresh period ahead of the frame boundaries, so each frame is handed over
-  before the boundary it is due at. The SD card is not in that half period:
+  Pattern playback (open loop) sets its own clock from that moment, 0.5 ms
+  ahead of the frame boundaries (`playback_lead_us` in `src/constants.h`; half
+  a refresh period until 2026-12-30), so each frame is handed over
+  before the boundary it is due at. The SD card is not in that time:
   the main loop reads the frame that is due next ahead of time, in the passes
   after the frame before it was handed over, and at the step of the clock
   only copies it, sets the display mode and range in its blocks, writes the
   frame-number output and hands it over (about 0.2 ms for the largest frame,
   40 panels at 16 levels, 8120 bytes). The frame-number output on Analog Out
   therefore changes at the step: at a frame rate that divides the refresh
-  rate, 1.2 ms before the frame's first panel pair goes on the wire (before
-  2026-12-30 it changed after the card read, 0.05 to 0.7 ms before). The read itself takes 0.46 ms when the
+  rate, about 0.45 ms before the frame's first panel pair goes on the wire
+  (an estimate, not measured at the output: the step starts 0.5 ms before,
+  measured 0.43 to 0.50 ms, and the write of the converter follows the copy
+  and the patches). A frame whose read ahead failed is read at the step and
+  is then always a refresh period late. The lead is not smaller
+  because the step itself takes 0.2 ms, half of it that write, and the main
+  loop was seen busy for up to 0.14 ms when the step was due (a lead of
+  0.2 ms gave late frames on the bench); a frame
+  handed over after its boundary goes out a refresh period late. The read itself takes 0.46 ms when the
   frame follows the last one in the file and 0.85 to 1.2 ms when it does not
   (the wrap of a pattern, every frame of a pattern played backward); it has
   the frame period less that 0.2 ms: 2.3 ms at 400 frames/s. Only that step
