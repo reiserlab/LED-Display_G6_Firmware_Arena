@@ -298,7 +298,8 @@ Changes are in the commit after `ff16816`. Logs: `bench-10-10-v2/logs/overnight-
    while an archive is sent. Moved to RAM2 it would be read a little slower (RAM2 is not
    cached in this firmware) at a place where the card and USB set the pace, and it must be
    filled before it is read (RAM2 is not zeroed at start; the code fills it when an archive
-   starts). Nothing else is lost. **Not moved** (waits for Michael). The 4 KB of zeros are
+   starts). Nothing else is lost. **Moved to RAM2 later the same day**, on Michael's word (see
+   "Second follow-up" below). The 4 KB of zeros are
    moved to flash (`PROGMEM`): RAM1 variables 214,336 -> 210,240 bytes, 4 KB more stack.
    The bench build's code now ends **76 bytes** under the 32 KB step (production v2 build:
    4.4 KB); the next code in the bench build takes 32 KB of stack (51.8 -> 19.8 KB) unless
@@ -381,16 +382,82 @@ called late pairs skips (labels fixed), and advised against merging the lead cha
 the trial-end rule goes by frame boundaries and the output's timing is measured at the BNC.
 Not re-reviewed after those fixes. The probes have no tests.
 
+## Second follow-up (09:30 to 10:00): archive index in RAM2, a build with the LED scan
+
+Michael: "Move the index into ram2 and then let's handover to bring up test", then "is
+single-led current check in the production build? need it for bring up".
+
+**Archive index.** `ar_entries_` is now a static member of `CommandProcessor`, placed in RAM2
+(`DMAMEM`). RAM2 is not zeroed at start; `handleGetSdArchive()` writes every field of an entry
+before `serviceArchive()` reads it, and only counted entries are read. Sizes (bytes):
+
+| Build | RAM1 variables | Stack (free for local variables) | RAM2 |
+|---|---|---|---|
+| `teensy41-10-10-v2-async-performance` | 210,240 -> 164,832 | 51,904 -> 97,312 | 105,248 -> 150,688 |
+| `teensy41-10-10-async-pd-boot` | 210,304 -> 164,896 | 51,840 -> 97,248 | 137,248 -> 182,688 |
+
+The bench build's code still ends close under a 32 KB step (140 bytes); crossing it now
+leaves 64 KB of stack and not 20 KB. One side effect: the part of RAM2 that this firmware
+keeps out of the data cache (`src/DmaCache.cpp`) is the smallest power of two that covers the
+DMAMEM section, so in the production build it grows from 128 to 256 KiB (the bench build had
+256 KiB all night), and the first heap blocks are uncached there too.
+
+**Single-LED current check.** The LED scan (`0xDB` start, `0xDA` status and rows,
+`src/LedScan.h`) is compiled only with `-DBENCH_PANEL_RAW`, so the production build does not
+have it. New environment `teensy41-10-10-v2-async-ledscan`: the production flags plus that
+flag (no PD at boot, no identity sweep at boot). The scan has no feature bit, so a host cannot
+ask whether a build has it.
+
+**USB-C PD.** On this bench today the power input record (`0x9B`) shows no CC line, no Type-C
+current and no contract on the production build and on the PD-at-boot build alike: the supply
+in use is not a PD source, so PD at boot changes nothing here.
+
+Bench checks (new tools `bench-10-10-v2/archive_check.py`, reads only, and
+`bench-10-10-v2/led_scan_check.py`; logs in `bench-10-10-v2/logs/overnight-2026-12-30/`):
+
+| Build (working tree before the commit) | Check | Result |
+|---|---|---|
+| production v2 | archive `0x8A` 3 times, then 2 times after a pattern run: whole ZIP, each of the 21 files equal to its single-file download and to the backup, all archives the same bytes | pass (19,519,861 bytes, 23 entries, 1.4 s each), `archive-check-index-ram2-v2perf.txt` |
+| production v2 | pattern 60 s | pass: 24,001 frames, none late, no conversion skipped or missed, tick interrupt 4 us, `pattern-run-index-ram2-v2perf.txt` |
+| production v2 | playback lead, 20 trials of 1.5 s with the Analog Out write | pass: 12,000 frames, none late (258 conversions skipped and 25 missed at the 20 trial ends, the known cost of the three dark frames), `lead-probe-index-ram2-v2perf-ao.txt` |
+| `v2-async-ledscan` | LED scan of panel 1 | pass: 400 LEDs in 14.8 s, 21.4 / 26.1 / 32.7 mA lowest / median / highest, `led-scan-check-ledscan-build.txt` |
+| PD-at-boot bench build | archive 2 times | pass, same bytes as on the production build, `archive-check-index-ram2-bench.txt` |
+| PD-at-boot bench build | LED scan of panels 1 and 2 | pass: 800 LEDs in 29.7 s, 21.1 to 34.7 mA, `led-scan-check-bench-build.txt` |
+| PD-at-boot bench build | pattern 60 s | pass: 24,000 frames, none late, no conversion skipped or missed, `pattern-run-index-ram2-bench.txt` |
+
+Not tested: an archive of an empty card or of more than 21 files, a short archive after a
+long or a broken one (the index keeps old entries; only counted entries are read), the
+archive's stall and second-request paths (code not changed), the LED scan on more than two
+panels or in mode 2, the `v2-async-ledscan` build beyond the snapshot and that one scan. The
+stack's real depth is still not measured.
+
+Review (Codex, one pass, 2026-12-30 09:43): no defect in the firmware change (it checked the
+index's address and size in the built file and every read of an entry). In the two new bench
+tools it found verdicts that could pass wrongly: `--times 0`, a scan record of another scan,
+rows with another opcode, a panel with no current at all, a failed Stop at the end; and wrong
+words ("reads only" for a tool that sends Stop, opcode `0x89` for `0x84`). Fixed: the
+arguments are checked before the port is opened, the LED tool takes only the record of the
+scan it started with 400 values a panel, has a second verdict for the current (median 1 mA or
+more, no LED under half the median) and writes all values to a CSV, both tools fail when the
+last Stop is not acknowledged. Not done: the manifests' content and the ZIP data descriptors
+are not compared, the archive tool holds everything in memory, the LED scan has no feature
+bit and comes with the raw panel command `0xD7`, a start-up panel scan that is still pending
+ends an LED scan (the tool then reports the scan as not complete). Its advice: merge the
+index move, hold the tools as acceptance evidence until those are settled. The fixes were not
+reviewed again.
+
 ## Open
 
 For Michael to decide (points 1 and 3 were decided on 2026-12-30, see the follow-up above;
-point 2: the zero block is moved, the archive index waits):
+point 2: the zero block and the archive index are moved):
 
 1. **Analog Out frame-number lead.** After `2a746e7` the output changes 1.2 ms before the
    frame's first pair goes on the wire (was 0.05 to 0.7 ms, changing with the card). The step
    now costs 0.2 ms, so the playback clock could sit closer to the frame boundary and bring
    the lead down to about 0.5 ms. Not changed: it is a timing a host may rely on.
-2. **RAM1 is close to a step.** The code of the bench build (`teensy41-10-10-async-pd-boot`)
+2. **RAM1 is close to a step** (as written in the night; since then both blocks named here
+   were moved out of RAM1, see the two follow-ups: crossing the step now leaves 64 KB of
+   stack). The code of the bench build (`teensy41-10-10-async-pd-boot`)
    ends 140 bytes under a 32 KB block boundary; the production v2 build has 4.5 KB to go. The
    next code that crosses it takes 32 KB from the stack: 15 KB left with the read-ahead
    buffer, 23 KB without. Cheap room: the archive index `ar_entries_` (44 KB, not time

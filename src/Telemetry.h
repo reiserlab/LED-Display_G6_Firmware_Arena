@@ -51,17 +51,18 @@
 // the drain.
 //
 // MEMORY MAP (OCRAM / "RAM2", 0x20200000..0x20280000):
-//   .bss.dma (DMAMEM)      0x20200000 .. ~0x2020D9A0   (55.7 KB in this build)
+//   .bss.dma (DMAMEM)      0x20200000 .. ~0x2022C9A0   (2026-12-30: 147 KB in the production
+//                          10-10 v2 build, 178 KB in the builds with the LED scan)
 //   heap                   grows up from _heap_start = end of .bss.dma, and
 //                          the linker's _heap_end is the TOP of OCRAM — so
 //                          malloc CAN in principle reach this region
-//   [~390 KiB unused]
+//   [265 to 297 KiB unused]
 //   telemetry ring         0x2026F000 .. 0x2027F000    (this module)
 //   [3776 B gap]
 //   Health ISR/wdog record 0x2027FEC0 .. 0x2027FF20 (3 lines)
 //   Health breadcrumb      0x2027FF40 .. 0x2027FF60
 //   PJRC CrashReport       0x2027FF80 .. 0x20280000
-// HEAP GUARD. The heap would need ~390 KiB of malloc to reach the ring and
+// HEAP GUARD. The heap would need 265 KiB or more of malloc to reach the ring and
 // this firmware's heap use is small and static (SdFat, Wire) — but nothing
 // enforces that, so begin() AND every append compare the live heap break
 // (__brkval, startup.c) against kRingBase - kHeapGuardBytes. If the heap gets

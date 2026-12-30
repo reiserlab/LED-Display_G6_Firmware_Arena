@@ -401,7 +401,11 @@ class CommandProcessor {
   char           ul_path_[AC::constants::pattern_name_byte_count + 16] = {};
   static constexpr uint16_t kArchiveMaxEntries    = 258;    // 2 manifest + up to 256 patterns
   static constexpr uint32_t kArchiveIdleTimeoutMs = 60000UL;  // matches serviceDownload's ceiling
-  ZipEntry       ar_entries_[kArchiveMaxEntries];  // ~44 KB; was a function-static local
+  // The archive index, about 44 KB. It is a static member so that it can sit in
+  // RAM2 (DMAMEM, see CommandProcessor.cpp) and not in RAM1, where it cost
+  // stack space. RAM2 is not zeroed at start: handleGetSdArchive() writes every
+  // field of an entry before serviceArchive() reads it.
+  static ZipEntry ar_entries_[kArchiveMaxEntries];
   uint16_t       ar_entry_count_ = 0;
   uint16_t       ar_entry_idx_   = 0;   // which entry the LFH/data/DD/CD phases act on
   ArchivePhase   ar_phase_       = ArchivePhase::kLocalHeader;

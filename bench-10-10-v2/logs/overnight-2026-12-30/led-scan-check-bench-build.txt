@@ -1,0 +1,5 @@
+2026-12-30 09:38:12 LED scan of panels 1..2, mode 1
+ended: state done, 800 values in 29.7 s, error code 0, panels without an answer 0x0, lit windows past the hold 0, conversions per lit window 177..180, times hold 20 lit 15 dark 12 settle 3 ms, last dark current 904.7 mA
+panel  1: 400 of 400 LEDs measured, 21.73 / 26.13 / 32.58 mA (lowest / median / highest), 0 under half the median
+panel  2: 400 of 400 LEDs measured, 21.07 / 26.12 / 34.65 mA (lowest / median / highest), 0 under half the median
+ALL PASS

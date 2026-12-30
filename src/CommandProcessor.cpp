@@ -5764,6 +5764,11 @@ void CommandProcessor::drainBulkData(uint32_t remaining) {
 }
 
 // ---------------------------------------------------------------------------
+// The archive index lives in RAM2 (DMAMEM): about 44 KB that RAM1 does not
+// have to give up from the stack. Not zeroed at start; see the declaration.
+DMAMEM CommandProcessor::ZipEntry
+    CommandProcessor::ar_entries_[CommandProcessor::kArchiveMaxEntries];
+
 // handleGetSdArchive: 0x8A, arms a full-SD-content ZIP (store mode) stream.
 // Sends a bulk-read response header (8-byte uint64 LE total size) here,
 // synchronously (entry collection only stats files, open+size+close; it

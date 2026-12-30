@@ -32,8 +32,10 @@ The arena_10-10 **v2** board (v2.1.2: USB-C power input with a FUSB302 PD
 controller, eFuse power-good and current monitor, Qwiic jack) uses the same
 `ARENA_HW_10_10` grid and CS map plus a second flag, `-DARENA_10_10_V2`, which
 compiles in `src/PowerInput.*` (0x9A / 0x9B) and the Qwiic bridge. Its
-environments are `teensy41-10-10-v2-async-performance` and the bench build
-`teensy41-10-10-async-pd-boot` (PD at boot, bench panel commands); there are no
+environments are `teensy41-10-10-v2-async-performance`,
+`teensy41-10-10-v2-async-ledscan` (the same plus the bench panel commands, for
+the LED scan) and the bench build `teensy41-10-10-async-pd-boot` (PD at boot,
+bench panel commands, panel identity at boot); there are no
 pixi tasks for them yet, so use `pixi run pio run -e <env> [-t upload]`. Never
 flash a v2 build on a v1.1.7 board.
 

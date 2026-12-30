@@ -1617,3 +1617,139 @@ def test_suite_timeout_does_not_take_a_refused_signal_for_an_ended_group(monkeyp
         monkeypatch.setattr(o.os, "killpg", real)
         import subprocess
         subprocess.run(["pkill", "-f", "import time; time.sleep(30)"], check=False)
+
+
+# ---- archive_check ------------------------------------------------------------------------------
+
+archive_check = importlib.import_module("archive_check")
+
+
+def _zip(entries):
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+        for name, content in entries:
+            z.writestr(name, content)
+    return buf.getvalue()
+
+
+def test_archive_check_good_and_bad_archives():
+    card = {"a.pat": b"AAAA", "b.pat": b"BB"}
+    good = _zip([("MANIFEST.bin", b"m"), ("patterns/a.pat", b"AAAA"), ("patterns/b.pat", b"BB")])
+    assert archive_check.check_archive(good, card, dict(card)) == []
+    assert "not a ZIP" in archive_check.check_archive(good[:40], card, None)[0]
+    # an entry with other bytes, a file the archive lacks, an entry the list lacks, a backup file not in it
+    wrong = _zip([("patterns/a.pat", b"AAAB"), ("patterns/b.pat", b"BB")])
+    assert any("a.pat: archive entry differs from the single-file" in f
+               for f in archive_check.check_archive(wrong, card, None))
+    short = _zip([("patterns/a.pat", b"AAAA")])
+    assert any("only on the list ['b.pat']" in f for f in archive_check.check_archive(short, card, None))
+    extra = _zip([("patterns/a.pat", b"AAAA"), ("patterns/b.pat", b"BB"), ("patterns/c.pat", b"C")])
+    assert any("only in archive ['c.pat']" in f for f in archive_check.check_archive(extra, card, None))
+    assert any("z.pat: in the backup, not in the archive" in f
+               for f in archive_check.check_archive(good, card, {"z.pat": b"Z"}))
+    # a damaged byte inside a stored file is a CRC fault
+    bad = bytearray(good)
+    bad[good.index(b"AAAA")] ^= 1
+    assert any("CRC wrong" in f for f in archive_check.check_archive(bytes(bad), card, None))
+
+
+# ---- led_scan_check -----------------------------------------------------------------------------
+
+led_scan_check = importlib.import_module("led_scan_check")
+
+
+def _led_status(state=2, mode=1, first=3, last=4, done=800, ms=29600, no_answer=0, err=0):
+    return struct.pack("<BBBBBBHIIQHHBBBBHBB", 1, state, mode, first, last, last, 399, done, ms, no_answer,
+                       178, 181, 2, 15, 12, 3, 9030, err, 5)
+
+
+def test_led_scan_check_reads_the_status_record_and_sums_a_panel():
+    s = led_scan_check.parse_status(_led_status(no_answer=8))
+    assert (s["state"], s["first"], s["last"], s["done"], s["ms"]) == (2, 3, 4, 800, 29600)
+    assert (s["no_answer"], s["n_min"], s["n_max"], s["dark_ma"], s["late"]) == (8, 178, 181, 903.0, 5)
+    with pytest.raises(RuntimeError):
+        led_scan_check.parse_status(_led_status()[:-1])
+    values = [2600] * 400
+    assert led_scan_check.panel_summary(values) == (
+        "400 of 400 LEDs measured, 26.00 / 26.00 / 26.00 mA (lowest / median / highest), 0 under half the median",
+        True, True)
+    values[21], values[45] = 900, led_scan_check.INVALID          # a weak LED and one not measured
+    text, whole, cur = led_scan_check.panel_summary(values)
+    assert not whole and not cur and "399 of 400" in text and "1 under half the median: r1 c1 9.00" in text
+    assert led_scan_check.panel_summary([led_scan_check.INVALID] * 400) == ("no LED measured", False, False)
+    # a panel that shows no current at all is measured, and is not a pass
+    text, whole, cur = led_scan_check.panel_summary([0] * 400)
+    assert whole and not cur and "no LED current seen" in text
+
+
+@pytest.mark.parametrize("kw, text", [
+    ({}, None),
+    ({"state": 3}, "state stopped"),
+    ({"err": 2}, "error code 2"),
+    ({"first": 2}, "another scan"),
+    ({"mode": 2}, "another scan"),
+    ({"done": 799}, "799 values, not 800"),
+    ({"no_answer": 4}, "without an answer 0x4"),
+])
+def test_led_scan_check_takes_only_the_whole_scan_it_asked_for(kw, text):
+    faults = led_scan_check.scan_faults(led_scan_check.parse_status(_led_status(**kw)), 1, 3, 4)
+    assert (faults == []) if text is None else any(text in f for f in faults)
+
+
+class FakeScan:
+    """An arena that answers the LED scan: one panel, 400 LEDs of `ma`."""
+
+    def __init__(self, ma=26.0, row_echo=0xDA, stop_status=0, done=400):
+        self.ma, self.row_echo, self.stop_status, self.done, self.sent = ma, row_echo, stop_status, done, []
+
+    def open(self): pass
+    def close(self): pass
+
+    def command(self, op, args=b"", timeout=5.0):
+        self.sent.append((op, bytes(args)))
+        if op == STOP_DISPLAY_CMD:
+            return self.stop_status, op, b"", []
+        if op == 0xDB:
+            state = 3 if bytes(args) == b"\0" else 1
+            return 0, op, _led_status(state=state, first=1, last=1, done=0), []
+        if len(args) == 2:
+            return 0, self.row_echo, struct.pack("<20h", *[round(self.ma * 100)] * 20), []
+        return 0, op, _led_status(first=1, last=1, done=self.done), []
+
+
+@pytest.mark.parametrize("kw, rc, text", [
+    ({}, 0, "scan: PASS; current: PASS"),
+    ({"ma": 0.0}, 1, "scan: PASS; current: FAIL"),
+    ({"done": 399}, 1, "scan: FAIL; current: PASS"),
+    ({"row_echo": 0x30}, 2, "ABORTED"),
+    ({"stop_status": 1}, 2, "ABORTED"),
+])
+def test_led_scan_check_main(tmp_path, monkeypatch, capsys, kw, rc, text):
+    fake = FakeScan(**kw)
+    monkeypatch.setattr(led_scan_check, "SerialTransport", lambda port: fake)
+    monkeypatch.setattr(led_scan_check.time, "sleep", lambda s: None)
+    assert led_scan_check.main(["PORT", "1", "--csv", str(tmp_path / "v.csv")]) == rc
+    out = capsys.readouterr().out
+    assert text in out and ("ALL PASS" in out) == (rc == 0)
+    assert fake.sent[-2:] == [(0xDB, b"\0"), (STOP_DISPLAY_CMD, b"")]      # both sent at the end, always
+    if rc == 0:
+        assert (tmp_path / "v.csv").read_text().splitlines()[1] == "1,0,0,26.00"
+
+
+def test_led_scan_check_sends_nothing_for_a_bad_panel_range(monkeypatch, capsys):
+    def no_port(port):
+        raise AssertionError("the port must not be opened")
+    monkeypatch.setattr(led_scan_check, "SerialTransport", no_port)
+    for args in (["0"], ["41"], ["5", "4"], ["1", "300"]):
+        assert led_scan_check.main(["PORT"] + args) == 2
+    assert "nothing sent" in capsys.readouterr().out
+
+
+def test_archive_check_refuses_to_pass_without_an_archive(monkeypatch, capsys):
+    def no_port(port):
+        raise AssertionError("the port must not be opened")
+    monkeypatch.setattr(archive_check, "SerialTransport", no_port)
+    assert archive_check.main(["PORT", "--times", "0"]) == 2 and archive_check.main(["PORT", "--times", "-1"]) == 2
+    assert "ALL PASS" not in capsys.readouterr().out
