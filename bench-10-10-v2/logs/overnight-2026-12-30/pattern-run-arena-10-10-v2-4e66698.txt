@@ -1,0 +1,15 @@
+pattern run arena-10-10-v2-4e66698, 60 s 2026-12-30 10:46:06 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 21 zz_overnight_range5.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; 20 pairs, metronome 8000 Hz, 20 ticks per frame
+ran 60.0 s, 2400 polls (40.0 per second), 60007 samples, 0 lost by the poller
+counters at the start: MetronomeCounters(version=1, sending=True, supply_sampled=True, analog_paused=False, metronome_hz=8000, ticks_per_frame=20, pairs=20, ticks_lost=0, ticks=540135, frames=1, late_slots=0, skipped_slots=0, skipped_frames=0, conversions=29, conv_skipped=0, conv_missed=0, samples=67516, samples_held=0, isr_max_us=4, last_frame_us=0)
+counters at the end:   MetronomeCounters(version=1, sending=True, supply_sampled=True, analog_paused=False, metronome_hz=8000, ticks_per_frame=20, pairs=20, ticks_lost=0, ticks=1020188, frames=24003, late_slots=0, skipped_slots=0, skipped_frames=0, conversions=480082, conv_skipped=0, conv_missed=0, samples=127523, samples_held=0, isr_max_us=4, last_frame_us=2465)
+frames 24002 (399.98 per second), late slots 0, skipped slots 0, skipped frames 0, ticks lost 0, conversions missed 0, skipped 0, samples held 0 of 60007 stored (0 of 60007 read), longest tick interrupt 4 us, last frame 2465 us
+frame position, every 263.7 ms: 227 reads, 20 different values of 20 frames
+ai1: mean 143.6 mV, sd 17.30 mV, peak to peak 85 mV, held 0.000 %, clipped 0.000 %
+ai2: mean 146.1 mV, sd 19.47 mV, peak to peak 96 mV, held 0.000 %, clipped 0.000 %
+supply: mean 1088 mA, sd 5.0 mA
+health at the end: arena state 3, uptime 132.8 s, loop max since boot 1232889 us, sd reads 24005, sd read max 867 us, sd errors 0
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 2
+ALL PASS
+wrote bench-10-10-v2/logs/pattern_run_arena-10-10-v2-4e66698_20261230_104706.txt
