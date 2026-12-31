@@ -100,12 +100,13 @@ All on the simulator, none on a controller.
 | of these, broken traffic (cut, split, damaged frames, noise): firmware against `frame.py`: request number and opcode of the commands answered, and the link counters (not what a command did) | 2,000 sequences, none differs |
 | `node sim/test-page.js` | 36 passed (one needs `WEB_DISPLAY_TOOLS`) |
 | Native, WebAssembly and memory-checked builds on five command lists, without and with `world.txt` | same bytes, no memory error |
-| The firmware's own controller tests, unchanged, with `world.txt` and the switches below | 507 passed, 6 failed, 28 skipped (56 files) |
+| The firmware's own controller tests, unchanged, with `world.txt` and the switches below | 528 passed, 7 failed, 28 skipped (57 files) |
 
-The 6 failures come from the simulator or its settings: 3 the CPU load or the watchdog, 1 a card read that takes time,
+Six of the failures come from the simulator or its settings: 3 the CPU load or the watchdog, 1 a card read that takes time,
 2 in `test_stream_trigger.py`, which sends frames for 4 rows (both pass with `--rows 4`). On a busy
 computer a test of a PWM frequency can fail too (970 instead of 1000 Hz, one run of three): probably because the
-simulator's clock stands still when the computer holds it up.
+simulator's clock stands still when the computer holds it up. The seventh here, `test_m10_samples_continuous[all-on]`, is
+probably the same: it counts samples against the computer's clock, the computer was busy, and it passed five times of five afterwards.
 
 **The simulator does not show:** a restart (a commit sent again after one), a reply that comes later from the Qwiic bus, debug text
 (the build has none), and the exact edge of the 30 s of an upload (tested 20 ms on either side). The 1 s of a reply is shown to
