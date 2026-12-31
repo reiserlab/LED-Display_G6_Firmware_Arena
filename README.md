@@ -180,6 +180,131 @@ The full, current opcode list (host→controller and controller→panel) lives i
 way an inline table would. `commands.h` is the source of truth for opcode values; the spec doc
 tracks it and is updated alongside firmware changes.
 
+### Replies, and what ends a pattern upload
+
+**Keep reading replies.** The controller has one reply buffer per transport. A reply
+normally goes to the USB send buffer at once, so commands written back to back are answered
+in order (`tests/test_qwiic_i2c.py` writes 60 in one piece and reads 60 replies). When the
+host does not read and the USB send buffer is full, a reply waits in that one buffer, the
+next command is still read and run, and its reply is written over the waiting one: a command
+ran and its reply is gone. The safe pattern is one command, read its reply, then the next;
+the hosts of this project do that.
+Measured on a 10-10 v2 controller from macOS (2026-12-31, `bench-10-10-v2/reply_flood_check.py`,
+firmware-version queries written in one piece, reading from 0.5 s later), replies not
+received of 1, 10, 100, 500 and 2000 queries, in three runs within 40 minutes: 0, 0, 0, 2, 0;
+then 0, 0, 10, 4, 3 (the host computer was busy); then 0, 0, 1, 30, 5 (in this run a command
+after each write showed that no reply came late). The tool counts what the host received;
+it does not show where a reply went. No count is safe.
+
+**A pattern upload (`SET_PATTERN_FILE` 0x85) that was accepted ends in one of three ways:**
+
+| What happens | The controller | Reply |
+|---|---|---|
+| All announced bytes arrive | closes the file | status 0 |
+| The SD card refuses a write | removes the file, discards the rest of the announced bytes for up to 5 s | status 1, "SD write error (card full?)" |
+| No byte for 30 s | removes the file, discards input for up to 5 s more | status 1, "Upload timeout" |
+
+Until one of these, every byte that arrives is file data. The controller does not check
+that the removal worked: after a card fault the file may still be there.
+
+**Known fault, not fixed: a USB host that stops in the middle of an upload.** The controller
+does not notice that the program closed the port, so the upload stays open until 30 s have
+passed without a byte, and input is discarded for up to 5 s more. Every byte that arrives
+starts the 30 s again. A program that opens the port in that time has its first bytes taken
+as the rest of the file: its command is not run. When those bytes complete the announced
+count, the upload ends with status 0, and the new program reads `02 00 85` as the reply to
+its own command. A file with wrong content is then on the card: the staging file for index
+0, the pattern itself for another index. Seen on a 10-10 v2 controller on 2026-12-31 with a
+gap of 0.5 s and of 0 s between close and open; `bench-10-10-v2/upload_cutoff_check.py`
+shows it (the tool writes the card's staging file; read its notes first).
+
+- What a host can do today: check the echo byte of every reply. A reply that echoes another
+  opcode is not the answer to the command, and it does not say whether the command ran.
+  If an upload may have been left open, send nothing for 40 s: every byte sent keeps it
+  open and becomes file data, and left alone it ends by itself. Discard what arrived in
+  that time, then send a read this build has and check its echo. Before repeating a
+  command that changes something (a delete moves the indices of the files after it), read
+  the state it would change. A staging file left by this fault is written over by the next
+  upload to index 0.
+- A change that ends the upload when the host's serial control lines (DTR, RTS) change was
+  written on 2026-12-31 and not taken in. It needs a decision first: what the controller
+  does with input that arrives while DTR is down.
+- An upload that was refused (display running, index out of range, SD open failed) has its
+  announced bytes discarded in one blocking call of up to 15 s, from whichever program
+  sends them. A command or an upload header that was cut off before it was complete is
+  dropped after 250 ms, and input is then discarded until the line has been quiet for 20 ms.
+- An upload to an existing index removes the old file first, so an upload that ends in any
+  way but the first leaves that pattern missing.
+
+**Known fault, not fixed: a command left unfinished takes the next bytes.** A short command
+is `[length, opcode, arguments]`, with no start marker and no check sum. When fewer bytes
+arrive than the length byte announced, the controller waits for the rest. Whatever the host
+writes next is that rest, also when it is a new command. Over USB serial the controller
+drops an unfinished command, with no reply, once more than 250 ms have passed since it last
+read a byte, and then discards input until it has seen 20 ms with no byte.
+
+| The host wrote | and then, before the part is dropped | The controller runs |
+|---|---|---|
+| `02 FF` (all on, the range byte missing) | `01 30` (Stop) | `02 FF 01`: **all on at range 1**, half of full light. The `30` is left over as the length byte of a command of 48 bytes |
+| `02` (a length byte alone) | `01 30` (Stop) | `02 01 30`: opcode 0x01, **the controller restarts** |
+| `01` (a Stop cut after its first byte) | `01 30` (Stop) | `01 01`: a whole restart command, **the controller restarts** |
+
+So a Stop that a host sends to clean up after a write it gave up can light the arena, and
+it stops nothing. Every command without arguments starts with the byte `01`: as the missing
+argument of an all on it is range 1, as an opcode it is the restart, and in a file index it
+is the high byte: an unfinished delete of the staging file, `03 86 00`, becomes a delete of
+pattern 256, which a full card has. The restart command does not check its length. What
+follows the first row:
+
+- The range 1 stays as the all-on range in memory: a later all on without a range byte
+  uses it.
+- As long as the host keeps writing within 250 ms of its last byte, its commands are the
+  payload of the left-over `30` and get no reply. A host that repeats Stop every 100 ms
+  gets no reply 23 times; the 24th Stop completes 49 bytes with opcode 0x01, and the
+  controller restarts.
+
+**No wait of the host is a protection in every case.** The 250 ms run from the main-loop
+pass that read the last byte to a later pass that finds no new byte. They start again when
+the command before the part is released, which a file transfer can delay by seconds. While
+the main loop is held up, a Stop written seconds after the part is read together with it.
+The loop is held up, a step at a time, by the panel scan and the sweeps after a restart
+(they end about 13 s after it on the bench arena with 20 of 40 panels) and by a panel scan
+or sweep the host asked for; one step can take about 3.4 s, and steps follow each other.
+The discarding after a drop also ends only when the loop has seen the 20 ms: a Stop
+written before that is lost without a reply.
+
+How it is known: `tests/test_serial_framing_host.py` compiles `src/SerialManager.cpp` on
+the host and shows each case above at the framing, with a model of a held-up loop. What
+the command code then does (the reply "All-On Received", a mode record with a display
+running at range 1, the reply "rebooting") was run on 2026-12-31 on the simulated
+controller, the firmware's command code built for the host (branch
+`claude/one-simulator-trial`, firmware source of `4e66698`). It was not tried on a
+controller.
+
+What a host can do today lowers the chance; it does not exclude the fault, and no reply
+proves what ran. This is for short commands. When a pattern upload may have been left open,
+send nothing and follow the 40 s rule above: a Stop sent into an open upload is file data.
+
+- Write every command whole, in one write, and do not give one up in the middle.
+- After a short command that was cut short, send nothing for 0.35 s (G6 Studio's hardware
+  bridge does this), and for longer when the controller may be busy with its panels. Then
+  send Stop.
+- Read the reply to that Stop. Status 0 with echo `30`: a Stop ran. Status 1 with echo
+  `30`: the display is stopped and Analog Out did not answer, so its voltage is not known.
+  A reply that echoes another opcode is not the answer to the Stop; it may belong to the
+  command that ran in its place (echo `FF` with status 0: an all on) or to an earlier
+  command. No reply: the Stop was lost, or swallowed, or it ran and its reply was lost.
+  In the last two cases what ran is not known: wait 0.35 s and send Stop again; commands
+  repeated faster feed the left-over byte.
+- Then read the state before going on: the mode record (`0x1E`) for a running display and
+  the all-on range in memory, and the file list before a delete. The mode record does not
+  show what the panels show or what the outputs give.
+
+A real fix needs a command frame that marks its start and checks its content. That changes
+the wire format and waits for a decision. A restart command that checked its length would
+remove the restarts of the second row and of the repeated Stops, not the third row and not
+the all on.
+
 ### PSRAM replay (`DISPLAY_PSRAM_INDEX` 0x3A) — test command
 
 Show a frame that the panels hold in their own PSRAM. This is a **test
@@ -1294,11 +1419,21 @@ unknown commands. Source and record layouts: `src/LedScan.h`.
 | `[01 DA]` | the 36-byte status record: state (idle, running, done, stopped, error), mode, panel range, panel and LED in progress, values done, elapsed ms, panels that did not answer, times, last dark current, error code |
 | `[03 DA panel row]` | one pixel row of results: 20 x int16 LE in 0.01 mA, lit minus dark; -32768 = not measured |
 
-- The display must be stopped (`CE_DISPLAY_ACTIVE` otherwise), and no panel fingerprint or
-  identity sweep may be running (the start is refused with a message). After a start of the
-  controller wait for both: `0xD1` shows the boot scan and the fingerprints done, then
-  `0xDE` shows the identity sweep done (this build starts one after the boot fingerprints).
-  A scan started while the start-up panel scan is still due is ended by it.
+- The display must be stopped (`CE_DISPLAY_ACTIVE`, status 10, otherwise). The start is
+  also refused, with status 1 and a message, while the controller's own panel traffic is due
+  or running: the start-up panel scan ("Start-up panel scan not done yet": the first seconds
+  after a start of the controller, and until its one retry when a panel did not answer), a
+  panel fingerprint sweep, an identity sweep (this build starts one after the boot
+  fingerprints). These come before the check of the arguments, and a refused start leaves
+  the results of the last scan as they were.
+- **When a scan can start**, with the display stopped: flags 0x20 (start-up scan due) and
+  0x04 (fingerprints running) of the `0xD1` reply are clear, and flag 0x02 (sweep running)
+  of the `0xDE` summary is clear. Wait for these three, with a time limit, and not for the
+  "valid" or "completed" flags: a display started before the start-up scan cancels it, and
+  then no sweep runs at all. Read `0xD1` before the start only: it ends a running scan
+  (`0xDE` does not).
+- A build of commit `a3edfcb` or older accepts a scan while the start-up panel scan is due,
+  and that scan then ends it: state stopped, error code 0.
 - **Any command other than a plain status read ends a running scan** (`0xC2` included), so
   read the feature bits before the start, not during the scan.
 - One panel takes about 15 s with the default times. A panel that is not there ends the
@@ -1600,6 +1735,31 @@ rows, rows 1 to `active rows` are shown: "Active panel rows" above, feature bit 
 On any SD/CRC/parameter fault the controller shows a **"CE / NN" error glyph** on all panels for ≥750 ms
 (codes in `constants.h` `ControllerError`, e.g. `04` = no card, `06` = header CRC, `07` = frame CRC,
 `08` = arena geometry mismatch) and replies with `status = 1`.
+
+## Checks without a controller (CI)
+
+Three checks need no controller and open no serial port. `.github/workflows/ci.yml`
+runs them on every pull request and on every push to `main`:
+
+```sh
+pixi run check-commands   # the firmware's opcodes and feature bits against tests/commands.py
+pixi run test-host        # every test of tests/ that needs no controller
+pixi run build-10-10-v2   # the three builds (also build-10-14, build-10-10-v1)
+```
+
+- **Command check** (`scripts/check_commands.py`): every opcode of `src/commands.h` and
+  every feature bit of `src/constants.h` must be in `tests/commands.py` with the same name
+  and the same value, and the other way round; a value used by two names is reported too,
+  and a line the check cannot read stops it. What it does not see: the tables of other hosts
+  (webDisplayTools, the Python library), the opcode constants some scripts define for
+  themselves, a value changed in both files at once (there is no record of the values
+  released firmware uses), and which feature bits a build reports.
+- **Host tests**: `--host-only` makes `tests/conftest.py` leave out every test that takes
+  the `transport` fixture (by itself or through `pat`). The fixture refuses as well, and so
+  do the transports of `tests/transport.py` (the run sets `ARENA_HOST_ONLY=1`, which a
+  program started by a test inherits), so the tests and bench tools that use them cannot
+  open a controller's port even with an arena attached. A `--transport` given after the
+  flag does not undo it. A script that opens a serial port by other means is not covered.
 
 ## Hardware-in-the-loop tests
 

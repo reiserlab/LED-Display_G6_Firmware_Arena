@@ -77,7 +77,8 @@ DESELECT = {
 }
 # No controller needed: run in the offline suite.
 OFFLINE = ["test_stage1_host.py", "test_metronome_codec.py", "test_panel_tail_codec.py", "test_panel_reply_codec.py",
-           "test_bench_tools.py", "test_pattern_rows_codec.py", "test_telemetry_codec.py"]
+           "test_bench_tools.py", "test_pattern_rows_codec.py", "test_telemetry_codec.py",
+           "test_build_matrix.py", "test_command_table.py"]
 
 
 def health(port):

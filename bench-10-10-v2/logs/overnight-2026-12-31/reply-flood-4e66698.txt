@@ -1,0 +1,8 @@
+02:03:31 build: sha 4e666984 flags 0xFC; one reply is 49 bytes
+02:03:33 1 queries in one write (0 ms), reading from 0.5 s later: 1 replies (49 bytes); lost 0
+02:03:36 10 queries in one write (0 ms), reading from 0.5 s later: 10 replies (490 bytes); lost 0
+02:03:39 100 queries in one write (0 ms), reading from 0.5 s later: 100 replies (4900 bytes); lost 0
+02:03:41 500 queries in one write (0 ms), reading from 0.5 s later: 498 replies (24402 bytes); lost 2
+02:03:44 2000 queries in one write (0 ms), reading from 0.5 s later: 2000 replies (98000 bytes); lost 0
+02:03:45 afterward: one query -> status 0 echo 0xCB
+02:03:45 Stop -> status 0

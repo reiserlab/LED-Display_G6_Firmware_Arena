@@ -7,6 +7,7 @@
 #include "QwiicBus.h"
 #include "PowerInput.h"
 #include "LedScan.h"
+#include "LedScanGate.h"
 #include "Metronome.h"
 #include "Version.h"
 #include "Telemetry.h"
@@ -99,6 +100,8 @@ static_assert(!led_scan_present, "feature bit 18 is set in a build without the L
 void CommandProcessor::serviceLedScan() {
 #ifdef LED_SCAN_ENABLED
   if (!LedScan::running()) return;
+  // The sweep check is a second guard: a scan cannot start while the start-up scan is due
+  // (LedScanGate.h), and a rescan command (0xD0) ends the scan before it starts a sweep.
   if (state_ != ArenaState::ALL_OFF || inventory_.fingerprintActive()) { LedScan::stop(isp_); return; }
   LedScan::service(isp_);
 #endif
@@ -1250,9 +1253,10 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
           current_source_->sendResponse(command_byte, CE_DISPLAY_ACTIVE, "Stop display first");
           break;
         }
-        if (inventory_.fingerprintActive()) err = "Panel fingerprint sweep in progress";
-        else if (identity_.active()) err = "Panel identity sweep in progress";
-        else err = LedScan::start(arg[0], arg[1], arg[2], arg[3], arg[4], arg[5], arg[6]);
+        // Also refused while the start-up panel scan is still due: it would end the
+        // scan a few seconds later, with no error code (LedScanGate.h).
+        err = LedScanGate::startRefusal(late_boot_blank_pending_, inventory_.fingerprintActive(), identity_.active());
+        if (!err) err = LedScan::start(arg[0], arg[1], arg[2], arg[3], arg[4], arg[5], arg[6]);
       } else {
         err = "Expected [02 DB 00] or [04..08 DB mode first last hold lit dark settle]";
       }

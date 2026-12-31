@@ -16,6 +16,7 @@ Ported from scripts/test_diag_flag.py (_read_frame) and scripts/cipo_common.py (
 """
 
 from abc import ABC, abstractmethod
+import os
 import socket
 import struct
 import time
@@ -25,14 +26,26 @@ try:
 except ImportError:
     serial = None
 
+# Set to "1" by tests/conftest.py for a host-only run (`--host-only`, pixi run
+# test-host): no transport of this module opens, whoever constructs it. It is an
+# environment variable so that a program started by a test inherits it.
+HOST_ONLY_ENV = "ARENA_HOST_ONLY"
+
+
+def _refuse_in_host_only_run(what):
+    if os.environ.get(HOST_ONLY_ENV) == "1":
+        raise RuntimeError(f"host tests only (--host-only): {what} is not opened")
+
+
 DIAG_SENTINEL = 0xFF
 TCP_PORT = 62222
 
-# Opcodes used by transport helper methods.
-_CMD_SET_PATTERN_FILE     = 0x85
-_CMD_SET_PATTERN_FILENAME = 0x83
-_CMD_GET_PATTERN_FILE     = 0x84
-_CMD_GET_SD_ARCHIVE       = 0x8A
+# Opcodes used by transport helper methods: the checked table's values
+# (tests/commands.py, compared with the firmware by scripts/check_commands.py).
+from .commands import (GET_PATTERN_FILE_CMD as _CMD_GET_PATTERN_FILE,  # noqa: E402
+                       GET_SD_ARCHIVE_CMD as _CMD_GET_SD_ARCHIVE,
+                       SET_PATTERN_FILE_CMD as _CMD_SET_PATTERN_FILE,
+                       SET_PATTERN_FILENAME_CMD as _CMD_SET_PATTERN_FILENAME)
 
 
 def build_frame(cmd: int, params: bytes = b"") -> bytes:
@@ -220,6 +233,7 @@ class SerialTransport(Transport):
         self._ser = None
 
     def open(self):
+        _refuse_in_host_only_run(f"serial port {self.port}")
         self._ser = serial.Serial(self.port, baudrate=self.baud, timeout=0.2)
         time.sleep(self.settle)
         self._ser.reset_input_buffer()
@@ -395,6 +409,7 @@ class TcpTransport(Transport):
         self._sock = None
 
     def open(self):
+        _refuse_in_host_only_run(f"TCP connection to {self.ip}")
         self._sock = socket.create_connection((self.ip, self.port), timeout=2.0)
         self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 

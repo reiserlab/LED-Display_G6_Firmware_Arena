@@ -78,3 +78,36 @@ def test_pixi_tasks_point_at_the_builds():
     for cmd in tasks.values():
         for env in re.findall(r"-e\s+(\S+)", cmd):
             assert env in BUILDS, cmd
+
+
+def test_host_check_tasks():
+    tasks = _pixi_tasks()
+    assert tasks["check-commands"] == "python scripts/check_commands.py"
+    # --host-only: tests/conftest.py leaves out every test that needs a controller
+    assert tasks["test-host"] == "pytest tests --host-only -q"
+
+
+def test_ci_builds_every_board_and_runs_the_host_checks():
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    boards = re.search(r"^\s*board:\s*\[([^\]]*)\]", code, re.M)
+    assert boards, "no board matrix in ci.yml"
+    assert {b.strip() for b in boards.group(1).split(",")} == set(TASKS)
+    # the three commands, each alone on its line (no `|| true`), and no other command
+    runs = [r.strip() for r in re.findall(r"^\s+run:(.*)$", code, re.M)]
+    assert sorted(runs) == sorted(["pixi run check-commands", "pixi run test-host",
+                                   "pixi run build-${{ matrix.board }}"])
+    assert "run: |" not in code and "shell:" not in code
+    # a pull request's newer push replaces its run; a run on main is never dropped
+    assert "group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}" in code
+    assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in code
+    # every pull request: the trigger has no branch or path filter, and no job or
+    # step is switched off or allowed to fail
+    assert re.search(r"^on:\n  pull_request:\s*\n  push:\n    branches: \[main\]\n  workflow_dispatch:\s*\n\S", code, re.M), \
+        "CI must run on every pull request and every push to main"
+    for word in ("if:", "continue-on-error", "paths", "branches-ignore"):
+        assert word not in code, word
+    assert re.findall(r"^  (\w+):\n    name:", code, re.M) == ["host", "build"]
+    # CI never uploads firmware and never runs a task that talks to a controller
+    for word in ("deploy-", "test-serial", "test-tcp", "upload", "--transport=serial"):
+        assert word not in code, word
