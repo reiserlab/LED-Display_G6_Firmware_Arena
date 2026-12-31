@@ -1,0 +1,15 @@
+02:40:01 build: sha 4e666984 flags 0xFC; Stop sent
+02:40:01 listed patterns: 9
+02:40:03 gap 0.5 s: first command 01 D2 -> status 0 echo 0x85 payload : FAULT
+02:40:03 gap 0.5 s: second command 01 D2 -> status 0 echo 0xD2 payload 04040a01
+02:40:03 gap 0 s: first command 01 D2 -> status 0 echo 0x85 payload : FAULT
+02:40:04 gap 0 s: second command 01 D2 -> status 0 echo 0xD2 payload 04040a01
+02:40:04 no close: cut-off upload sent, waiting for the controller's upload timeout
+02:40:39 no close: reply after 35.1 s: 10 01 85 55 70 6c 6f 61 64 20 74 69 6d 65 6f 75 74
+02:40:39 no close: next command 01 D2 -> status 0 echo 0xD2 payload 04040a01
+02:40:39 no close: as it must be (status 1 'Upload timeout' after 29 to 40 s, then the command answered)
+02:40:40 cleanup: no staging file on the card (status 3)
+02:40:40 listed patterns: 9, the names it had
+02:40:40 Stop -> status 0 echo 0x30
+02:40:40 0 of 2 cases without the fault
+02:40:40 RESULT: FAULT SEEN: a case did not end as it must (see above); the listed names are as found and no staging file is left

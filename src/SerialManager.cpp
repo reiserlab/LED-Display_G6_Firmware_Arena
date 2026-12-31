@@ -244,8 +244,10 @@ void SerialManager::flushResponses() {
 
   // Avoid blocking if the host isn't reading: only write when the USB CDC
   // TX buffer has room. If it doesn't, leave the response queued — the next
-  // flushResponses() call will retry. (If the host never reads, the
-  // response simply stays buffered. Harmless.)
+  // flushResponses() call will retry. While it waits here, the next command
+  // is still read and run, and its reply is written over this one
+  // (sendResponse has one buffer): the reply of a command that ran is lost.
+  // README, "Replies, and what ends a pattern upload".
   if (Serial.availableForWrite() < (int)resp_len_) return;
 
   Health::mark(Health::OP_USB_WRITE);  // #50 breadcrumb: USB CDC write + flush

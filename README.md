@@ -180,6 +180,62 @@ The full, current opcode list (host→controller and controller→panel) lives i
 way an inline table would. `commands.h` is the source of truth for opcode values; the spec doc
 tracks it and is updated alongside firmware changes.
 
+### Replies, and what ends a pattern upload
+
+**Keep reading replies.** The controller has one reply buffer per transport. A reply
+normally goes to the USB send buffer at once, so commands written back to back are answered
+in order (`tests/test_qwiic_i2c.py` writes 60 in one piece and reads 60 replies). When the
+host does not read and the USB send buffer is full, a reply waits in that one buffer, the
+next command is still read and run, and its reply is written over the waiting one: a command
+ran and its reply is gone. The safe pattern is one command, read its reply, then the next;
+the hosts of this project do that.
+Measured on a 10-10 v2 controller from macOS (2026-12-31, `bench-10-10-v2/reply_flood_check.py`,
+firmware-version queries written in one piece, reading from 0.5 s later), replies not
+received of 1, 10, 100, 500 and 2000 queries, in three runs within 40 minutes: 0, 0, 0, 2, 0;
+then 0, 0, 10, 4, 3 (the host computer was busy); then 0, 0, 1, 30, 5 (in this run a command
+after each write showed that no reply came late). The tool counts what the host received;
+it does not show where a reply went. No count is safe.
+
+**A pattern upload (`SET_PATTERN_FILE` 0x85) that was accepted ends in one of three ways:**
+
+| What happens | The controller | Reply |
+|---|---|---|
+| All announced bytes arrive | closes the file | status 0 |
+| The SD card refuses a write | removes the file, discards the rest of the announced bytes for up to 5 s | status 1, "SD write error (card full?)" |
+| No byte for 30 s | removes the file, discards input for up to 5 s more | status 1, "Upload timeout" |
+
+Until one of these, every byte that arrives is file data. The controller does not check
+that the removal worked: after a card fault the file may still be there.
+
+**Known fault, not fixed: a USB host that stops in the middle of an upload.** The controller
+does not notice that the program closed the port, so the upload stays open until 30 s have
+passed without a byte, and input is discarded for up to 5 s more. Every byte that arrives
+starts the 30 s again. A program that opens the port in that time has its first bytes taken
+as the rest of the file: its command is not run. When those bytes complete the announced
+count, the upload ends with status 0, and the new program reads `02 00 85` as the reply to
+its own command. A file with wrong content is then on the card: the staging file for index
+0, the pattern itself for another index. Seen on a 10-10 v2 controller on 2026-12-31 with a
+gap of 0.5 s and of 0 s between close and open; `bench-10-10-v2/upload_cutoff_check.py`
+shows it (the tool writes the card's staging file; read its notes first).
+
+- What a host can do today: check the echo byte of every reply. A reply that echoes another
+  opcode is not the answer to the command, and it does not say whether the command ran.
+  If an upload may have been left open, send nothing for 40 s: every byte sent keeps it
+  open and becomes file data, and left alone it ends by itself. Discard what arrived in
+  that time, then send a read this build has and check its echo. Before repeating a
+  command that changes something (a delete moves the indices of the files after it), read
+  the state it would change. A staging file left by this fault is written over by the next
+  upload to index 0.
+- A change that ends the upload when the host's serial control lines (DTR, RTS) change was
+  written on 2026-12-31 and not taken in. It needs a decision first: what the controller
+  does with input that arrives while DTR is down.
+- An upload that was refused (display running, index out of range, SD open failed) has its
+  announced bytes discarded in one blocking call of up to 15 s, from whichever program
+  sends them. A command or an upload header that was cut off before it was complete is
+  dropped after 250 ms, and input is then discarded until the line has been quiet for 20 ms.
+- An upload to an existing index removes the old file first, so an upload that ends in any
+  way but the first leaves that pattern missing.
+
 ### PSRAM replay (`DISPLAY_PSRAM_INDEX` 0x3A) — test command
 
 Show a frame that the panels hold in their own PSRAM. This is a **test

@@ -1777,3 +1777,407 @@ def test_archive_check_refuses_to_pass_without_an_archive(monkeypatch, capsys):
     monkeypatch.setattr(archive_check, "SerialTransport", no_port)
     assert archive_check.main(["PORT", "--times", "0"]) == 2 and archive_check.main(["PORT", "--times", "-1"]) == 2
     assert "ALL PASS" not in capsys.readouterr().out
+
+
+def test_reply_flood_counts_whole_replies_only():
+    rf = importlib.import_module("reply_flood_check")
+    one = bytes([48, 0, 0xCB]) + bytes(46)
+    diag = b"\xff[cmd] firmware-version\n"
+    assert len(one) == rf.REPLY_LEN == 49
+    assert rf.count_replies(b"") == (0, 0, 0, 0)
+    assert rf.count_replies(one * 3) == (3, 0, 0, 0)
+    assert rf.count_replies(one * 2 + one[:20]) == (2, 0, 0, 20)             # a reply cut short is not counted
+    assert rf.count_replies(one + bytes([2, 0, 0x30]) + one) == (2, 1, 0, 0)     # a reply to another command is counted apart
+    assert rf.count_replies(bytes([48, 1, 0xCB]) + bytes(46)) == (0, 1, 0, 0)    # an error status is not a reply to count
+    assert rf.count_replies(bytes([2, 0, 0xCB]) + one) == (1, 1, 0, 0)           # a version reply of another length is not one
+    # diagnostic lines (a DEBUG_SERIAL build prints one per version query) do not end the count
+    assert rf.count_replies(diag + one * 100) == (100, 0, 1, 0)
+    assert rf.count_replies((one + diag) * 5) == (5, 0, 5, 0)
+    assert rf.count_replies(one + b"\xff[cmd] firmw") == (1, 0, 0, 12)       # a line cut short is left over
+
+
+class _FloodPort:
+    """A controller for reply_flood_check.py: answers every `01 CB` of a write, minus `lose`."""
+    def __init__(self, lose=0, stop_status=0, version_len=46):
+        self.lose, self.stop_status, self.version_len = lose, stop_status, version_len
+        self.buf, self.ops, self._ser, self.closed, self.write_timeout = b"", [], self, False, None
+        self.cannot_open, self.tail, self.late = False, b"", False
+
+    def open(self):
+        if self.cannot_open:
+            raise OSError("port busy")
+
+    def close(self):
+        self.closed = True
+
+    def command(self, op, params=b"", timeout=1.0):
+        self.ops.append(op)
+        if op == 0x30 and self.late and len(self.ops) > 2:
+            return 0, 0xCB, bytes(46), []        # a version reply that came after the read is what Stop gets
+        if op == 0x30:
+            return self.stop_status, op, b"", []
+        return 0, op, bytes([2, 0, 0, 0xFC]) + b"4e666984" + bytes(self.version_len - 12), []
+
+    def reset_input_buffer(self):
+        self.buf = b""
+
+    def write(self, data):
+        n = len(data) // 2
+        assert data == b"\x01\xcb" * n           # version queries and nothing else
+        self.buf = (bytes([48, 0, 0xCB]) + bytes(46)) * (n - (self.lose if n == 500 else 0)) + self.tail
+
+    def flush(self):
+        pass
+
+    @property
+    def in_waiting(self):
+        return len(self.buf)
+
+    def read(self, n):
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+
+def _flood(monkeypatch, port):
+    rf = importlib.import_module("reply_flood_check")
+    clock = [0.0]
+    monkeypatch.setattr(rf, "SerialTransport", lambda p: port)
+    monkeypatch.setattr(rf.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(rf.time, "monotonic", lambda: clock.__setitem__(0, clock[0] + 0.4) or clock[0])
+    return rf
+
+
+def test_reply_flood_tool_reports_and_stops(monkeypatch, capsys):
+    port = _FloodPort(lose=2)
+    rf = _flood(monkeypatch, port)
+    assert rf.main(["PORT"]) == 0                # lost replies are the measurement, not a failure
+    out = capsys.readouterr().out
+    assert "500 queries" in out and "498 replies" in out and "not received 2" in out
+    assert "2000 replies" in out and "not received 0" in out
+    assert port.ops[0] == 0x30 and port.ops[-1] == 0x30 and port.closed and port.write_timeout == 10.0
+
+    port = _FloodPort(stop_status=1)             # Stop refused at the start: no flood, a last Stop all the same
+    rf = _flood(monkeypatch, port)
+    assert rf.main(["PORT", "--n", "10"]) == 2 and port.ops == [0x30, 0x30] and port.closed
+    assert "queries in one write" not in capsys.readouterr().out
+
+    port = _FloodPort(version_len=40)            # a version reply of another length: the count would mean nothing
+    rf = _flood(monkeypatch, port)
+    assert rf.main(["PORT", "--n", "10"]) == 2 and port.ops[-1] == 0x30
+
+    port = _FloodPort()                          # the port cannot be opened: exit 2, no traceback, no command
+    port.cannot_open = True
+    rf = _flood(monkeypatch, port)
+    assert rf.main(["PORT"]) == 2 and port.ops == []
+    assert "ABORTED" in capsys.readouterr().out
+
+    port = _FloodPort()                          # a reply that comes late shows at the Stop after the write
+    port.late = True
+    rf = _flood(monkeypatch, port)
+    assert rf.main(["PORT", "--n", "10", "--n", "100"]) == 2
+    out = capsys.readouterr().out
+    assert "10 queries" in out and "100 queries" not in out and "ABORTED" in out
+
+    port = _FloodPort()                          # three bytes of no whole frame: the count means nothing
+    port.tail = bytes([48, 0, 0xCB])
+    rf = _flood(monkeypatch, port)
+    assert rf.main(["PORT", "--n", "10"]) == 2 and port.ops[-1] == 0x30
+    assert "NOT A COUNT" in capsys.readouterr().out
+
+    for bad in (["PORT", "--n", "0"], ["PORT", "--n", "5001"], ["PORT", "--wait", "-1"], ["PORT", "--wait", "nan"],
+                ["PORT", "--wait", "inf"]):
+        with pytest.raises(SystemExit) as e:
+            rf.main(bad)
+        assert e.value.code == 2
+
+
+class _CutoffCard:
+    """A controller as upload_cutoff_check.py sees it: the card, and what was written to the port."""
+    def __init__(self, names, staging=False, delete_status=None, eats=0, version=2, stop_status=0):
+        self.names, self.staging, self.delete_status = list(names), staging, delete_status
+        self.deleted, self.sent, self.ops, self.eats, self._ser = [], [], [], eats, self
+        self.version, self.stop_status, self.opens = version, stop_status, 0
+
+    def open(self):
+        self.opens += 1
+
+    def close(self):
+        self._ser = self
+
+    def _send(self, data):
+        self.sent.append(bytes(data))
+        self.staging = True                      # the cut-off upload opens the staging file
+
+    def command(self, op, params=b"", timeout=1.0):
+        self.ops.append(op)
+        if self.eats:                            # an open upload takes the command and answers as itself
+            self.eats -= 1
+            return 0, 0x85, b"", []
+        if op == 0x80:
+            return 0, op, len(self.names).to_bytes(2, "little"), []
+        if op == 0x86:
+            i = int.from_bytes(params, "little")
+            self.deleted.append(i)
+            if self.delete_status is not None:
+                return self.delete_status, op, b"", []
+            if i == 0 and self.staging:
+                self.staging = False
+                return 0, op, b"", []
+            return 3, op, b"", []
+        if op == 0x82:
+            name = self.names[int.from_bytes(params, "little") - 1].encode()
+            return 0, op, bytes([len(name)]) + name, []
+        if op == 0xCB:
+            return 0, op, bytes([self.version, 0, 0, 0xFC]) + b"4e666984" + bytes(34), []
+        if op == 0x30:
+            return self.stop_status if self.sent else 0, op, b"", []
+        return 0, op, bytes([4, 4, 10, 1]) if op == 0xD2 else b"", []
+
+
+def _cutoff(monkeypatch, card):
+    uc = importlib.import_module("upload_cutoff_check")
+    monkeypatch.setattr(uc, "SerialTransport", lambda port, settle=0.3: card)
+    monkeypatch.setattr(uc.time, "sleep", lambda s: None)
+    return uc
+
+
+RUN = ["PORT", "--write-card"]
+
+
+def test_upload_cutoff_tool_cleans_only_the_staging_file():
+    uc = importlib.import_module("upload_cutoff_check")
+    assert uc.CUT_OFF == bytes([0x85, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 1, 2])
+    assert uc.GET_PATTERN_FILENAME_CMD == 0x82 and uc.GET_FILE_COUNT_CMD == 0x80
+    card = _CutoffCard(["a.pat", "zz_cutoff_probe.pat"], staging=True)
+    assert uc.names(card) == ["a.pat", "zz_cutoff_probe.pat"]         # the length byte is not part of a name
+    assert uc.clean_staging_file(card) == "deleted" and card.deleted == [0]    # index 0 and nothing else
+    assert uc.names(card) == ["a.pat", "zz_cutoff_probe.pat"]         # a file of any name stays
+    assert uc.clean_staging_file(card) == "none" and card.deleted == [0, 0]    # none left: status 3 is clean too
+    assert uc.clean_staging_file(_CutoffCard([], delete_status=5)) is None       # an SD error is not clean
+    assert uc.CE_BAD_PARAM == 3
+
+
+def test_upload_cutoff_tool_reads_names_strictly():
+    uc = importlib.import_module("upload_cutoff_check")
+
+    class Bad(_CutoffCard):
+        def command(self, op, params=b"", timeout=1.0):
+            if op == 0x82:
+                return self.reply
+            return super().command(op, params, timeout)
+
+    card = Bad(["a.pat"])
+    for card.reply in ((1, 0x82, b"", []), (0, 0x80, b"\x05a.pat", []), (0, 0x82, b"", []), (0, 0x82, b"\x09a.pat", [])):
+        with pytest.raises(uc.Abort):
+            uc.names(card)                       # an error, another command's reply, no name, a short name
+    # names the card's file system may resolve to the staging file (case, spaces in front, dots and spaces at
+    # the end, a folder in front or a separator behind), and every other name that holds it: all refused
+    for alias in ("pattern.temp", "Pattern.TEMP", "pattern.temp.", "pattern.temp ", "PATTERN.TEMP. .",
+                  " pattern.temp", "  PATTERN.TEMP.", "pattern.temp/", "/patterns/pattern.temp", "x\\pattern.temp",
+                  "pattern.temp2", "pattern.temp.pat", "xpattern.temp"):
+        assert uc.is_staging_name(alias) and uc.staging_is_listed(["a.pat", alias]), alias
+    for other in ("pattern.tem", "a.pat", "pattern_temp", "pattern.pat"):
+        assert not uc.is_staging_name(other), other
+
+
+def test_upload_cutoff_tool_refuses_before_it_writes(monkeypatch, capsys):
+    uc = importlib.import_module("upload_cutoff_check")
+    for bad in (RUN + ["--repeat", "0"], RUN + ["--repeat", "-2"], RUN + ["--gap", "-1"], RUN + ["--wait", "-0.1"],
+                RUN + ["--gap", "nan"], RUN + ["--wait", "inf"], RUN + ["--gap", "25"],
+                RUN + ["--wait", "12", "--gap", "12"], RUN + ["--wait", "20.5"],     # the upload would time out first
+                ["PORT", "--wr"], ["PORT", "--write"]):                             # the whole word, or nothing
+        with pytest.raises(SystemExit) as e:     # before any port is opened: SerialTransport is the real one here
+            uc.main(bad)
+        assert e.value.code == 2
+    card = _CutoffCard(["a.pat"])
+    uc = _cutoff(monkeypatch, card)
+    assert uc.main(["PORT"]) == 2 and card.opens == 0        # without --write-card the port is not opened
+    assert "--write-card" in capsys.readouterr().out
+
+    for listed in (["a.pat", "PATTERN.temp"], ["pattern.temp."], [" pattern.temp"], ["a.pat", "pattern.temp/"]):
+        card = _CutoffCard(listed)
+        uc = _cutoff(monkeypatch, card)
+        assert uc.main(RUN) == 2                 # a listed pattern has the staging file's name
+        assert card.sent == [] and card.deleted == []
+        out = capsys.readouterr().out
+        assert "REFUSED" in out and "NOT SEEN" not in out
+
+    card = _CutoffCard(["a.pat"], version=1)     # a build that does not answer 0xD2: the opcode is not sent
+    uc = _cutoff(monkeypatch, card)
+    assert uc.main(RUN) == 2 and card.sent == [] and 0xD2 not in card.ops and card.deleted == []
+
+
+def test_upload_cutoff_tool_deletes_nothing_it_did_not_write(monkeypatch, capsys):
+    class NoPort(_CutoffCard):
+        def open(self):
+            super().open()
+            if self.opens == 2:                  # the first case cannot open the port
+                raise OSError("port busy")
+
+    card = NoPort(["a.pat"], staging=True)       # somebody's upload to index 0 waits on the card
+    uc = _cutoff(monkeypatch, card)
+    assert uc.main(RUN + ["--gap", "0"]) == 2
+    assert card.sent == [] and card.deleted == [] and card.staging is True and card.opens == 2
+    out = capsys.readouterr().out
+    assert "before the first write" in out and "as found" not in out
+
+    class NoWrite(_CutoffCard):
+        def _send(self, data):
+            raise OSError("write failed")        # before a byte went out
+
+    card = NoWrite(["a.pat"], staging=True)
+    uc = _cutoff(monkeypatch, card)
+    assert uc.main(RUN + ["--gap", "0"]) == 2
+    assert card.sent == [] and card.deleted == [] and card.staging is True
+    out = capsys.readouterr().out
+    assert "did not go out whole" in out and "deleted nothing" in out and "as found" not in out
+
+    class SecondWriteFails(_CutoffCard):
+        def _send(self, data):
+            if self.sent:
+                raise OSError("write failed")
+            super()._send(data)
+
+    card = SecondWriteFails(["a.pat"])           # one write went out whole: the staging file is this run's
+    uc = _cutoff(monkeypatch, card)
+    assert uc.main(RUN) == 2 and len(card.sent) == 1 and card.deleted == [0] and card.ops[-1] == 0x30
+
+
+def test_upload_cutoff_tool_verdicts(monkeypatch, capsys):
+    card = _CutoffCard(["a.pat"])
+    uc = _cutoff(monkeypatch, card)
+    assert uc.main(RUN + ["--gap", "0.5"]) == 0              # every first command answered as itself
+    assert card.sent == [uc.CUT_OFF] and card.deleted == [0] and card.staging is False and card.ops[-1] == 0x30
+    out = capsys.readouterr().out
+    assert "RESULT: FAULT NOT SEEN" in out and "does not prove" in out and "PASS" not in out
+
+    class Faulty(_CutoffCard):
+        def _send(self, data):
+            super()._send(data)
+            self.eats = self.take                # the next commands become the rest of the file
+
+    card = Faulty(["a.pat"])
+    card.take = 1
+    uc = _cutoff(monkeypatch, card)
+    assert uc.main(RUN + ["--gap", "0.5", "--repeat", "2"]) == 1
+    assert len(card.sent) == 2 and card.deleted == [0] and card.staging is False
+    out = capsys.readouterr().out
+    assert "RESULT: FAULT SEEN" in out and "0 of 2 cases without the fault" in out and "NOT SEEN" not in out
+
+    card = Faulty(["a.pat"])
+    card.take = 2                                # the second command is not answered as itself either
+    uc = _cutoff(monkeypatch, card)
+    assert uc.main(RUN + ["--gap", "0.5"]) == 2 and card.deleted == [0]
+    out = capsys.readouterr().out
+    assert "RESULT: ABORTED" in out and "FAULT SEEN" not in out and "NOT SEEN" not in out
+
+    for kw in ({"stop_status": 1}, {"delete_status": 5}):    # a last Stop or a delete that failed is never a result
+        card = _CutoffCard(["a.pat"], **kw)
+        uc = _cutoff(monkeypatch, card)
+        assert uc.main(RUN + ["--gap", "0.5"]) == 2
+        out = capsys.readouterr().out
+        assert "FAULT NOT SEEN" not in out and "RESULT: FAULT SEEN" not in out
+
+
+def test_upload_cutoff_tool_cleans_up_after_a_case_that_broke(monkeypatch, capsys):
+    class Silent(_CutoffCard):
+        def command(self, op, params=b"", timeout=1.0):
+            if op == 0xD2 and self.sent and not self.broke:
+                self.broke = True
+                raise RuntimeError("serial response timeout (2.0s)")
+            return super().command(op, params, timeout)
+
+    card = Silent(["a.pat"])
+    card.broke = False
+    uc = _cutoff(monkeypatch, card)
+    # no reply to the first command is neither result: aborted, and cleaned
+    assert uc.main(RUN + ["--gap", "0"]) == 2 and card.deleted == [0] and card.ops[-1] == 0x30
+    out = capsys.readouterr().out
+    assert "NEITHER" in out and "RESULT: ABORTED" in out and "FAULT SEEN" not in out and "NOT SEEN" not in out
+
+    class Refused(_CutoffCard):
+        def command(self, op, params=b"", timeout=1.0):
+            if op == 0xD2 and self.sent and not self.told:
+                self.told = True
+                return 1, 0x85, b"SD open failed", []
+            return super().command(op, params, timeout)
+
+    card = Refused(["a.pat"])                    # the upload was refused: not the fault this tool shows
+    card.told = False
+    uc = _cutoff(monkeypatch, card)
+    assert uc.main(RUN + ["--gap", "0"]) == 2
+    out = capsys.readouterr().out
+    assert "NEITHER" in out and "FAULT SEEN" not in out and "NOT SEEN" not in out
+
+    class DeleteBreaks(_CutoffCard):
+        def command(self, op, params=b"", timeout=1.0):
+            if op == 0x86:
+                self.ops.append(op)
+                raise RuntimeError("serial response timeout (5.0s)")
+            return super().command(op, params, timeout)
+
+    card = DeleteBreaks(["a.pat"])               # the delete gets no reply: Stop is sent all the same
+    uc = _cutoff(monkeypatch, card)
+    assert uc.main(RUN + ["--gap", "0"]) == 2 and card.ops[-2:] == [0x86, 0x30]
+    assert "RESULT" not in capsys.readouterr().out.replace("ABORTED:", "")
+
+    class Dies(_CutoffCard):
+        def open(self):
+            super().open()
+            if self.opens == 3:                  # the reopen after the gap, after the write
+                raise OSError("port gone")
+
+    card = Dies(["a.pat"])
+    uc = _cutoff(monkeypatch, card)
+    capsys.readouterr()
+    assert uc.main(RUN + ["--gap", "0"]) == 2                # aborted, and still cleaned
+    assert card.sent == [uc.CUT_OFF] and card.deleted == [0] and card.staging is False and card.ops[-1] == 0x30
+    out = capsys.readouterr().out
+    assert "a case did not finish" in out and "RESULT: ABORTED" in out and "NOT SEEN" not in out
+
+    class Stuck(_CutoffCard):
+        def _send(self, data):
+            super()._send(data)
+            self.eats = 99                       # never answers a command as itself again
+
+    card = Stuck(["a.pat"])
+    uc = _cutoff(monkeypatch, card)
+    assert uc.main(RUN + ["--gap", "0"]) == 2 and card.deleted == []     # no delete is sent into an open upload
+    assert "does not answer a command as itself" in capsys.readouterr().out
+
+
+def test_upload_cutoff_tool_no_close_case(monkeypatch, capsys):
+    uc = importlib.import_module("upload_cutoff_check")
+    good = bytes([16, 1, 0x85]) + b"Upload timeout"
+    assert uc.timeout_reply_ok(good, 35.1)
+    assert uc.timeout_reply_ok(b"\xff[up] idle\n" + good, 35.1)       # a diagnostic line in front is not the reply
+    assert not uc.timeout_reply_ok(bytes([2, 0, 0x85]), 35.1)         # an upload that "succeeded" is the fault
+    assert not uc.timeout_reply_ok(good, 0.4)                         # at once is not the 30 s limit
+    assert not uc.timeout_reply_ok(good, 44.0)
+    assert not uc.timeout_reply_ok(bytes([16, 1, 0xD2]) + b"Upload timeout", 35.1)
+    assert not uc.timeout_reply_ok(bytes([14, 1, 0x85]) + b"SD write err", 35.1)
+    assert not uc.timeout_reply_ok(b"", 35.1) and not uc.timeout_reply_ok(good[:9], 35.1)
+
+    class Timed(_CutoffCard):
+        reply, keeps = good, False
+
+        def _recv_raw(self, timeout=1.0):
+            self.clock[0] += self.after
+            self.staging = self.keeps            # the controller removes the file itself
+            return self.reply
+
+    # (seconds to the reply, the reply, the file stays) -> exit status, what the output must hold
+    cases = (((35.1, good, False), 0, "no close: as it must be"),
+             ((3.0, good, False), 2, "RESULT: ABORTED"),                             # at once is not the 30 s limit
+             ((0.4, bytes([16, 1, 0x85]) + b"SD open failed", False), 2, "RESULT: ABORTED"),   # a refused upload
+             ((35.1, bytes([29, 1, 0x85]) + b"SD write error (card full?)", False), 2, "RESULT: ABORTED"),
+             ((35.1, good, True), 2, "had left the staging file"))                   # timed out, file not removed
+    for (after, reply, keeps), want, text in cases:
+        card = Timed(["a.pat"])
+        card.clock, card.after, card.reply, card.keeps = [100.0], after, reply, keeps
+        uc = _cutoff(monkeypatch, card)
+        monkeypatch.setattr(uc.time, "monotonic", lambda: card.clock[0])
+        assert uc.main(RUN + ["--gap", "0.5", "--no-close"]) == want, text
+        assert len(card.sent) == 2 and card.deleted == [0] and card.ops[-1] == 0x30
+        out = capsys.readouterr().out
+        assert text in out and ("FAULT NOT SEEN" in out) == (want == 0) and "RESULT: FAULT SEEN" not in out
