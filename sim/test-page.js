@@ -77,9 +77,9 @@ const tests = {
     },
     async 'the inside of an upload is never taken for a Stop, however it is cut'() {
         const c = await start(), stop = encodeFrame(9, 0x30, []), data = [1, 2, ...stop, 3];
-        const f = encodeFrame(5, 0x89, [0, 0, 0, 0, ...data]); // the Stop is bytes 11 to 17
-        const cuts = [[], [18]];
-        for (let i = 1; i < 11; i++) cuts.push([i], [i, 18], ...Array.from({ length: 10 - i }, (_, k) => [i, i + k + 1, 18]));
+        const f = encodeFrame(5, 0x89, [0, 0, 0, 0, ...data]); // the Stop is bytes 11 to 18, its marker escaped
+        const cuts = [[], [19]];
+        for (let i = 1; i < 11; i++) cuts.push([i], [i, 19], ...Array.from({ length: 10 - i }, (_, k) => [i, i + k + 1, 19]));
         for (const cut of cuts) {
             assert.strictEqual(c.say(0x87, 0, 0, ...le(data.length, 4), ...le(zlib.crc32(Buffer.from(data)), 4))[0], 0);
             c.state.inject.stopRefuse = 1;
@@ -91,6 +91,14 @@ const tests = {
             assert.strictEqual(c.say(0x30)[0], 1); // now it is Stop
         }
     },
+    async 'signed bytes are escaped as well'() {
+        const data = [1, 2, ...encodeFrame(9, 0x30, []), 0xf6, 3], c = await start();
+        assert.deepStrictEqual(encodeFrame(5, 0x89, Int8Array.from(data)), encodeFrame(5, 0x89, data));
+        assert.strictEqual(c.say(0x87, 0, 0, ...le(data.length, 4), ...le(zlib.crc32(Buffer.from(data)), 4))[0], 0);
+        assert.strictEqual(c.say(0x89, 0, 0, 0, 0, ...Int8Array.from(data))[0], 0);
+        assert.strictEqual(c.say(0x8b)[0], 0);
+        assert(!c.state.log.includes(0x30));
+    },
     async 'nor behind noise or the rest of another frame'() {
         for (const before of [[[1, 2, 0xf5, 0, 0]], [encodeFrame(4, 0x17, []).subarray(0, 4), encodeFrame(4, 0x17, []).subarray(4)]]) {
             const c = await start(), data = [1, 2, ...encodeFrame(9, 0x30, []), 3], f = encodeFrame(5, 0x89, [0, 0, 0, 0, ...data]);
@@ -99,8 +107,8 @@ const tests = {
             c.got = Buffer.alloc(0);
             if (before.length > 1) c.write(before[0]);
             c.write([...before[before.length - 1], ...f.subarray(0, 11)]);
-            c.write(f.subarray(11, 18));
-            c.write(f.subarray(18));
+            c.write(f.subarray(11, 19));
+            c.write(f.subarray(19));
             c.wait(20);
             assert.deepStrictEqual(c.frames().map((x) => [x.cmd, x.body[0]]).pop(), [0x89, 0]);
             assert.deepStrictEqual([c.say(0x8b)[0], c.state.inject.stopRefuse, c.say(0x30)[0]], [0, 1, 1]);
@@ -148,7 +156,14 @@ const tests = {
         assert.strictEqual(c.idle(), true);
         assert.strictEqual(c.say(0x30), null);
     },
-    async 'a frame that was given up hides no later command'() {
+    async 'also behind replies that were still to come'() {
+        const c = await start();
+        c.write([...encodeFrame(1, 0x17, []), ...encodeFrame(2, 0x17, []), ...encodeFrame(3, 0x8c, [1, 0, 0, 0, 0, 0, 0, 16]), ...encodeFrame(4, 0x01, [])]);
+        c.wait(3000);
+        clock += 1;
+        assert.strictEqual(c.idle(), true);
+    },
+    async 'a frame that was cut hides no later command'() {
         const c = await start();
         c.state.inject.stopRefuse = 1;
         c.write(encodeFrame(3, 0x32, new Array(1064).fill(0)).subarray(0, 500));
@@ -161,16 +176,75 @@ const tests = {
         for (const old of [[0x85, 1, 0, 5, 0, 0, 0, 0, 0, 0, 0], [0xe0, 0x8f, 1, 0, 0, 0, 0, 0, 0], [1], [], [0x32], [0x32, 0, 0, ...new Array(1064).fill(0)], [0x32, 0x8f, 0, ...new Array(48).fill(0)]]) assert.throws(() => c.handle(old), /short layout/);
         assert.deepStrictEqual([...c.say(0x80)], [0, 1, 0]); // the pattern is still there
     },
-    async 'idle waits for a Stop behind a stray marker'() {
+    async 'a Stop behind a stray marker runs at once'() {
         const c = await start();
         c.write([0xf5, ...encodeFrame(7, 0x30, [])]);
-        c.wait(100);
-        assert.deepStrictEqual([c.got.length, c.idle()], [0, false]);
-        c.wait(300);
+        c.wait(5);
         assert.deepStrictEqual(c.frames().map((f) => f.number), [7]);
-        c.wait(300);
+        c.wait(20);
         clock += 1; // the controller's clock ends each run a little ahead
         assert.strictEqual(c.idle(), true);
+    },
+    async 'idle waits for the rest of a frame'() {
+        const c = await start(), stop = encodeFrame(7, 0x30, []);
+        c.write(stop.subarray(0, 4)); c.wait(2000);
+        assert.strictEqual(c.idle(), false);
+        c.write(stop.subarray(4)); c.wait(20);
+        clock += 1;
+        assert.deepStrictEqual([c.frames().map((f) => f.number), c.idle()], [[7], true]);
+    },
+    async 'the largest reply, every byte escaped, comes in pieces and whole'() {
+        const c = await start(), data = Buffer.alloc(4096, 0xf5);
+        assert.strictEqual(c.say(0x87, 0, 0, ...le(4096, 4), ...le(zlib.crc32(data), 4))[0], 0);
+        assert.strictEqual(c.say(0x89, 0, 0, 0, 0, ...data)[0], 0);
+        assert.strictEqual(c.say(0x8b)[0], 0);
+        const [, index] = c.say(0x83, 0, 0, 7, ...Buffer.from('new.pat'));
+        assert(Buffer.from(c.say(0x8c, index, 0, 0, 0, 0, 0, 0, 16).slice(13)).equals(data));
+        assert(c.got.length > 6144); // more than the USB buffers take at once
+    },
+    async 'handle() meets an open upload as the line does'() {
+        const c = await start();
+        assert.strictEqual(c.say(0x87, 0, 0, ...le(5, 4), ...le(1, 4))[0], 0);
+        assert.deepStrictEqual([c.handle([2, 0xff, 3])[1], c.say(0xff, 3)[0], c.handle([1, 0x17])[1], c.handle([1, 0x8d])[1], c.handle([2, 0xff, 3])[1]], [15, 15, 0, 0, 0]);
+    },
+    'frames as the vectors of the spec have them'() {
+        const v = JSON.parse(fs.readFileSync(path.join(__dirname, '../tests/data/host_link_vectors.json'))), hex = (b) => Buffer.from(b).toString('hex');
+        for (const f of v.frames) {
+            assert.strictEqual(hex(encodeFrame(f.request, f.opcode, Buffer.from(f.body, 'hex'))), f.frame);
+            const raw = Buffer.from(f.frame, 'hex');
+            if (f.direction === 'controller to host') assert.deepStrictEqual([frameAt(raw, 0).end, hex(frameAt(raw, 0).body)], [raw.length, f.body]);
+        }
+        for (const s of v.replies) {
+            const b = Buffer.from(s.bytes, 'hex'), got = [];
+            for (let at = 0; at < b.length; ) { const f = frameAt(b, at); if (f) got.push([f.number, f.cmd, hex(f.body)]); at = f ? f.end : at + 1; }
+            assert.deepStrictEqual(got, s.expect, s.name);
+        }
+    },
+    async 'a page that writes from inside its callback loses no reply'() {
+        const c = await start(), take = c.onData, data = Buffer.alloc(4096, 0xf5);
+        c.say(0x87, 0, 0, ...le(4096, 4), ...le(zlib.crc32(data), 4)); c.say(0x89, 0, 0, 0, 0, ...data); c.say(0x8b);
+        const [, index] = c.say(0x83, 0, 0, 7, ...Buffer.from('new.pat'));
+        c.got = Buffer.alloc(0);
+        let first = true;
+        c.onData = (b) => { take(b); if (first) { first = false; c.write(encodeFrame(3, 0x30, [])); } };
+        c.write([...encodeFrame(1, 0x17, []), ...encodeFrame(2, 0x8c, [index, 0, 0, 0, 0, 0, 0, 16])]);
+        c.wait(50);
+        assert.deepStrictEqual(c.frames().map((f) => f.number), [1, 2, 3]);
+    },
+    async 'a refused command is a sign of life too'() {
+        for (const by of [(c) => c.handle([2, 0xff, 3])[1], (c) => c.say(0xff, 3)[0]]) {
+            const c = await start();
+            c.say(0xae, 1, 0);
+            c.say(0x92, 1); // 1 s without a command ends the PWM
+            c.say(0x92, 3, 0xf4, 1, ...le(1000, 4));
+            c.say(0x87, 0, 0, ...le(5, 4), ...le(1, 4));
+            c.wait(600);
+            assert.strictEqual(by(c), 15);
+            c.wait(600);
+            assert.strictEqual(c.state.pwmDuty[0], 500);
+            c.wait(600);
+            assert.strictEqual(c.state.pwmDuty[0], 0);
+        }
     },
     async 'number 0 meets no fault'() {
         const c = await start();
@@ -214,9 +288,9 @@ const tests = {
     async 'the server answers what was sent before its input ended'() {
         const web = process.env.WEB_DISPLAY_TOOLS;
         if (!web) return 'skipped: set WEB_DISPLAY_TOOLS';
-        const r = spawnSync('node', [path.join(__dirname, 'old-names-server.js'), web, '{}'], { input: Buffer.from([...encodeFrame(1, 0xdd, [1, 2, 1, 1, 0xe8, 3, 0xd0, 7, 0xb8, 0xb, 0xa0, 0xf]), 0xf5, ...encodeFrame(2, 0xd2, [])]), timeout: 30000 });
+        const r = spawnSync('node', [path.join(__dirname, 'old-names-server.js'), web, '{}'], { input: Buffer.from([...encodeFrame(1, 0xdd, [1, 2, 1, 1, 0xe8, 3, 0xd0, 7, 0xb8, 0xb, 0xa0, 0xf]), 0xf5, ...encodeFrame(2, 0xd2, []), 0xf5, 0xf6]), timeout: 30000 });
         assert.strictEqual(r.status, 0, String(r.stderr));
-        const f = frameAt(r.stdout, 0); // a stored table takes 0.4 s; the stray marker behind it 0.25 s
+        const f = frameAt(r.stdout, 0); // a stored table takes 0.4 s
         assert.deepStrictEqual([r.status, f.cmd, frameAt(r.stdout, f.end).cmd], [0, 0xdd, 0xd2]);
     }
 };

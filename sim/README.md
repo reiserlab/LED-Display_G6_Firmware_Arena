@@ -4,8 +4,9 @@ The firmware's own command code (16 files of `src/`, build `arena-10-10-v2`), wi
 No firmware file is edited. One source, two builds: a program for Python and the firmware tests, and a WebAssembly
 file for the web page. **This is a trial.**
 
-It speaks the command frame of 2026-12-31 (`F5`, length, request number, opcode, body, CRC-16), because the firmware
-does. `test_frame.py` compares the firmware's parser with the spec.
+It speaks the command frame, version 2 of 2026-12-31 (`F5`, length, request number, opcode, body, CRC-16; behind the
+marker `F5` is sent as `F6 01` and `F6` as `F6 02`), because the firmware does. `test_frame.py` compares the firmware's
+parser with the spec.
 
     python3 sim/build.py native             # Mac: needs clang++
     python3 sim/build.py web --emcc PATH    # needs Emscripten (tried with 7.0.5)
@@ -53,7 +54,7 @@ Without a settings file nothing is connected: no panel answers, and the inputs s
 | `arena_sim.cpp` | The stand-ins, the start-up and main loop, the software serial port, the functions both builds offer |
 | `world.txt`, `world.cpp`, `world.h` | The settings file with every setting explained; the panel model, cables and supply behind it |
 | `stub/` | Headers in place of the Teensy core, SD, SPI, Wire, EEPROM and Ethernet libraries |
-| `build.py` | The builds. Copies of two files get five expressions replaced: fixed Teensy addresses, and the reset loop |
+| `build.py` | The builds. Copies of two files get six expressions replaced: fixed Teensy addresses, the reset loop, and one function that the simulator asks too |
 | `sim_port.py` | Starts the program and gives its port to a command, or to a Python `with` block |
 | `test_sim.py`, `test_world.py` | Tests of the simulator itself, with expected replies: `pytest sim/test_sim.py sim/test_world.py` |
 | `frame.py`, `test_frame.py` | The frame and its reading rules, written from the text of the spec; the firmware's parser and file commands against them and against the spec's vectors (`tests/data/host_link_vectors.json`): `pytest sim/test_frame.py` |
@@ -73,7 +74,7 @@ Without a settings file nothing is connected: no panel answers, and the inputs s
 - **Supply current** is computed from that light, and with a fixed number of mA for an LED held on in an LED scan.
   The numbers in `world.txt` are examples, not measurements. The Qwiic bus is empty.
 - **The web page does not read `world.txt`.** `arena-sim-page.js` turns the older simulator's options into the same lines.
-- **A web page that does not read** never stops the controller: its stream takes every reply. With `--port` it does stop, as USB would.
+- **A web page that does not read** never stops the controller: its stream takes every reply. With `--port` it does stop, as USB would, and drops a reply after 1 s.
 - **SD and SPI take no time.** The simulator cannot prove timing.
 - **USB-C power** always reports a 5 V, 5 A contract. **CPU load and watchdog** are not modeled. The feature list (0xC2) still names them.
 - **After a reset (0x01) the controller stays silent.** `tests/test_panel_inventory.py` restarts it and cannot run.
@@ -87,20 +88,26 @@ Without a settings file nothing is connected: no panel answers, and the inputs s
 does the second, for recordings from before the command frame. Its card files come from the recording, so file blocks
 agreed by construction; 0x8C has other arguments since the frame.
 
-## Results on the command frame (2026-12-31, firmware `257a88e`, format 1a)
+## Results on the command frame, version 2 (2026-12-31, firmware `84402ff`)
 
-All on the simulator. The format may still change.
+All on the simulator, none on a controller.
 
 | Check | Result |
 |---|---|
-| `pytest sim` (parser, vectors, files, panels, cables) | 121 passed |
-| Broken traffic (cut, split, damaged frames, noise): firmware against `frame.py` | 2,000 sequences (`FRAME_SEEDS=50 pytest sim/test_frame.py -k broken`), none differs |
-| `node sim/test-page.js` | 19 passed (one needs `WEB_DISPLAY_TOOLS`) |
+| `pytest sim` (parser, vectors, files, panels, cables), with `FRAME_SEEDS=50` | 201 passed |
+| of these, broken traffic (cut, split, damaged frames, noise): firmware against `frame.py`, commands run and link counters | 2,000 sequences, none differs |
+| `node sim/test-page.js` | 27 passed (one needs `WEB_DISPLAY_TOOLS`) |
 | Native, WebAssembly and memory-checked builds on five command lists, without and with `world.txt` | same bytes, no memory error |
-| The firmware's own controller tests, unchanged, with `world.txt` and the switches below | 493 passed, 6 failed, 27 skipped (56 files) |
+| The firmware's own controller tests, unchanged, with `world.txt` and the switches below, two runs | 498 and 497 passed, 6 and 7 failed, 27 skipped (56 files) |
 
-The 6 failures come from the simulator or its settings: 3 the CPU load or the watchdog, 1 a card read that takes time,
-2 in `test_stream_trigger.py`, which sends frames for 4 rows (both pass with `--rows 4`).
+6 failures come from the simulator or its settings: 3 the CPU load or the watchdog, 1 a card read that takes time,
+2 in `test_stream_trigger.py`, which sends frames for 4 rows (both pass with `--rows 4`). The 7th, in one run, is a PWM
+frequency of 970 instead of 1000 Hz: the simulator's clock stands still when the computer holds it up.
+
+**The simulator does not show:** a restart (a commit sent again after one), a reply that comes later from the Qwiic bus, debug text
+(the build has none), and the exact edge of the 1 s and the 30 s (tested some ms on either side).
+
+A page that writes a new command from inside each `onData`, without end, blocks its own event loop.
 
 ## Results before the command frame (2026-12-31, `6fafa9e`)
 

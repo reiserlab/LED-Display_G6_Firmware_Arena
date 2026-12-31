@@ -1,66 +1,78 @@
-"""The command frame (spec version 1a of 2026-12-31), written from the text of the spec and not
-from the firmware or a host library, so that it can disagree with them.
+"""The command frame (wire format version 2 of 2026-12-31), written from the text of the spec and
+not from the firmware or a host library, so that it can disagree with them.
 
     F5 | length u16 | request number | opcode | body | CRC-16/CCITT-FALSE, all little-endian
+
+Behind the marker F5 is sent as F6 01 and F6 as F6 02; length and check sum are counted before that.
 """
 import binascii
 
-MARKER = 0xF5
+MARKER, ESCAPE = 0xF5, 0xF6
 LARGEST_COMMAND, LARGEST_REPLY = 8125, 4110      # of the length: opcode + body
-GIVE_UP_MS = 250
+
+
+def escaped(core):
+    out = bytearray()
+    for b in core:
+        out += bytes([ESCAPE, b - MARKER + 1]) if b in (MARKER, ESCAPE) else bytes([b])
+    return bytes(out)
 
 
 def frame(request, opcode, body=b''):
     core = (1 + len(body)).to_bytes(2, 'little') + bytes([request, opcode]) + bytes(body)
-    return bytes([MARKER]) + core + binascii.crc_hqx(core, 0xFFFF).to_bytes(2, 'little')
+    return bytes([MARKER]) + escaped(core + binascii.crc_hqx(core, 0xFFFF).to_bytes(2, 'little'))
 
 
 class Reader:
-    """Rules 1 to 4 and 6 of section 4. Every byte keeps the time at which it was read, because
-    the waiting time of a start counts from its own marker. Rule 5 (a main loop that is held up)
-    is not here."""
+    """Section 4: byte by byte, no time. Counts as section 8 says: `bad` (check sum, length or
+    escape wrong), `unfinished` (ended by the next F5), `dropped` (all bytes of no good frame)."""
 
-    def __init__(self, largest=LARGEST_COMMAND, give_up_ms=GIVE_UP_MS):
-        self.largest, self.give_up_ms = largest, give_up_ms
-        self.buf, self.at = bytearray(), []
-        self.dropped = bytearray()               # bytes outside frames
-        self.tail = False                        # rule 6: the F5 in front ended a good frame
+    def __init__(self, largest=LARGEST_COMMAND):
+        self.largest = largest
+        self.core = None                         # None: outside a frame
+        self.escape, self.raw = False, 0         # raw: bytes of this frame as received
+        self.bad = self.unfinished = self.dropped = 0
 
-    def _drop(self, n):
-        self.dropped += self.buf[:n]
-        del self.buf[:n], self.at[:n]
+    def _drop(self):
+        self.dropped += self.raw
+        self.core, self.escape, self.raw = None, False, 0
 
-    def read(self, data=b'', now=0):
-        """The frames that are whole now, as (request, opcode, body)."""
-        self.buf += data
-        self.at += [now] * len(data)
+    def read(self, data):
+        """The frames that these bytes complete, as (request, opcode, body)."""
         found = []
-        while True:
-            if self.tail:
-                follows = self.buf[1:2]
-                if not follows and now - self.at[0] <= self.give_up_ms:
-                    return found
-                self.tail = False
-                if not follows or follows[0] == MARKER:
-                    del self.buf[0], self.at[0]  # it was only the end of that frame
-            i = self.buf.find(MARKER)
-            if i < 0:
-                self._drop(len(self.buf))
-                return found
-            self._drop(i)
-            n = int.from_bytes(self.buf[1:3], 'little') if len(self.buf) >= 3 else None
-            if n is not None and not 1 <= n <= self.largest:
-                self._drop(1)
-            elif n is not None and len(self.buf) >= n + 6:
-                whole = bytes(self.buf[:n + 6])
-                if frame(whole[3], whole[4], whole[5:-2]) == whole:
-                    found.append((whole[3], whole[4], whole[5:-2]))
-                    self.tail = whole[-1] == MARKER
-                    end = n + 6 - self.tail
-                    del self.buf[:end], self.at[:end]
+        for b in data:
+            if b == MARKER:                      # rule 1, before every other rule
+                if self.core is not None:
+                    self.unfinished += 1
+                    self._drop()
+                self.core, self.raw = bytearray(), 1
+                continue
+            if self.core is None:
+                self.dropped += 1
+                continue
+            self.raw += 1
+            if self.escape:                      # rule 2
+                if b not in (1, 2):
+                    self.bad += 1
+                    self._drop()
+                    continue
+                b, self.escape = MARKER + b - 1, False
+            elif b == ESCAPE:
+                self.escape = True
+                continue
+            self.core.append(b)
+            if len(self.core) < 2:
+                continue
+            n = int.from_bytes(self.core[:2], 'little')       # rule 3
+            if not 1 <= n <= self.largest:
+                self.bad += 1
+                self._drop()
+            elif len(self.core) == n + 5:
+                core, crc = self.core[:-2], self.core[-2:]
+                if binascii.crc_hqx(bytes(core), 0xFFFF) == int.from_bytes(crc, 'little'):
+                    found.append((core[2], core[3], bytes(core[4:])))
+                    self.core, self.raw = None, 0
                 else:
-                    self._drop(1)
-            elif now - self.at[0] > self.give_up_ms:
-                self._drop(1)
-            else:
-                return found
+                    self.bad += 1
+                    self._drop()
+        return found

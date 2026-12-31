@@ -7,7 +7,7 @@
     python3 sim/build.py asan            -> sim/build/arena-sim-asan (finds memory errors)
 
 No firmware file is edited. Two files use fixed addresses of the Teensy's memory, so the
-build compiles copies of them with five expressions replaced (PATCHES), and stops if one
+build compiles copies of them with six expressions replaced (PATCHES), and stops if one
 of the expressions is no longer there.
 """
 import argparse, contextlib, io, os, runpy, subprocess, sys
@@ -32,7 +32,9 @@ PATCHES = {
         ('reinterpret_cast<uint8_t *>(kRingBase + kHeaderSize)', 'sim_ring + kHeaderSize'),
         ('(uint32_t)__brkval', '(uint32_t)(uintptr_t)__brkval'),
     ],
-    'CommandProcessor': [   # no crash is recorded
+    'CommandProcessor': [
+        ('static bool runsDuringUpload(', 'bool runsDuringUpload('),   # sim_command() asks it too
+        # no crash is recorded
         ('memcpy(payload, reinterpret_cast<const void *>(Health::crashreport_addr), sizeof(payload));',
          'memset(payload, 0, sizeof(payload));'),
         # The reset command ends in an endless loop until the chip restarts.

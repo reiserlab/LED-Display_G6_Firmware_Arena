@@ -412,6 +412,12 @@ REACH(RunBinary, void (CommandProcessor::*type)(const ParsedCommand &), &Command
 REACH(RunStream, void (CommandProcessor::*type)(const ParsedCommand &), &CommandProcessor::handleStreamCommand)
 REACH(RunChunk, void (CommandProcessor::*type)(const ParsedCommand &), &CommandProcessor::handleUploadChunk)
 REACH(StopScan, void (CommandProcessor::*type)(const ParsedCommand &), &CommandProcessor::stopLedScanFor)
+REACH(Upload, FileUpload CommandProcessor::*type, &CommandProcessor::upload_)
+REACH(Frames, FrameLink::Parser SerialManager::*type, &SerialManager::frames_)
+REACH(UsbLen, size_t SerialManager::*type, &SerialManager::usb_len_)
+REACH(UsbAt, size_t SerialManager::*type, &SerialManager::usb_at_)
+REACH(FrameLen, size_t FrameLink::Parser::*type, &FrameLink::Parser::len_)
+bool runsDuringUpload(uint8_t cmd);          // of CommandProcessor.cpp; build.py takes the `static` away
 
 // Behind the firmware's own parser: a log of the commands it accepted (sim_log()), and a Stop
 // that is refused on request (`stop-fault SKIP REFUSE`).
@@ -419,7 +425,6 @@ static bool log_on = false;
 static std::deque<uint8_t> log_;             // each: request number, opcode, body length u16, body
 static int stop_skip = 0, stop_refuse = 0;
 static bool settled = false;                 // the last pass found no input, no whole frame and no waiting reply
-static uint32_t quiet_ms = 0;                // the parser's time since the last byte came in, as FrameLink::Parser counts it
 static bool refuseStop(uint8_t opcode) {
   if (opcode != AC::STOP_DISPLAY_CMD) return false;
   if (stop_skip > 0) { --stop_skip; return false; }
@@ -429,20 +434,16 @@ static bool refuseStop(uint8_t opcode) {
 }
 static void takeCommand() {                  // serviceUsb(), processCommand()
   SerialManager &usb = arena->serial;
-  static uint32_t last_ms = 0;
   const size_t had = Serial.rx.size();
   usb.serviceUsb();
-  const uint32_t ms = millis();
-  settled = had == 0 && !usb.hasCommand() && usb.lastResponseStatus() == 0xFF;
-  if (Serial.rx.size() < had) quiet_ms = 0;
-  else if (settled) quiet_ms += std::min<uint32_t>(ms - last_ms, FrameLink::kPassMaxMs);
-  last_ms = ms;
+  settled = had == 0 && !usb.hasCommand() && usb.lastResponseStatus() == 0xFF && usb.*reach(UsbAt()) == usb.*reach(UsbLen());
   if (!usb.hasCommand()) return;
   const ParsedCommand c = usb.command();
   const std::vector<uint8_t> body(c.body, c.body + (log_on ? c.body_len : 0));
   const uint32_t before = usb.framesRun() + usb.refused();
   const bool refuse = !usb.commandTooLong() && refuseStop(c.cmd);
   if (refuse) {
+    DioPair::hostActivity();
     usb.startCommand();
     usb.sendResponse(c.cmd, 1, "refused");
     usb.commandConsumed();
@@ -558,12 +559,12 @@ API uint32_t sim_millis() { return (uint32_t)(now_us / 1000); }
 API double sim_us() { return (double)now_us; }
 // The commands accepted since the last call, in order; the first call starts the log.
 API uint32_t sim_log(uint8_t *out, uint32_t max) { log_on = true; return drain(log_, out, max); }
-// 2: all input was read, no command or reply waits, and no unfinished frame can be left.
-// 1: the same, but the start of a frame may still wait for its rest. 0: busy.
+// 2: all input was read, no command or reply waits, and there is no unfinished frame.
+// 1: the same, but the start of a frame waits for its rest. 0: busy. 3: it was reset and is silent.
 API uint32_t sim_quiet() {
-  if (sim_was_reset) return Serial.tx.empty() ? 2 : 0;
+  if (sim_was_reset) return Serial.tx.empty() ? 3 : 0;
   if (!settled || !Serial.rx.empty() || !Serial.tx.empty()) return 0;
-  return quiet_ms > FrameLink::kGiveUpMs + 1 ? 2 : 1;
+  return arena->serial.*reach(Frames()).*reach(FrameLen()) == 0 ? 2 : 1;
 }
 // Stops that `stop-fault` still lets pass (0) or refuses (1).
 API uint32_t sim_stop_left(uint32_t which) { return (uint32_t)(which ? stop_refuse : stop_skip); }
@@ -586,12 +587,13 @@ API uint32_t sim_command(const uint8_t *c, uint32_t n, uint8_t *out, uint32_t ma
   b.insert(b.end(), c, c + n);
   const bool large = c[0] == AC::STREAM_FRAME_CMD || c[0] == AC::UPLOAD_CHUNK_CMD, brief = !large && n <= AC::constants::short_command_byte_count_max;
   const ParsedCommand cmd = {c[0], b.data() + 2, (uint16_t)(n - 1), brief ? b.data() : nullptr, (uint16_t)(brief ? n + 1 : 0)};
+  DioPair::hostActivity();                   // first, also for a command that is refused
   if (!large && !brief) direct.sendResponse(c[0], 1, "Command too long");
+  else if ((arena->cmd.*reach(Upload())).open() && !runsDuringUpload(c[0])) direct.sendResponse(c[0], AC::constants::CE_UPLOAD_OPEN, "An upload is open: commit or cancel it first");
   else if (refuseStop(c[0])) direct.sendResponse(c[0], 1, "refused");
   else {
     CommandProcessor &p = arena->cmd;
     p.*reach(Source()) = &direct;
-    DioPair::hostActivity();
     (p.*reach(StopScan()))(cmd);
     (p.*(c[0] == AC::STREAM_FRAME_CMD ? reach(RunStream()) : large ? reach(RunChunk()) : reach(RunBinary())))(cmd);
     p.*reach(Source()) = nullptr;
@@ -622,15 +624,28 @@ static void readInto(std::vector<uint8_t> &b) {
   b.insert(b.end(), Serial.tx.begin(), Serial.tx.end());
   Serial.tx.clear();
 }
-// Where the reply starts in what the controller sent (whole good frames, the reply the last), or -1.
-static int replyAt(const std::vector<uint8_t> &b, uint8_t request, uint8_t opcode) {
-  int last = -1;
-  for (size_t at = 0, end; at + 7 <= b.size() && b[at] == FrameLink::kMarker; at = end) {
-    end = at + FrameLink::kOverhead + (b[at + 1] | b[at + 2] << 8);
-    if (end < at + 7 || end > b.size() || G6::crc16_ccitt_false(&b[at + 1], end - at - 3) != (b[end - 2] | b[end - 1] << 8)) return -1;
-    last = b[at + 3] == request && b[at + 4] == opcode ? (int)at : -1;
+// The frame of a command as it goes over the wire.
+static std::vector<uint8_t> wireFrame(uint8_t request, uint8_t opcode, const uint8_t *args, size_t n) {
+  std::vector<uint8_t> f(FrameLink::kBodyAt + n + 2), out(2 * f.size());
+  std::copy_n(args, n, f.begin() + FrameLink::kBodyAt);
+  size_t at = 0;
+  out.resize(FrameLink::escape(f.data(), FrameLink::seal(f.data(), request, opcode, n), at, out.data(), out.size()));
+  return out;
+}
+// The reply, when it is the last of what the controller sent. `alone`: nothing came before it.
+static bool findReply(const std::vector<uint8_t> &b, uint8_t request, uint8_t opcode, std::vector<uint8_t> &body, bool &alone) {
+  static uint8_t room[AC::constants::reply_payload_byte_count_max + 2 + FrameLink::kOverhead];
+  FrameLink::Parser p(room, sizeof room - FrameLink::kOverhead);
+  bool found = false;
+  int frames = 0;
+  for (size_t at = 0; at < b.size();) {
+    at += p.feed(b.data() + at, b.size() - at);
+    found = p.ready() && p.request() == request && p.opcode() == opcode;
+    if (found) body.assign(p.body(), p.body() + p.bodyLen());
+    if (p.ready()) { ++frames; p.release(); }
   }
-  return last;
+  alone = frames == 1 && p.counters.dropped == 0;
+  return found;
 }
 //   0C 08 02 ...     one command: length, opcode, arguments. It goes out in a command frame, and time
 //                    runs until the reply, at most 20 ms. Printed: length (low byte), status, opcode,
@@ -676,15 +691,15 @@ API const char *sim_line(const char *text) {
     // The retired commands 85 and E0 began with their opcode: an argument must not be taken for one.
     if (!hexBytes(is, c) || c.size() < 2 || c[0] != c.size() - 1) return (out = "error: not a command (length, opcode, arguments): " + line).c_str();
     request = request % 255 + 1;
-    std::vector<uint8_t> f(c.size() - 2 + FrameLink::kBodyAt + 2);
-    std::copy(c.begin() + 2, c.end(), f.begin() + FrameLink::kBodyAt);
-    sim_write(f.data(), (uint32_t)FrameLink::seal(f.data(), request, c[1], c.size() - 2));
+    const std::vector<uint8_t> f = wireFrame(request, c[1], c.data() + 2, c.size() - 2);
+    sim_write(f.data(), (uint32_t)f.size());
     readInto(rx);
-    for (int ms = 0; ms < 20 && replyAt(rx, request, c[1]) < 0; ++ms) { sim_step(1000); readInto(rx); }
-    if (replyAt(rx, request, c[1]) == 0) {   // the reply alone, without its frame
-      std::vector<uint8_t> r = {(uint8_t)(rx.size() - FrameLink::kOverhead), rx[5], rx[4]};
-      r.insert(r.end(), rx.begin() + 6, rx.end() - 2);
-      rx = r;
+    std::vector<uint8_t> r;                  // status, payload
+    bool alone = false, found = findReply(rx, request, c[1], r, alone);
+    for (int ms = 0; ms < 20 && !found; ++ms) { sim_step(1000); readInto(rx); found = findReply(rx, request, c[1], r, alone); }
+    if (found && alone && !r.empty()) {      // without its frame
+      rx = {(uint8_t)(r.size() + 1), r[0], c[1]};
+      rx.insert(rx.end(), r.begin() + 1, r.end());
     }
   }
   out = "<";
@@ -707,6 +722,7 @@ int simUsbRoom() { return usbRoom(); }
 // ---- live mode: a pseudo-terminal -----------------------------------------------
 
 static int pty = -1;
+constexpr size_t kUsbAhead = 4096;           // bytes that the USB buffers take while the firmware reads none
 static void usbFlush() {
   uint8_t b[1024];
   while (!Serial.tx.empty()) {
@@ -718,9 +734,9 @@ static void usbFlush() {
   }
 }
 void simUsbPoll() {
-  if (!live) return;
-  uint8_t b[4096];
-  const ssize_t n = ::read(pty, b, sizeof b);
+  uint8_t b[kUsbAhead];
+  if (!live || Serial.rx.size() >= kUsbAhead) return;
+  const ssize_t n = ::read(pty, b, kUsbAhead - Serial.rx.size());
   if (n > 0) Serial.rx.insert(Serial.rx.end(), b, b + n);
 }
 int simUsbRoom() {
@@ -750,11 +766,13 @@ static int servePort() {
     loopOnce();
     millis();
     usbFlush();
+    simUsbPoll();
     fd_set in;
-    FD_ZERO(&in); FD_SET(pty, &in); FD_SET(0, &in);
+    FD_ZERO(&in); if (Serial.rx.size() < kUsbAhead) FD_SET(pty, &in); FD_SET(0, &in);
     fd_set out;                              // replies that the host has not taken yet
     FD_ZERO(&out); if (!Serial.tx.empty()) FD_SET(pty, &out);
-    timeval wait = {0, Serial.rx.empty() && realUs() < now_us + 100 ? 50 : 0};   // us
+    const bool waits = Serial.rx.empty() || arena->serial.lastResponseStatus() != 0xFF;   // for input, or for the host to read
+    timeval wait = {0, waits && realUs() < now_us + 100 ? 50 : 0};   // us
     // The standard input takes settings while the controller runs, one a line, and "state".
     static std::string line;
     char c = 0;

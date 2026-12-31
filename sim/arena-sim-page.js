@@ -8,8 +8,8 @@
  * (world.txt). `ctl.untranslated` lists the options that ask for something this simulator
  * cannot be: other firmware, or another board.
  *
- * The line speaks the command frame of 2026-12-31 (F5, length, request number, opcode, body,
- * CRC-16). What the page writes goes to the firmware as it is. The log of the requests and the
+ * The line speaks the command frame, version 2 of 2026-12-31 (F5, length, request number, opcode,
+ * body, CRC-16; behind the marker F5 is sent as F6 01 and F6 as F6 02). What the page writes goes to the firmware as it is. The log of the requests and the
  * refused Stop come from behind the firmware's own parser (sim_log(), `stop-fault`); the faults of
  * a reply are made here, on the reply.
  * A page that does not read never stops this controller: the page's stream takes every reply.
@@ -30,8 +30,8 @@
     const le16 = (b, i) => b[i] | (b[i + 1] << 8);
     const le32 = (b, i) => (le16(b, i) | (le16(b, i + 2) << 16)) >>> 0;
     const bytes16 = (v) => [v & 255, (v >> 8) & 255];
-    const MARKER = 0xf5;
-    const SPACE = 8192; // of the buffer between the two sides: more than the longest reply
+    const MARKER = 0xf5, ESCAPE = 0xf6;
+    const SPACE = 16384; // of the buffer between the two sides: more than the longest reply, every byte escaped
     const HEAD_START_MS = 15000; // past the panel checks after a start (3.5 s and about 9 s)
 
     function crc16(b, from, to) { // CRC-16/CCITT-FALSE
@@ -44,17 +44,36 @@
     }
     /** One frame. The body of a reply starts with its status. */
     function encodeFrame(number, cmd, body) {
-        const f = Uint8Array.from([MARKER, ...bytes16(body.length + 1), number, cmd, ...body, 0, 0]);
-        const crc = crc16(f, 1, f.length - 2);
-        f.set(bytes16(crc), f.length - 2);
-        return f;
+        const core = Uint8Array.from([...bytes16(body.length + 1), number, cmd, ...body]); // bytes first: -11 is F5 too
+        const out = [MARKER];
+        for (const b of [...core, ...bytes16(crc16(core, 0, core.length))]) {
+            if (b === MARKER || b === ESCAPE) out.push(ESCAPE, b - MARKER + 1); else out.push(b);
+        }
+        return Uint8Array.from(out);
     }
-    /** The frame that starts at byte `at`: {number, cmd, body, end}, or null. */
+    const LARGEST_REPLY = 4110; // status and payload, and the opcode
+    /** The controller's frame that starts at byte `at`: {number, cmd, body, end}. null: its end is not there yet; false: it is none. */
     function frameAt(b, at) {
-        if (b[at] !== MARKER || b.length < at + 7) return null;
-        const end = at + 6 + le16(b, at + 1);
-        if (end < at + 7 || end > b.length || crc16(b, at + 1, end - 2) !== le16(b, end - 2)) return null;
-        return { number: b[at + 3], cmd: b[at + 4], body: b.slice(at + 5, end - 2), end };
+        if (at >= b.length) return null;
+        if (b[at] !== MARKER) return false;
+        const core = [];
+        let end = at + 1;
+        while (core.length < 2 || core.length < le16(core, 0) + 5) {
+            if (end >= b.length) return null;
+            let v = b[end++];
+            if (v === MARKER) return false;
+            if (v === ESCAPE) {
+                if (end >= b.length) return null;
+                v = b[end++];
+                if (v !== 1 && v !== 2) return false;
+                v += MARKER - 1;
+            }
+            core.push(v);
+            if (core.length === 2 && (le16(core, 0) < 1 || le16(core, 0) > LARGEST_REPLY)) return false;
+        }
+        const n = core.length - 2;
+        if (crc16(core, 0, n) !== le16(core, n)) return false;
+        return { number: core[2], cmd: core[3], body: Uint8Array.from(core.slice(4, n)), end };
     }
     // The layout before the frame, for handle().
     function fromOld(b) {
@@ -110,6 +129,7 @@
         const ctl = { patterns: o.patterns || [], untranslated: set.untranslated, m: null, onData: null };
         let m, buf, start, from = 0; // real ms and virtual us at which the two clocks were set equal
         let pending = []; // commands the firmware accepted, with no reply yet: {number, cmd, body}
+        let part = new Uint8Array(0); // the start of a reply: a large one leaves the controller in pieces
 
         function put(bytes) {
             const at = m._malloc(bytes.length || 1);
@@ -125,7 +145,16 @@
         function step(us) {
             m._sim_step(us); // a pass of the main loop may end a little later
         }
-        const send = (bytes) => { if (bytes.length && ctl.onData) ctl.onData(bytes); };
+        // The page may write from inside its onData: the replies go out in their order, after the
+        // bookkeeping of all of them.
+        const outbox = [];
+        let sending = false;
+        const send = (bytes) => { if (bytes.length) outbox.push(bytes); };
+        function deliver() {
+            if (sending) return;
+            sending = true;
+            try { while (outbox.length) { const b = outbox.shift(); if (ctl.onData) ctl.onData(b); } } finally { sending = false; }
+        }
         function read(from) {
             const parts = [];
             for (let n; (n = from(buf, SPACE)) > 0; ) parts.push(m.HEAPU8.slice(buf, buf + n));
@@ -136,7 +165,8 @@
         // The commands the firmware accepted, then what it sent. It sends whole frames, one reply
         // at a time, in the order of the commands.
         function take() {
-            const log = read(m._sim_log), out = read(m._sim_read);
+            const log = read(m._sim_log), out = Uint8Array.from([...part, ...read(m._sim_read)]);
+            part = new Uint8Array(0);
             for (let at = 0; at < log.length; at += 4 + le16(log, at + 2)) {
                 const c = { number: log[at], cmd: log[at + 1], body: log.slice(at + 4, at + 4 + le16(log, at + 2)) };
                 seen.log.push(c.cmd);
@@ -144,12 +174,15 @@
             }
             for (let at = 0, f; at < out.length; at = f.end) {
                 f = frameAt(out, at);
-                if (!f) throw new Error('the controller sent no whole frame');
+                if (f === false) throw new Error('the controller sent bytes that are no frame');
+                if (!f) { part = out.slice(at); break; }
                 const i = pending.findIndex((c) => c.number === f.number && c.cmd === f.cmd);
                 if (i < 0) { send(out.slice(at, f.end)); continue; }
                 const [request] = pending.splice(0, i + 1).slice(-1); // the ones before it got no reply
                 wireOut(f, request);
             }
+            if (m._sim_quiet() === 3) { pending = []; part = new Uint8Array(0); } // a reset: no more replies
+            deliver();
         }
         // Virtual time follows real time; at most 200 ms at once after a pause.
         function run() {
@@ -168,6 +201,7 @@
             const { cmd, body } = fromOld(Uint8Array.from(request));
             run();
             for (let i = 0; i < 20000 && !m._sim_quiet(); i++) { step(100); take(); } // the whole frames that the page wrote come first
+            if (!m._sim_quiet()) throw new Error('handle(): the commands written before are not done');
             const reply = command(cmd, body);
             if (!reply.length || onReply(cmd, body, reply) === null) return new Uint8Array(0);
             return Uint8Array.from([(reply.length + 1) & 255, reply[0], cmd, ...reply.subarray(1)]);
@@ -237,8 +271,9 @@
             step(100);
             take();
         };
-        /** True when every command has its reply, no unfinished input waits, and the two clocks agree. */
-        ctl.idle = () => !pending.length && !late && m._sim_quiet() === 2 && now() - start >= (m._sim_us() - from) / 1000;
+        /** True when every command has its reply, no unfinished input waits, and the two clocks agree.
+         *  `ended`: no more input comes, so the start of a frame does not count. */
+        ctl.idle = (ended) => !pending.length && !late && !part.length && !outbox.length && m._sim_quiet() >= (ended ? 1 : 2) && now() - start >= (m._sim_us() - from) / 1000;
 
         // ---- the older simulator's view of the controller ----
         const world = () => JSON.parse(m.UTF8ToString(m._sim_state()));

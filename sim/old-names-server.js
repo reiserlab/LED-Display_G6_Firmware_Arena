@@ -40,7 +40,7 @@ process.stdin.on('end', () => {
     const ended = Date.now(); // the replies under way come first
     setInterval(() => {
         const quiet = Date.now() - Math.max(last, ended);
-        if (ctl.m && ctl.onData && ctl.idle() ? quiet > 50 : quiet > 5000) process.stdout.end(() => process.exit(ctl.m && ctl.idle() ? 0 : 1));
+        if (ctl.m && ctl.onData && ctl.idle(true) ? quiet > 50 : quiet > 5000) process.stdout.end(() => process.exit(ctl.m && ctl.idle(true) ? 0 : 1));
     }, 20);
 });
 ctl.ready.then(() => {

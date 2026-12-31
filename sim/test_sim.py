@@ -32,7 +32,7 @@ class Host:
         _, opcode, *args = bytes.fromhex(text)
         self.request = self.request % 255 + 1
         os.write(self.fd, frame(self.request, opcode, args))
-        replies, end = Reader(LARGEST_REPLY, give_up_ms=1e9), time.monotonic() + wait
+        replies, end = Reader(LARGEST_REPLY), time.monotonic() + wait
         while time.monotonic() < end:
             try:
                 got = replies.read(os.read(self.fd, 4096))
