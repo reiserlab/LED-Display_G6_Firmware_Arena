@@ -89,16 +89,24 @@ board; USB-C PD at start-up has two unsolved power faults (`platformio.ini` name
 identity sweep at start-up needs panel firmware with the v3 query (an older panel shows the
 PE04 glyph).
 
-When the arena_10-10 v2 has no USB-C PD contract, read the trace of the last PD start:
+When the arena_10-10 v2 has no USB-C PD contract, read the trace of the last PD start with the
+tool of the same checkout as the firmware:
 `pixi run python bench-10-10-v2/power_input.py <port> trace` (`0x9B` form 3, up to 30 entries;
-the entry kinds are listed in `src/PowerInput.cpp`). It begins with the time of the PD start
-and then what the two CC lines read; an I2C error in between has its own line, and a CC line
-that could not be read says "not read". "none" on both means that no USB-C source showed
-itself: PD is then not started, and the arena runs on what the input gives without it. The
-state "off" after the messages means that the start was given up without a contract. With PD
-off, a change of the CC line is seen up to 0.5 s after it happened. When there were more
-events than fit, the last line says how many are missing and the state at the last of them.
-Read the trace before you turn PD on by hand: a new start clears it.
+the entry kinds are listed in `src/PowerInput.cpp`). Read it before you turn PD on by hand: a
+new start clears it.
+
+- It begins with the time of the PD start and what the two CC lines read. An I2C error in
+  between has its own line. With no "PD start" line the PD chip did not answer at all (`status`
+  then says ABSENT).
+- "none" on both CC lines: no USB-C source showed itself. PD is not started, and the arena runs
+  on what the input gives without it. "not read" on a line: three tries failed; PD starts only
+  if the other line shows a source.
+- The state "off": PD was turned off. At start-up that is the end of a start without a contract,
+  after 1.5 s, or sooner when the state before it says why; later it was a command.
+- With PD off, each CC line that comes or goes has its own line, nominally within 0.5 s; a
+  blocking step, such as the panel scan after start-up, makes it later.
+- When there were more events than fit, the last line says how many are missing, and the state
+  at the last of them.
 
 Retired on 2026-12-30 (the environments and tasks only; the source behind their flags is
 still there): the blocking builds, the `DEBUG_SERIAL` builds, arena_12-18, G6_2x10, and the

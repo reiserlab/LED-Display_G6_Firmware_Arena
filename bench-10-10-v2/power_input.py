@@ -100,7 +100,8 @@ def trace_lines(d):
             up = a | b << 8 | c << 16
             txt = f"{'at least ' if up == 0xFFFFFF else ''}{up / 1000:.3f} s after the controller started"
         elif kind == 7:
-            txt = f"CC1 {_cc(a)}, CC2 {_cc(b)}, input voltage {'not read' if c == 0xFF else 'yes' if c else 'no'}"
+            lines = ", ".join(f"CC{n} {_cc(v)}" for n, v in ((1, a), (2, b)) if v != 0xFE)   # 0xFE: not this line's turn
+            txt = f"{lines}, input voltage {'not read' if c == 0xFF else 'yes' if c else 'no'}"
         elif kind == 8:
             lost = a | b << 8
             txt = f"{'at least ' if lost == 0xFFFF else ''}{lost} later events not kept; state at the last one: {_name(STATES, c)}"
