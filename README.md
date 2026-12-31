@@ -91,10 +91,14 @@ PE04 glyph).
 
 When the arena_10-10 v2 has no USB-C PD contract, read the trace of the last PD start:
 `pixi run python bench-10-10-v2/power_input.py <port> trace` (`0x9B` form 3, up to 30 entries;
-the entry kinds are listed in `src/PowerInput.cpp`). Its first two entries say when PD was
-started and what the two CC lines read. "none" on both means that no USB-C source showed
-itself: PD is then not started, and the arena runs on what the input gives without it. Read
-the trace before you turn PD on or off by hand: a new start clears it.
+the entry kinds are listed in `src/PowerInput.cpp`). It begins with the time of the PD start
+and then what the two CC lines read; an I2C error in between has its own line, and a CC line
+that could not be read says "not read". "none" on both means that no USB-C source showed
+itself: PD is then not started, and the arena runs on what the input gives without it. The
+state "off" after the messages means that the start was given up without a contract. With PD
+off, a change of the CC line is seen up to 0.5 s after it happened. When there were more
+events than fit, the last line says how many are missing and the state at the last of them.
+Read the trace before you turn PD on by hand: a new start clears it.
 
 Retired on 2026-12-30 (the environments and tasks only; the source behind their flags is
 still there): the blocking builds, the `DEBUG_SERIAL` builds, arena_12-18, G6_2x10, and the

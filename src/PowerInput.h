@@ -146,8 +146,9 @@ uint8_t window(uint8_t *out);
 // Returns the length, 0 if the chip is absent or the read failed.
 uint8_t registers(uint8_t *out);
 
-// Bench trace: the first kTraceMax events after the last pdStart(). out[0] =
-// count, then 6 bytes each (see PowerInput.cpp). Needs kTraceBytesMax.
+// Bench trace: the first kTraceMax - 1 events after the last pdStart(); a last
+// entry then counts the later ones. out[0] = count of entries, then 6 bytes
+// each (see PowerInput.cpp). Needs kTraceBytesMax.
 constexpr uint8_t kTraceMax = 30;
 constexpr uint8_t kTraceBytesMax = 1 + kTraceMax * 6;
 uint8_t traceDump(uint8_t *out);

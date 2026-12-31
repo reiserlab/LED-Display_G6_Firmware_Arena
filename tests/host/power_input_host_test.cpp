@@ -37,12 +37,13 @@ void delay(uint32_t ms) { advance(ms * 1000); }
 #define INPUT_DISABLE 5
 inline void pinMode(uint8_t, uint8_t) {}
 inline bool digitalReadFast(uint8_t) { return true; }   // eFuse power-good
-struct CountedReg {   // counts the conversions the firmware starts
+struct CountedReg {   // counts the conversions the firmware starts: none, the metronome owns the converter
   uint32_t v = 0;
   int writes = 0;
   CountedReg &operator=(uint32_t x) { v = x; ++writes; return *this; }
 };
 static CountedReg ADC2_HC0;
+static int supply_reads = 0;   // supply current taken from the metronome
 #define ADC_HS_COCO0 1u
 static uint32_t ADC2_HS = ADC_HS_COCO0;   // a conversion is always finished
 static uint32_t ADC2_R0 = 600;
@@ -81,6 +82,7 @@ struct Chip {
   std::vector<uint8_t> tx;
   uint8_t source_cc = 2;      // the CC line the source's pull-up is on (0 = no source)
   int tx_fifo_writes = 0;
+  std::vector<uint8_t> sent;  // types of the messages that went out, in order (0x80 = with objects)
 
   Chip() {
     reg[0x01] = 0x91;   // DEVICE_ID
@@ -166,6 +168,7 @@ struct Chip {
     const uint8_t n = (hdr >> 12) & 7;
     CHECK(len == 2 + 4 * n);
     if (len != 2 + 4 * n) return;
+    sent.push_back((uint8_t)((hdr & 0x1F) | (n ? 0x80 : 0)));
     // The transmitter must be on the source's line, with the oscillator on: otherwise nothing
     // reaches the source and the chip reports the retries as failed.
     const bool on_line = (reg[0x03] & (source_cc == 1 ? 0x01 : 0x02)) && reg[0x0B] == 0x0F;
@@ -189,12 +192,15 @@ HostWire Wire;
 static uint8_t wire_addr = 0, wire_ptr = 0;
 static std::vector<uint8_t> wire_out;
 static std::deque<uint8_t> wire_in;
+static std::function<bool(uint8_t reg, bool write)> bus_fault;   // true = this transfer is not acknowledged
+static int faults = 0;
 void HostWire::beginTransmission(uint8_t addr) { wire_addr = addr; wire_out.clear(); }
 size_t HostWire::write(uint8_t b) { wire_out.push_back(b); return 1; }
 size_t HostWire::write(const uint8_t *buf, size_t len) { wire_out.insert(wire_out.end(), buf, buf + len); return len; }
 uint8_t HostWire::endTransmission(bool) {
   advance((uint32_t)(25 * (1 + wire_out.size())));
   if (wire_addr != 0x22 || wire_out.empty()) return 2;
+  if (bus_fault && bus_fault(wire_out[0], wire_out.size() > 1)) { ++faults; return 3; }
   wire_ptr = wire_out[0];
   if (wire_ptr == 0x43 && wire_out.size() > 1) ++chip.tx_fifo_writes;
   for (size_t i = 1; i < wire_out.size(); ++i) {
@@ -293,8 +299,8 @@ static void sourceHardReset() { if (source) ++source->hard_resets_from_sink; }
 // ---- the firmware ----
 #include "Metronome.h"
 namespace Metronome {
-bool running() { return false; }
-bool latestSupply(uint16_t &, uint32_t *, uint8_t *) { return false; }
+bool running() { return true; }   // setup() starts it before PD
+bool latestSupply(uint16_t &counts, uint32_t *, uint8_t *) { ++supply_reads; counts = 600; return true; }
 void supplyHold(bool) {}
 }  // namespace Metronome
 #include "PowerInput.cpp"
@@ -368,15 +374,18 @@ static void late_start_misses_a_source_that_stopped_offering() {
   CHECK(s.state == PowerInput::kPdOff && !(s.flags & PowerInput::kFlagPdOn) && !(s.flags & PowerInput::kFlagCaps));
   CHECK(s.messages == 0 && s.offers == 0 && s.contract_mv == 0 && s.contract_ma == 0);
   CHECK(s.failed == 0 && s.hard_resets == 0 && s.i2c_errors == 0 && s.cc == 2 && s.level == 3);
-  CHECK(chip.tx_fifo_writes == 2);                 // both openers went out, once each
+  CHECK(chip.tx_fifo_writes == 2);                 // both openers went out, once each, the mild one first
+  CHECK(chip.sent == (std::vector<uint8_t>{kGetSourceCap, kSoftReset}));
   CHECK(src.hard_resets_from_sink == 0);
   CHECK(!(chip.reg[0x03] & 0x04));                 // the automatic GoodCRC is off again
-  CHECK(ADC2_HC0.writes > 0);                      // the settle is service(): the supply current is read
+  CHECK(supply_reads > 0 && ADC2_HC0.writes == 0); // the settle is service(): the supply current is read
   // The trace says when the start was and what the CC lines showed.
   std::vector<TraceEntry> t = readTrace();
   const uint32_t started_ms = t.empty() ? 0 : (uint32_t)(t[0].a | (t[0].b << 8) | (t[0].c << 16));
   CHECK(t.size() >= 2 && t[0].kind == 6 && started_ms >= 4500 && started_ms <= 4505);
   CHECK(t.size() >= 2 && t[1].kind == 7 && t[1].a == 0 && t[1].b == 3 && t[1].c == 1);
+  // And it says that the start was given up.
+  CHECK(t.back().kind == 5 && t.back().a == PowerInput::kPdOff && t.back().ms >= 1500 && t.back().ms < 1520);
 }
 
 // The same source and the same late start, but the source keeps offering (as the RasTech
@@ -454,7 +463,7 @@ static void no_source_on_usb_c_costs_no_time() {
   CHECK(s.state == PowerInput::kPdOff && s.cc == 0 && !(s.flags & PowerInput::kFlagPdOn));
   std::vector<TraceEntry> t = readTrace();
   CHECK(t.size() == 2 && t[0].kind == 6 && t[1].kind == 7 && t[1].a == 0 && t[1].b == 0 && t[1].c == 1);
-  CHECK(ADC2_HC0.writes == 0);
+  CHECK(supply_reads == 0);
 }
 
 // A source whose pull-up is there at the start and goes away later (PD off by then): the
@@ -475,6 +484,102 @@ static void a_pull_up_that_goes_away_is_traced() {
   CHECK(t.back().ms >= 1500 && t.back().ms < 2600);
 }
 
+// A second start in the same run: the trace is of that start alone, also when it is refused.
+static void a_second_start_clears_the_trace() {
+  Source src;
+  source = &src;
+  src.state = Source::kStopped;
+  advance(400000);
+  CHECK(startAsSetupDoes(4500000) == nullptr);
+  CHECK(readTrace().size() > 3);
+  chip.source_cc = 0;
+  advance(500000);
+  const uint32_t second_ms = millis();
+  CHECK(PowerInput::pdStart(PowerInput::kDefaultMaxMa) != nullptr);
+  std::vector<TraceEntry> t = readTrace();
+  CHECK(t.size() == 2 && t[0].kind == 6 && t[1].kind == 7 && t[1].a == 0 && t[1].b == 0);
+  CHECK(t.size() == 2 && (uint32_t)(t[0].a | (t[0].b << 8) | (t[0].c << 16)) == second_ms);
+}
+
+// A source was on CC2 at begin() and is gone at the start, and the chip does not answer some
+// of the transfers of the measurement: the old level must not look like a measured one.
+static void unread_cc(const char *what) {
+  Source src;
+  source = &src;
+  src.state = Source::kStopped;
+  advance(3700000);
+  PowerInput::begin();
+  CHECK(readStatus().cc == 2 && readStatus().level == 3);
+  chip.source_cc = 0;
+  advance(800000);
+  const std::string w = what;
+  int status_reads = 0, selections = 0;
+  bus_fault = [&](uint8_t reg, bool write) {
+    if (reg == 0x40 && !write) { ++status_reads; return w == "all reads" || (w == "read of CC2" && status_reads == 2); }
+    if (reg == 0x02 && write) { ++selections; return w == "selection of CC2" && selections == 2; }
+    return false;
+  };
+  PowerInput::pdStart(PowerInput::kDefaultMaxMa);
+  bus_fault = nullptr;
+  std::vector<TraceEntry> t = readTrace();
+  size_t cc = 0, errors = 0;
+  while (cc < t.size() && t[cc].kind != 7) { errors += t[cc].kind == 1; ++cc; }
+  CHECK(t[0].kind == 6 && cc < t.size() && errors == (size_t)faults && errors == (w == "all reads" ? 2u : 1u));
+  if (cc < t.size()) {
+    CHECK(t[cc].b == 0xFF);
+    CHECK(w == "all reads" ? (t[cc].a == 0xFF && t[cc].c == 0xFF) : (t[cc].a == 0 && t[cc].c == 1));
+  }
+}
+static void a_cc_line_that_cannot_be_read_says_so() { unread_cc("read of CC2"); }
+static void a_cc_line_that_cannot_be_selected_says_so() { unread_cc("selection of CC2"); }
+static void no_cc_line_can_be_read() { unread_cc("all reads"); }
+
+// With PD off: a selection the chip did not take must not put one line's level on the other.
+static void a_lost_selection_with_pd_off_mixes_no_lines() {
+  chip.source_cc = 1;
+  advance(3700000);
+  PowerInput::begin();
+  CHECK(readStatus().cc == 1);
+  int n = 0;
+  bus_fault = [&](uint8_t reg, bool write) { return reg == 0x02 && write && ++n <= 2; };   // two in a row
+  for (int i = 0; i < 2000; ++i) { PowerInput::service(); advance(1000); CHECK(readStatus().cc == 1); }
+  CHECK(faults == 2);
+  chip.source_cc = 2;
+  for (int i = 0; i < 600; ++i) { PowerInput::service(); advance(1000); }
+  CHECK(readStatus().cc == 2);
+}
+
+// More events than the trace holds: the first 29 stay, the last entry counts the rest and has
+// the time and the state of the last one.
+static void a_full_trace_says_how_much_is_missing() {
+  Source src;
+  source = &src;
+  src.offer_end_us = 60000000;
+  at(250000, [&src] { src.offer(); });
+  advance(400000);
+  CHECK(startAsSetupDoes(4500000) == nullptr);
+  CHECK(PowerInput::contract());
+  const std::vector<TraceEntry> before = readTrace();
+  bus_fault = [](uint8_t, bool) { return true; };
+  for (int i = 0; i < 1000; ++i) { PowerInput::service(); advance(1000); }
+  bus_fault = nullptr;
+  std::vector<TraceEntry> t = readTrace();
+  CHECK(readStatus().state == PowerInput::kPdBusError);
+  CHECK(t.size() == 30 && t.back().kind == 8 && t.back().c == PowerInput::kPdBusError);
+  size_t bus_error_entries = 0;
+  for (size_t i = 0; i < t.size(); ++i) {
+    if (i < before.size()) CHECK(t[i].ms == before[i].ms && t[i].kind == before[i].kind);
+    bus_error_entries += t[i].kind == 5 && t[i].a == PowerInput::kPdBusError;
+  }
+  CHECK(bus_error_entries == 1);
+  CHECK(29u + t.back().a + 256u * t.back().b == before.size() + (size_t)faults + 1);   // + 1: the state entry
+  const uint16_t last_ms = t.back().ms;
+  for (int i = 0; i < 20; ++i) { PowerInput::service(); advance(1000); }   // the bus is back
+  t = readTrace();
+  CHECK(readStatus().state == PowerInput::kPdNoResponse);
+  CHECK(t.size() == 30 && t.back().kind == 8 && t.back().c == PowerInput::kPdNoResponse && t.back().ms >= last_ms);
+}
+
 int main(int argc, char **argv) {
   const std::string name = argc > 1 ? argv[1] : "";
   if (name == "late_start_misses_a_source_that_stopped_offering") late_start_misses_a_source_that_stopped_offering();
@@ -483,8 +588,20 @@ int main(int argc, char **argv) {
   else if (name == "restart_in_a_session_gets_the_contract_again") restart_in_a_session_gets_the_contract_again();
   else if (name == "no_source_on_usb_c_costs_no_time") no_source_on_usb_c_costs_no_time();
   else if (name == "a_pull_up_that_goes_away_is_traced") a_pull_up_that_goes_away_is_traced();
+  else if (name == "a_second_start_clears_the_trace") a_second_start_clears_the_trace();
+  else if (name == "a_cc_line_that_cannot_be_read_says_so") a_cc_line_that_cannot_be_read_says_so();
+  else if (name == "a_cc_line_that_cannot_be_selected_says_so") a_cc_line_that_cannot_be_selected_says_so();
+  else if (name == "no_cc_line_can_be_read") no_cc_line_can_be_read();
+  else if (name == "a_lost_selection_with_pd_off_mixes_no_lines") a_lost_selection_with_pd_off_mixes_no_lines();
+  else if (name == "a_full_trace_says_how_much_is_missing") a_full_trace_says_how_much_is_missing();
   else { std::printf("unknown scenario '%s'\n", name.c_str()); return 2; }
   if (failures) return 1;
+  if (argc > 2) {   // any second argument: the trace as the controller would send it, in hex
+    uint8_t b[PowerInput::kTraceBytesMax];
+    const uint8_t len = PowerInput::traceDump(b);
+    for (uint8_t i = 0; i < len; ++i) std::printf("%02x", b[i]);
+    std::printf("\n");
+  }
   std::printf("ok\n");
   return 0;
 }

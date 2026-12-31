@@ -9,6 +9,7 @@ The source in the test is a model, not a measurement of a supply: it offers ever
 answers as the PD specification says; in one scenario it stops offering after 3 s (19 offers;
 the specification allows a source to stop after 50, and the supply on the bench did not stop).
 It does not model a hard reset reaching the chip, or the time setup() does not poll the chip.
+The last tests give the traces of these runs to the bench tool (bench-10-10-v2/power_input.py).
 The bench record of 2026-12-31 is on the branch claude/usb-pd-negotiation-96f3e0 (f62455b,
 bench-10-10-v2/logs/pd-2026-12-31/), with the early start that was tried there.
 
@@ -18,6 +19,7 @@ Run:
     pixi run pytest tests/test_power_input_host.py
 """
 
+import importlib.util
 import re
 import shutil
 import subprocess
@@ -37,6 +39,12 @@ SCENARIOS = [
     "restart_in_a_session_gets_the_contract_again",
     "no_source_on_usb_c_costs_no_time",
     "a_pull_up_that_goes_away_is_traced",
+    "a_second_start_clears_the_trace",
+    "a_cc_line_that_cannot_be_read_says_so",
+    "a_cc_line_that_cannot_be_selected_says_so",
+    "no_cc_line_can_be_read",
+    "a_lost_selection_with_pd_off_mixes_no_lines",
+    "a_full_trace_says_how_much_is_missing",
 ]
 
 
@@ -60,6 +68,53 @@ def test_power_delivery_start_on_the_host(exe, scenario):
     # moves in the firmware's waits and I2C transfers, so a wait loop without either would hang.
     run = subprocess.run([str(exe), scenario], capture_output=True, text=True, timeout=60)
     assert run.returncode == 0 and run.stdout.strip() == "ok", run.stdout + run.stderr
+
+
+@pytest.fixture(scope="module")
+def tool():
+    spec = importlib.util.spec_from_file_location("power_input_tool", ROOT / "bench-10-10-v2" / "power_input.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _firmware_trace(exe, tool, scenario):
+    """The trace the firmware file made in this scenario, as the bench tool prints it."""
+    run = subprocess.run([str(exe), scenario, "trace"], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stdout + run.stderr
+    lines = tool.trace_lines(bytes.fromhex(run.stdout.split()[0]))
+    return [re.sub(r"^(>=)? *", "", s) for s in lines]
+
+
+def test_the_tool_reads_what_the_firmware_writes(exe, tool):
+    t = _firmware_trace(exe, tool, "late_start_misses_a_source_that_stopped_offering")
+    assert re.fullmatch(r"0 ms  PD start   4\.50\d s after the controller started", t[0])
+    assert t[1].endswith("CC lines   CC1 none, CC2 3 A, input voltage yes")
+    assert t[-1].endswith("state      off")
+    t = _firmware_trace(exe, tool, "no_source_on_usb_c_costs_no_time")
+    assert len(t) == 2 and t[1].endswith("CC1 none, CC2 none, input voltage yes")
+    t = _firmware_trace(exe, tool, "a_cc_line_that_cannot_be_read_says_so")
+    assert t[1].endswith("I2C error  reg 0x40 read")
+    assert t[2].endswith("CC1 none, CC2 not read, input voltage yes")
+    t = _firmware_trace(exe, tool, "no_cc_line_can_be_read")
+    assert any(s.endswith("CC1 not read, CC2 not read, input voltage not read") for s in t)
+    t = _firmware_trace(exe, tool, "a_full_trace_says_how_much_is_missing")
+    assert len(t) == 30
+    assert re.search(r"trace full +\d+ later events not kept; state at the last one: no_response$", t[-1])
+
+
+def test_the_tool_on_odd_traces(tool):
+    def lines(*entries):
+        return tool.trace_lines(bytes([len(entries)]) + b"".join(bytes(e) for e in entries))
+    assert tool.trace_lines(b"\x00") == []
+    assert lines((0xFF, 0xFF, 6, 0xFF, 0xFF, 0xFF)) == [">= 65535 ms  PD start   at least 16777.215 s after the controller started"]
+    assert lines((1, 0, 3, 0x61, 0x11, 255))[0].endswith("in state unknown (255)")
+    assert lines((1, 0, 5, 4, 0, 0))[0].endswith("state      contract")
+    assert lines((1, 0, 9, 4, 0, 0xAB))[0].endswith("9          04 00 AB")   # a kind the tool does not know
+    assert "at least 65535 later" in lines((1, 0, 8, 0xFF, 0xFF, 0))[0]
+    for bad in (b"", b"\x01", b"\x01\x00\x00\x05\x04\x00", b"\x00\x00"):
+        with pytest.raises(ValueError):
+            tool.trace_lines(bad)
 
 
 def test_every_scenario_of_the_host_program_is_run():
@@ -94,7 +149,12 @@ def test_setup_starts_power_delivery_as_its_last_step():
         assert body.count(once) == 1, once
     start = re.search(r"#ifdef POWER_INPUT_PD_AT_BOOT(.*?)#endif", body, flags=re.S)
     assert start and start.start() > at[-1]
-    for call in ("PowerInput::pdStart(", "PowerInput::serviceUntilSettled(1500);", "PowerInput::pdStop(true);"):
-        assert start.group(1).count(call) == 1 and body.count(call) == 1, call
-    assert start.group(1).count("Health::watchdogKick();") == 2
+    # Word for word: startAsSetupDoes() in the host program is a copy of this. PD goes off again
+    # only without a contract, and nothing else waits here.
+    assert " ".join(start.group(1).split()) == (
+        "if (PowerInput::pdStart(PowerInput::kDefaultMaxMa) == nullptr) { Health::watchdogKick(); "
+        "PowerInput::serviceUntilSettled(1500); if (!PowerInput::contract()) PowerInput::pdStop(true); "
+        "Health::watchdogKick(); }")
+    for call in ("PowerInput::pdStart(", "PowerInput::serviceUntilSettled(", "PowerInput::pdStop("):
+        assert body.count(call) == 1, call
     assert body[start.end():].strip() == "}"
