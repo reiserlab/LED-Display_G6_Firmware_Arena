@@ -82,6 +82,7 @@ struct Chip {
   std::vector<uint8_t> tx;
   uint8_t source_cc = 2;      // the CC line the source's pull-up is on (0 = no source)
   int tx_fifo_writes = 0;
+  int enables = 0;            // writes that turn the automatic GoodCRC or a transmitter on
   std::vector<uint8_t> sent;  // types of the messages that went out, in order (0x80 = with objects)
 
   Chip() {
@@ -133,6 +134,7 @@ struct Chip {
     return r < sizeof(reg) ? reg[r] : 0;
   }
   void write(uint8_t r, uint8_t v) {
+    enables += r == 0x03 && (v & 0x07);
     if (r == 0x43) {
       tx.push_back(v);
       // SOP1 SOP1 SOP1 SOP2 PACKSYM|n, n bytes, JAM_CRC EOP TXOFF TXON: the last token, by the
@@ -534,23 +536,28 @@ static void a_loss_before_an_i2c_fault_stays_in_the_trace() {
 }
 
 // A second start while the first still waits for the source, and the I2C bus is gone: the chip
-// goes on acknowledging, so PD must not be reported as off, and stopping works once the bus is back.
+// goes on acknowledging, so PD must not be reported as off. Once the bus is back the firmware
+// turns it off by itself, before anything else: also when a hard reset came in between, which
+// would otherwise turn the transmitter on again, on a line nobody knows.
 static void a_second_start_on_a_dead_bus_does_not_claim_off() {
   Source src;
   source = &src;
   src.state = Source::kStopped;
+  chip.source_cc = 1;
   advance(3700000);
   PowerInput::begin();
   CHECK(PowerInput::pdStart(PowerInput::kDefaultMaxMa) == nullptr);
   CHECK(chip.reg[0x03] & 0x04);                       // the automatic GoodCRC is on
   bus_fault = [](uint8_t, bool) { return true; };
   CHECK(PowerInput::pdStart(PowerInput::kDefaultMaxMa) != nullptr);
-  CHECK((chip.reg[0x03] & 0x04) && readStatus().state == PowerInput::kPdBusError);
-  bus_fault = nullptr;
   for (int i = 0; i < 100; ++i) { PowerInput::service(); advance(1000); }
-  CHECK(readStatus().state != PowerInput::kPdOff);
-  CHECK(PowerInput::pdStop(true) == nullptr);
-  CHECK(!(chip.reg[0x03] & 0x04) && readStatus().state == PowerInput::kPdOff);
+  CHECK((chip.reg[0x03] & 0x04) && readStatus().state == PowerInput::kPdBusError && !(readStatus().flags & PowerInput::kFlagPdOn));
+  chip.reg[0x3E] |= 0x01;                             // I_HARDRST
+  bus_fault = nullptr;
+  const int enables = chip.enables;
+  for (int i = 0; i < 1000; ++i) { PowerInput::service(); advance(1000); }
+  CHECK(chip.enables == enables && !(chip.reg[0x03] & 0x07));
+  CHECK(readStatus().state == PowerInput::kPdOff && readStatus().cc == 1);   // and the lines are watched again
   // The same second start on a good bus, with the source gone: off, and the chip says so too.
   CHECK(PowerInput::pdStart(PowerInput::kDefaultMaxMa) == nullptr);
   chip.source_cc = 0;
@@ -558,6 +565,83 @@ static void a_second_start_on_a_dead_bus_does_not_claim_off() {
   CHECK(!(chip.reg[0x03] & 0x07) && readStatus().state == PowerInput::kPdOff);
   std::vector<TraceEntry> t = readTrace();
   CHECK(t.size() == 3 && t[0].kind == 6 && t[1].kind == 7 && t[2].kind == 5 && t[2].a == PowerInput::kPdOff);
+}
+
+// Turning PD off, with each of its three writes failing once in turn: bus error, then off by
+// itself, never "PD on", the chip off in the end, and a start after it works.
+static void a_stop_that_fails_half_way_is_finished() {
+  Source src;
+  source = &src;
+  src.offer_end_us = 3600000000u;
+  at(250000, [&src] { src.offer(); });
+  advance(3700000);
+  PowerInput::begin();
+  for (uint8_t reg_fails : {0x03, 0x02, 0x0B}) {
+    CHECK(PowerInput::pdStart(PowerInput::kDefaultMaxMa) == nullptr);
+    int n = 0;
+    bus_fault = [&](uint8_t reg, bool write) { return write && reg == reg_fails && ++n == 1; };
+    CHECK(PowerInput::pdStop(true) != nullptr);
+    CHECK(readStatus().state == PowerInput::kPdBusError && !(readStatus().flags & PowerInput::kFlagPdOn));
+    for (int i = 0; i < 20; ++i) { PowerInput::service(); advance(1000); CHECK(!(readStatus().flags & PowerInput::kFlagPdOn)); }
+    CHECK(n >= 2 && readStatus().state == PowerInput::kPdOff);
+    CHECK(!(chip.reg[0x03] & 0x07) && (chip.reg[0x02] & 0x03) == 0x03 && chip.reg[0x0B] != 0x0F);
+    bus_fault = nullptr;
+  }
+  CHECK(PowerInput::pdStart(PowerInput::kDefaultMaxMa) == nullptr);
+  PowerInput::serviceUntilSettled(1500);
+  CHECK(PowerInput::contract());
+}
+
+// A bus that holds every transfer for 50 ms: the start gives up soon, not after all its tries.
+static void a_stuck_bus_ends_the_start_soon() {
+  advance(3700000);
+  PowerInput::begin();
+  bus_fault = [](uint8_t, bool) { advance(50000); return true; };
+  const uint64_t t0 = now_us;
+  CHECK(PowerInput::pdStart(PowerInput::kDefaultMaxMa) != nullptr);
+  CHECK(now_us - t0 <= 400000);
+  CHECK(readStatus().state == PowerInput::kPdBusError);
+  // And while it stays stuck the main loop is held up for a tenth of the time at most.
+  const uint64_t t1 = now_us;
+  uint64_t held = 0;
+  while (now_us - t1 < 20000000) {
+    const uint64_t a = now_us;
+    PowerInput::service();
+    held += now_us - a;
+    advance(1000);
+  }
+  CHECK(held > 0 && held <= (now_us - t1) / 9);
+}
+
+// The chip never takes the write that stops the acknowledges: the oscillator is off all the
+// same, so nothing is sent, and the state stays bus error.
+static void a_register_that_never_works_leaves_the_oscillator_off() {
+  Source src;
+  source = &src;
+  src.state = Source::kStopped;
+  advance(3700000);
+  PowerInput::begin();
+  CHECK(PowerInput::pdStart(PowerInput::kDefaultMaxMa) == nullptr);
+  bus_fault = [](uint8_t reg, bool write) { return reg == 0x03 && write; };
+  CHECK(PowerInput::pdStop(true) != nullptr);
+  for (int i = 0; i < 500; ++i) { PowerInput::service(); advance(1000); }
+  CHECK(chip.reg[0x0B] != 0x0F && readStatus().state == PowerInput::kPdBusError);
+}
+
+// CC1 is slow to fail (a stuck bus for a moment); CC2, where the source is, fails once: it still
+// has its own second try.
+static void a_slow_failure_on_one_line_leaves_the_other_its_tries() {
+  chip.source_cc = 2;
+  advance(3700000);
+  PowerInput::begin();
+  int n = 0;
+  bus_fault = [&](uint8_t reg, bool write) {
+    if (reg != 0x02 || !write || ++n > 2) return false;
+    if (n == 1) advance(50000);
+    return true;
+  };
+  CHECK(PowerInput::pdStart(PowerInput::kDefaultMaxMa) == nullptr);
+  CHECK(faults == 2 && readStatus().cc == 2);
 }
 
 // A second start in the same run: the trace is of that start alone, also when it is refused.
@@ -575,6 +659,19 @@ static void a_second_start_clears_the_trace() {
   std::vector<TraceEntry> t = readTrace();
   CHECK(t.size() == 2 && t[0].kind == 6 && t[1].kind == 7 && t[1].a == 0 && t[1].b == 0);
   CHECK(t.size() == 2 && (uint32_t)(t[0].a | (t[0].b << 8) | (t[0].c << 16)) == second_ms);
+}
+
+// The source was on CC1 at begin() and is on CC2 at the start, with the same level, and CC1
+// cannot be selected: CC2 it is (with the old level kept, CC1 would win the tie).
+static void a_level_from_before_on_cc1_does_not_win() {
+  chip.source_cc = 1;
+  advance(3700000);
+  PowerInput::begin();
+  chip.source_cc = 2;
+  int selections = 0;
+  bus_fault = [&](uint8_t reg, bool write) { return reg == 0x02 && write && ++selections <= 3; };
+  CHECK(PowerInput::pdStart(PowerInput::kDefaultMaxMa) == nullptr);
+  CHECK(readStatus().cc == 2 && (chip.reg[0x03] & 0x07) == 0x06);   // transmitter on CC2
 }
 
 // A source was on CC2 at begin(). At the start the chip does not answer the transfers named by
@@ -621,13 +718,14 @@ static void a_level_from_before_does_not_pick_the_line() { unread_cc("selections
 
 // One failed reading, of the line the source is on, is tried again: the start works.
 static void one_failed_reading_is_tried_again() {
-  chip.source_cc = 1;   // read first
+  chip.source_cc = 0;   // it comes after begin(): no level from before can help
   Source src;
   source = &src;
   src.offer_end_us = 60000000;
   at(250000, [&src] { src.offer(); });
   advance(3700000);
   PowerInput::begin();
+  chip.source_cc = 1;   // read first
   advance(800000);
   bool done = false;
   bus_fault = [&](uint8_t reg, bool write) { bool f = !done && reg == 0x40 && !write; done |= f; return f; };
@@ -715,6 +813,11 @@ int main(int argc, char **argv) {
   else if (name == "one_failed_reading_is_tried_again") one_failed_reading_is_tried_again();
   else if (name == "a_turned_cable_shows_each_line") a_turned_cable_shows_each_line();
   else if (name == "a_loss_before_an_i2c_fault_stays_in_the_trace") a_loss_before_an_i2c_fault_stays_in_the_trace();
+  else if (name == "a_level_from_before_on_cc1_does_not_win") a_level_from_before_on_cc1_does_not_win();
+  else if (name == "a_stop_that_fails_half_way_is_finished") a_stop_that_fails_half_way_is_finished();
+  else if (name == "a_register_that_never_works_leaves_the_oscillator_off") a_register_that_never_works_leaves_the_oscillator_off();
+  else if (name == "a_slow_failure_on_one_line_leaves_the_other_its_tries") a_slow_failure_on_one_line_leaves_the_other_its_tries();
+  else if (name == "a_stuck_bus_ends_the_start_soon") a_stuck_bus_ends_the_start_soon();
   else if (name == "a_second_start_on_a_dead_bus_does_not_claim_off") a_second_start_on_a_dead_bus_does_not_claim_off();
   else if (name == "a_lost_selection_with_pd_off_mixes_no_lines") a_lost_selection_with_pd_off_mixes_no_lines();
   else if (name == "a_full_trace_says_how_much_is_missing") a_full_trace_says_how_much_is_missing();

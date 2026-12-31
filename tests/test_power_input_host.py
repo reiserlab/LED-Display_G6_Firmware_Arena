@@ -48,6 +48,11 @@ SCENARIOS = [
     "a_turned_cable_shows_each_line",
     "a_loss_before_an_i2c_fault_stays_in_the_trace",
     "a_second_start_on_a_dead_bus_does_not_claim_off",
+    "a_level_from_before_on_cc1_does_not_win",
+    "a_stop_that_fails_half_way_is_finished",
+    "a_stuck_bus_ends_the_start_soon",
+    "a_register_that_never_works_leaves_the_oscillator_off",
+    "a_slow_failure_on_one_line_leaves_the_other_its_tries",
     "a_lost_selection_with_pd_off_mixes_no_lines",
     "a_full_trace_says_how_much_is_missing",
 ]
