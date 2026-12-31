@@ -242,6 +242,13 @@ no reply is written over another. A reply that USB has not taken whole after 1 s
 not read, is dropped, and from then on so is every reply that finds no room at all, until USB takes bytes
 again. The commands run on: a Stop behind one waiting reply runs at most about 1 s late.
 
+**At most one reply each, in order.** A command that runs gets at most one reply. A reply is never sent twice, a
+dropped one is never sent later, and replies leave in the order in which the commands ran. So when a host
+has the reply to a command, no reply to an earlier one can still come. As long as the port stays open, a request number
+is free again when the reply to it or to a later command has arrived. A timeout alone does not free
+it: the reply may still come. A host that sends one command at a time meets this by counting on,
+unless 255 commands in a row stay without a reply.
+
 `GET_LINK_COUNTERS` (`0x9C`) counts since the start: version 2, then seven u32: commands run; bad
 frames (check sum, length or escape); unfinished frames, ended by the next `F5`; commands refused
 before they ran (number 0, too long, or not allowed while an upload is open); bytes dropped, in no
