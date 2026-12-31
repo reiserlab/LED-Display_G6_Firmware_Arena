@@ -1,0 +1,27 @@
+01 C2          # controller info
+01 1E          # operating mode
+02 1D 01       # select 2P imaging
+02 FF 03       # all on, range 3
+02 1D 00       # mode change while running: refused
+02 FF 07       # range too large: refused
+01 8F          # SD format while running: refused
+step 500
+spi            # frames went to the panels
+01 30          # Stop
+01 1E
+01 80          # file count
+01 D2          # active rows
+01 7B          # unknown opcode
+01 17          # refresh rate
+02 16 00       # one byte short
+01 A7          # analog calibration record
+02 1D 00       # mode change while stopped: accepted
+02 D3 02       # drive 2 of the 4 panel rows, as the pattern has
+0C 08 02 01 00 14 00 00 00 00 00 00 00   # play pattern 1, 20 fps
+step 1000
+spi            # the pattern's frames went to the panels
+01 30
+01 8F          # SD format while stopped
+01 80          # the card is empty
+01 95          # metronome counters
+08 A9 00 00 00 00 B2 00 00   # telemetry block
