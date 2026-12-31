@@ -18,6 +18,7 @@
 // SPI and SD take.
 #include "CommandProcessor.h"
 #include "ArenaRows.h"
+#include "Crc.h"
 #include "DioPair.h"
 #include "Health.h"
 #include "Metronome.h"
@@ -282,17 +283,18 @@ File SDClass::open(const char *p, int mode) {
   }
   r.b = i->second;
   r.open_ = true;
+  if (mode == FILE_WRITE) r.p = r.b->size();   // as SdFat: writing goes on at the end
   return r;
 }
 File File::openNextFile(int) { return k < kids.size() ? SD.open(kids[k++].c_str()) : File(); }
-File SdFs::open(const char *p, int m) { return SD.open(p, m & (O_CREAT | O_WRITE | O_RDWR) ? FILE_WRITE : FILE_READ); }
+File SdFs::open(const char *p, int m) { return SD.open(p, m & (O_CREAT | O_WRITE | O_RDWR) ? FILE_WRITE_BEGIN : FILE_READ); }
 bool SDClass::exists(const char *p) { return !none && (d.count(path(p)) || f.count(path(p))); }
 bool SDClass::mkdir(const char *p) { if (!none) d[path(p)] = true; return !none; }
 bool SDClass::remove(const char *p) { return f.erase(path(p)); }
 bool SDClass::rmdir(const char *p) { return d.erase(path(p)); }
 bool SDClass::rename(const char *a, const char *b) {
   auto i = f.find(path(a));
-  if (i == f.end()) return false;
+  if (i == f.end() || f.count(path(b))) return false;   // as SdFat: not over a file that exists
   auto blob = i->second;
   f.erase(i);
   f[path(b)] = blob;
@@ -400,6 +402,57 @@ static Controller *arena = nullptr;
 // Set by the reset command (0x01). A restart is not modeled: the controller stays silent from then on.
 bool sim_was_reset = false;
 
+// Private names of the firmware that the simulator needs. This C++ detour reads them without
+// a change of the firmware, and stops the build when a name changes.
+template <class T, typename T::type M> struct Reach { friend typename T::type reach(T) { return M; } };
+#define REACH(tag, type_, member) struct tag { typedef type_; friend type reach(tag); }; template struct Reach<tag, member>;
+REACH(RequestNumber, uint8_t SerialManager::*type, &SerialManager::cmd_request_)
+REACH(Source, MessageSource *CommandProcessor::*type, &CommandProcessor::current_source_)
+REACH(RunBinary, void (CommandProcessor::*type)(const ParsedCommand &), &CommandProcessor::handleBinaryCommand)
+REACH(RunStream, void (CommandProcessor::*type)(const ParsedCommand &), &CommandProcessor::handleStreamCommand)
+REACH(RunChunk, void (CommandProcessor::*type)(const ParsedCommand &), &CommandProcessor::handleUploadChunk)
+REACH(StopScan, void (CommandProcessor::*type)(const ParsedCommand &), &CommandProcessor::stopLedScanFor)
+
+// Behind the firmware's own parser: a log of the commands it accepted (sim_log()), and a Stop
+// that is refused on request (`stop-fault SKIP REFUSE`).
+static bool log_on = false;
+static std::deque<uint8_t> log_;             // each: request number, opcode, body length u16, body
+static int stop_skip = 0, stop_refuse = 0;
+static bool settled = false;                 // the last pass found no input, no whole frame and no waiting reply
+static uint32_t quiet_ms = 0;                // the parser's time since the last byte came in, as FrameLink::Parser counts it
+static bool refuseStop(uint8_t opcode) {
+  if (opcode != AC::STOP_DISPLAY_CMD) return false;
+  if (stop_skip > 0) { --stop_skip; return false; }
+  if (stop_refuse == 0) return false;
+  --stop_refuse;
+  return true;
+}
+static void takeCommand() {                  // serviceUsb(), processCommand()
+  SerialManager &usb = arena->serial;
+  static uint32_t last_ms = 0;
+  const size_t had = Serial.rx.size();
+  usb.serviceUsb();
+  const uint32_t ms = millis();
+  settled = had == 0 && !usb.hasCommand() && usb.lastResponseStatus() == 0xFF;
+  if (Serial.rx.size() < had) quiet_ms = 0;
+  else if (settled) quiet_ms += std::min<uint32_t>(ms - last_ms, FrameLink::kPassMaxMs);
+  last_ms = ms;
+  if (!usb.hasCommand()) return;
+  const ParsedCommand c = usb.command();
+  const std::vector<uint8_t> body(c.body, c.body + (log_on ? c.body_len : 0));
+  const uint32_t before = usb.framesRun() + usb.refused();
+  const bool refuse = !usb.commandTooLong() && refuseStop(c.cmd);
+  if (refuse) {
+    usb.startCommand();
+    usb.sendResponse(c.cmd, 1, "refused");
+    usb.commandConsumed();
+  } else {
+    arena->cmd.processCommand();
+  }
+  if (!log_on || usb.framesRun() + usb.refused() == before) return;
+  for (int b : {(int)(usb.*reach(RequestNumber())), (int)c.cmd, c.body_len & 255, c.body_len >> 8}) log_.push_back((uint8_t)b);
+  log_.insert(log_.end(), body.begin(), body.end());
+}
 static void loopOnce() {
   if (sim_was_reset) { Serial.available(); Serial.rx.clear(); return; }   // what the host sends is lost
   static uint32_t last_us = micros(), win_us = last_us, win_max = 0;   // as Health::loopTick()
@@ -410,18 +463,14 @@ static void loopOnce() {
   win_max = std::max(win_max, gap);
   Health::watchdogKick();
   if (t - win_us >= 1000000u) { Health::stats.loop_max_1s_us = win_max; win_max = 0; win_us = t; }
-  arena->cmd.serviceDisconnects();
-  arena->serial.serviceUsb();
-  arena->cmd.processCommand();
+  takeCommand();
   arena->cmd.serviceDisplay();
   PowerInput::service();
   arena->cmd.serviceAnalogIn();
   DioPair::service();
   PanelReply::service();
   Telemetry::service();
-  arena->cmd.serviceDownload();
-  arena->cmd.serviceUpload();
-  arena->cmd.serviceArchive();
+  arena->cmd.serviceFiles();
   arena->cmd.serviceI2c();
   arena->cmd.serviceLateBootBlank();
   arena->cmd.serviceLedScan();
@@ -456,6 +505,11 @@ API const char *sim_setting(const char *line) {
     std::string what, rest;
     err = arena ? "card: set it before the start" : is >> what && what == "none" && !(is >> rest) ? "" : "card: only \"none\" here";
     if (err.empty()) SD.none = true;
+  } else if (word == "stop-fault") {
+    int skip = 0, refuse = 0; std::string rest;
+    const bool ok = is >> skip >> refuse && skip >= 0 && refuse >= 0 && !(is >> rest);
+    err = ok ? "" : "stop-fault: two numbers are needed";
+    if (ok) { stop_skip = skip; stop_refuse = refuse; }
   } else {
     err = World::set(line);
     if (arena && err.empty()) digitalEdges();
@@ -483,25 +537,164 @@ API void sim_begin() {
   arena->cmd.blankPanelsAtBoot();
 }
 API void sim_write(const uint8_t *bytes, uint32_t n) { Serial.rx.insert(Serial.rx.end(), bytes, bytes + n); }
+static void runUntil(uint64_t end) { while (now_us < end) { loopOnce(); advance(50); } }
 // Run the main loop for `us` of virtual time, one pass every 50 us.
 API void sim_step(uint32_t us) {
-  const uint64_t end = now_us + us;
-  while (now_us < end) { loopOnce(); advance(50); }
+  runUntil(now_us + us);
+}
+static uint32_t drain(std::deque<uint8_t> &q, uint8_t *out, uint32_t max) {
+  const uint32_t n = std::min<uint32_t>(max, (uint32_t)q.size());
+  std::copy_n(q.begin(), n, out);
+  q.erase(q.begin(), q.begin() + n);
+  return n;
 }
 API uint32_t sim_read(uint8_t *out, uint32_t max) {
-  uint32_t n = 0;
-  while (n < max && !Serial.tx.empty()) { out[n++] = Serial.tx.front(); Serial.tx.pop_front(); }
-  return n;
+  return drain(Serial.tx, out, max);
 }
 API uint32_t sim_pending() { return (uint32_t)Serial.tx.size(); }
 API uint32_t sim_spi_kib() { return (uint32_t)(spi_bytes >> 10); }
 API uint32_t sim_spi_hash() { return spi_hash; }
 API uint32_t sim_millis() { return (uint32_t)(now_us / 1000); }
 API double sim_us() { return (double)now_us; }
+// The commands accepted since the last call, in order; the first call starts the log.
+API uint32_t sim_log(uint8_t *out, uint32_t max) { log_on = true; return drain(log_, out, max); }
+// 2: all input was read, no command or reply waits, and no unfinished frame can be left.
+// 1: the same, but the start of a frame may still wait for its rest. 0: busy.
+API uint32_t sim_quiet() {
+  if (sim_was_reset) return Serial.tx.empty() ? 2 : 0;
+  if (!settled || !Serial.rx.empty() || !Serial.tx.empty()) return 0;
+  return quiet_ms > FrameLink::kGiveUpMs + 1 ? 2 : 1;
+}
+// Stops that `stop-fault` still lets pass (0) or refuses (1).
+API uint32_t sim_stop_left(uint32_t which) { return (uint32_t)(which ? stop_refuse : stop_skip); }
+// One command past the serial line: straight to the firmware's handlers, as processCommand()
+// calls them. `c` is the opcode and the arguments; `out` gets status and payload. Returns their
+// length, 0 without a reply. The line, its parser and its counters are not touched.
+struct Direct : MessageSource {
+  alignas(4) uint8_t room[AC::constants::reply_payload_byte_count_max];
+  std::vector<uint8_t> reply;
+  using MessageSource::sendResponse;
+  void sendResponse(uint8_t, uint8_t status, const uint8_t *p, size_t n) override { reply.assign(1, status); if (p) reply.insert(reply.end(), p, p + n); }
+  uint8_t *replyPayload() override { return room; }
+  uint8_t lastResponseStatus() const override { return reply.empty() ? 0xFF : reply[0]; }
+};
+API uint32_t sim_command(const uint8_t *c, uint32_t n, uint8_t *out, uint32_t max) {
+  static Direct direct;
+  direct.reply.clear();
+  if (sim_was_reset || n == 0) return 0;
+  std::vector<uint8_t> b(1, (uint8_t)n);     // length, opcode, arguments
+  b.insert(b.end(), c, c + n);
+  const bool large = c[0] == AC::STREAM_FRAME_CMD || c[0] == AC::UPLOAD_CHUNK_CMD, brief = !large && n <= AC::constants::short_command_byte_count_max;
+  const ParsedCommand cmd = {c[0], b.data() + 2, (uint16_t)(n - 1), brief ? b.data() : nullptr, (uint16_t)(brief ? n + 1 : 0)};
+  if (!large && !brief) direct.sendResponse(c[0], 1, "Command too long");
+  else if (refuseStop(c[0])) direct.sendResponse(c[0], 1, "refused");
+  else {
+    CommandProcessor &p = arena->cmd;
+    p.*reach(Source()) = &direct;
+    DioPair::hostActivity();
+    (p.*reach(StopScan()))(cmd);
+    (p.*(c[0] == AC::STREAM_FRAME_CMD ? reach(RunStream()) : large ? reach(RunChunk()) : reach(RunBinary())))(cmd);
+    p.*reach(Source()) = nullptr;
+    for (int ms = 0; ms < 2000 && direct.reply.empty(); ++ms) sim_step(1000);   // a reply that comes later (Qwiic)
+  }
+  const uint32_t k = std::min<uint32_t>(max, (uint32_t)direct.reply.size());
+  std::copy_n(direct.reply.begin(), k, out);
+  return k;
+}
+
+// Room for replies as the Teensy core reports it (usb_serial_write_buffer_free): whole
+// buffers of 2048 bytes, three of them when nothing waits for the host.
+static int usbRoom() { return 2048 * std::max(0, 3 - (int)((Serial.tx.size() + 2047) / 2048)); }
+
+// ---- one line of the command-line program ----------------------------------------
+
+// Hex bytes; false when a word is none.
+static bool hexBytes(std::istringstream &is, std::vector<uint8_t> &out) {
+  for (std::string w; is >> w;) {
+    char *end = nullptr;
+    const long v = std::strtol(w.c_str(), &end, 16);
+    if (*end || v < 0 || v > 255) return false;
+    out.push_back((uint8_t)v);
+  }
+  return true;
+}
+static void readInto(std::vector<uint8_t> &b) {
+  b.insert(b.end(), Serial.tx.begin(), Serial.tx.end());
+  Serial.tx.clear();
+}
+// Where the reply starts in what the controller sent (whole good frames, the reply the last), or -1.
+static int replyAt(const std::vector<uint8_t> &b, uint8_t request, uint8_t opcode) {
+  int last = -1;
+  for (size_t at = 0, end; at + 7 <= b.size() && b[at] == FrameLink::kMarker; at = end) {
+    end = at + FrameLink::kOverhead + (b[at + 1] | b[at + 2] << 8);
+    if (end < at + 7 || end > b.size() || G6::crc16_ccitt_false(&b[at + 1], end - at - 3) != (b[end - 2] | b[end - 1] << 8)) return -1;
+    last = b[at + 3] == request && b[at + 4] == opcode ? (int)at : -1;
+  }
+  return last;
+}
+//   0C 08 02 ...     one command: length, opcode, arguments. It goes out in a command frame, and time
+//                    runs until the reply, at most 20 ms. Printed: length (low byte), status, opcode,
+//                    payload; when replies to earlier input come with it, everything as it was sent
+//   put F5 01 ...    these bytes as they are; time stands still, nothing is printed. A command line after it
+//                    counts its own requests from 1: use other numbers here, or `step` in between
+//   step MS          time runs; what the controller sent is printed as it is
+//   spi | state | set SETTING
+// "#" starts a comment. Returns what to print, or "error: ...".
+API const char *sim_line(const char *text) {
+  static std::string out;
+  static uint64_t due = 0;                   // the time that the steps have asked for
+  static uint8_t request = 0;
+  const std::string line = std::string(text).substr(0, std::string(text).find('#'));
+  std::istringstream is(line);
+  std::string w;
+  std::vector<uint8_t> rx;
+  out.clear();
+  if (!(is >> w)) return out.c_str();
+  if (w == "set") { std::getline(is, w); out = sim_setting(w.c_str()); if (out.empty()) out = "ok"; return out.c_str(); }
+  if (w == "state") return sim_state();
+  if (w == "spi") {
+    char s[80];
+    std::snprintf(s, sizeof s, "spi %u KiB %08x at %u ms", (unsigned)sim_spi_kib(), (unsigned)sim_spi_hash(), (unsigned)sim_millis());
+    return (out = s).c_str();
+  }
+  if (w == "step") {                         // the steps add up: a pass of the main loop may end a little later
+    uint32_t ms = 0; std::string number, rest; char *end = nullptr;
+    if (is >> number) ms = (uint32_t)std::strtoul(number.c_str(), &end, 10);
+    if (!end || *end || number[0] == '-' || number.size() > 9 || is >> rest) return (out = "error: step needs a number of ms: " + line).c_str();
+    if (now_us > due + 1000) due = now_us;
+    due += ms * 1000ull;
+    runUntil(due);
+    readInto(rx);
+  } else {
+    std::vector<uint8_t> c;
+    if (w == "put") {
+      if (!hexBytes(is, c)) return (out = "error: not hex bytes: " + line).c_str();
+      sim_write(c.data(), (uint32_t)c.size());
+      return out.c_str();
+    }
+    is.clear(); is.seekg(0);
+    // The retired commands 85 and E0 began with their opcode: an argument must not be taken for one.
+    if (!hexBytes(is, c) || c.size() < 2 || c[0] != c.size() - 1) return (out = "error: not a command (length, opcode, arguments): " + line).c_str();
+    request = request % 255 + 1;
+    std::vector<uint8_t> f(c.size() - 2 + FrameLink::kBodyAt + 2);
+    std::copy(c.begin() + 2, c.end(), f.begin() + FrameLink::kBodyAt);
+    sim_write(f.data(), (uint32_t)FrameLink::seal(f.data(), request, c[1], c.size() - 2));
+    readInto(rx);
+    for (int ms = 0; ms < 20 && replyAt(rx, request, c[1]) < 0; ++ms) { sim_step(1000); readInto(rx); }
+    if (replyAt(rx, request, c[1]) == 0) {   // the reply alone, without its frame
+      std::vector<uint8_t> r = {(uint8_t)(rx.size() - FrameLink::kOverhead), rx[5], rx[4]};
+      r.insert(r.end(), rx.begin() + 6, rx.end() - 2);
+      rx = r;
+    }
+  }
+  out = "<";
+  for (uint8_t b : rx) { char s[4]; std::snprintf(s, sizeof s, " %02x", b); out += s; }
+  return out.c_str();
+}
 
 #ifdef __EMSCRIPTEN__
 void simUsbPoll() {}
-int simUsbRoom() { return 4096; }
+int simUsbRoom() { return usbRoom(); }
 #else
 #include <fcntl.h>
 #include <fstream>
@@ -531,9 +724,8 @@ void simUsbPoll() {
   if (n > 0) Serial.rx.insert(Serial.rx.end(), b, b + n);
 }
 int simUsbRoom() {
-  if (!live) return 4096;
-  usbFlush();
-  return Serial.tx.size() < 4096 ? (int)(4096 - Serial.tx.size()) : 0;
+  if (live) usbFlush();
+  return usbRoom();
 }
 
 static int servePort() {
@@ -609,8 +801,7 @@ static bool settingsFile(const std::string &p) {
 }
 
 // arena-sim [--port] [--world FILE] [--rows N] [pattern files for the card]
-// Without --port, each line of the standard input: hex bytes, or "step <ms>", "spi",
-// "state", or "set <setting>"; "#" starts a comment.
+// Without --port, each line of the standard input is one for sim_line().
 int main(int argc, char **argv) {
   bool port = false;
   for (int i = 1; i < argc; ++i) {
@@ -622,26 +813,11 @@ int main(int argc, char **argv) {
   }
   if (port) return servePort();
   sim_begin();
-  std::string line;
-  while (std::getline(std::cin, line)) {
-    std::istringstream is(line.substr(0, line.find('#')));
-    std::string w;
-    if (!(is >> w)) continue;
-    if (w == "set") { std::getline(is, w); const char *e = sim_setting(w.c_str()); std::printf("%s\n", *e ? e : "ok"); std::fflush(stdout); continue; }
-    if (w == "state") { std::printf("%s\n", sim_state()); std::fflush(stdout); continue; }
-    if (w == "step") { uint32_t ms = 0; is >> ms; sim_step(ms * 1000); }
-    else if (w == "spi") { std::printf("spi %u KiB %08x at %u ms\n", sim_spi_kib(), sim_spi_hash(), sim_millis()); continue; }
-    else {
-      std::vector<uint8_t> tx;
-      do tx.push_back((uint8_t)std::stoi(w, nullptr, 16)); while (is >> w);
-      sim_write(tx.data(), (uint32_t)tx.size());
-      for (int ms = 0; ms < 20 && Serial.tx.empty(); ++ms) sim_step(1000);   // until the reply, at most 20 ms
-    }
-    uint8_t buf[4096];
-    uint32_t n;
-    std::printf("<");
-    while ((n = sim_read(buf, sizeof buf)) > 0) for (uint32_t i = 0; i < n; ++i) std::printf(" %02x", buf[i]);
-    std::printf("\n");
+  for (std::string line; std::getline(std::cin, line);) {
+    const std::string out = sim_line(line.c_str());
+    if (out.compare(0, 6, "error:") == 0) { std::fprintf(stderr, "%s\n", out.c_str()); return 1; }
+    if (out.empty()) continue;
+    std::printf("%s\n", out.c_str());
     std::fflush(stdout);
   }
 }

@@ -2,6 +2,8 @@
 
     python3 sim/replay_recording.py wire.log [ROWS]
 
+For recordings from before the command frame (2026-12-31): one command and one reply in the short layout on a line.
+The simulator answers those in the same layout; only 0x8C has other arguments now, so its replies differ.
 wire.log: lines "seconds tx|rx hex...", as g6_studio_hw_bridge.py writes them. The card's pattern files are put
 together from the file blocks (0x8C) in the recording. Prints, for each command: replies with the same bytes, the
 same status and length but other contents, and a different status or length.

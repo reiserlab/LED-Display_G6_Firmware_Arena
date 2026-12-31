@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'sim' / 'build'
-FILES = ('CommandProcessor SdManager Telemetry ArenaRows ErrorGlyph SerialManager NetworkManager PanelReply '
+FILES = ('CommandProcessor SdManager Telemetry ArenaRows ErrorGlyph SerialManager FileUpload PanelReply '
          'PanelInventory PanelIdentity SpiManager IspController AinSampler LedScan DioPair Metronome').split()
 # The build flags of env:arena-10-10-v2 (platformio.ini).
 FLAGS = ('-std=gnu++17 -O2 -w -DARDUINO_TEENSY41 -D__IMXRT1062__ -DARENA_HW_10_10 -DARENA_10_10_V2 '

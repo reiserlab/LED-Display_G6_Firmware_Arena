@@ -2,7 +2,10 @@
 
 The firmware's own command code (16 files of `src/`, build `arena-10-10-v2`), with stand-ins for the hardware.
 No firmware file is edited. One source, two builds: a program for Python and the firmware tests, and a WebAssembly
-file for the web page. **This is a trial. Nothing uses it yet.**
+file for the web page. **This is a trial.**
+
+It speaks the command frame of 2026-12-31 (`F5`, length, request number, opcode, body, CRC-16), because the firmware
+does. `test_frame.py` compares the firmware's parser with the spec.
 
     python3 sim/build.py native             # Mac: needs clang++
     python3 sim/build.py web --emcc PATH    # needs Emscripten (tried with 7.0.5)
@@ -53,12 +56,13 @@ Without a settings file nothing is connected: no panel answers, and the inputs s
 | `build.py` | The builds. Copies of two files get five expressions replaced: fixed Teensy addresses, and the reset loop |
 | `sim_port.py` | Starts the program and gives its port to a command, or to a Python `with` block |
 | `test_sim.py`, `test_world.py` | Tests of the simulator itself, with expected replies: `pytest sim/test_sim.py sim/test_world.py` |
+| `frame.py`, `test_frame.py` | The frame and its reading rules, written from the text of the spec; the firmware's parser and file commands against them and against the spec's vectors (`tests/data/host_link_vectors.json`): `pytest sim/test_frame.py` |
 | `test-page.js` | Tests of `arena-sim-page.js` on the web build: files byte for byte, faults, state: `node sim/test-page.js` |
 | `run-web.js` | The command-line program on the WebAssembly build |
 | `arena-sim-page.js` | The names of the older JavaScript simulator (`createController`, its options, its `state`) on this one, for G6 Studio (`?sim=1`) |
 | `old-names-server.js` | The same for the bring-up script, in the place of its `sim_server.js` |
 | `gap-list-2026-12-31.md` | What fails when the older simulator's tests run on this one, and why |
-| `replay_recording.py` | Sends a recorded session with a real controller to the simulator and compares the replies |
+| `replay_recording.py` | Sends a recorded session with a real controller to the simulator and compares the replies; for recordings from before the command frame |
 | `commands.txt`, `random_commands.py` | Input to compare the builds |
 
 ## What it cannot do
@@ -69,11 +73,10 @@ Without a settings file nothing is connected: no panel answers, and the inputs s
 - **Supply current** is computed from that light, and with a fixed number of mA for an LED held on in an LED scan.
   The numbers in `world.txt` are examples, not measurements. The Qwiic bus is empty.
 - **The web page does not read `world.txt`.** `arena-sim-page.js` turns the older simulator's options into the same lines.
+- **A web page that does not read** never stops the controller: its stream takes every reply. With `--port` it does stop, as USB would.
 - **SD and SPI take no time.** The simulator cannot prove timing.
-- **USB-C power** always reports a 5 V, 5 A contract. **CPU load, watchdog and Ethernet** are not modeled. The feature list (0xC2) still names them.
+- **USB-C power** always reports a 5 V, 5 A contract. **CPU load and watchdog** are not modeled. The feature list (0xC2) still names them.
 - **After a reset (0x01) the controller stays silent.** `tests/test_panel_inventory.py` restarts it and cannot run.
-- **Firmware image uploads from the web page** wait inside one call for the rest of the bytes. In the browser nothing
-  can arrive while it waits. Pattern uploads in pieces work.
 - **Fault paths of the hardware** never run: the DAC always answers, the card is never full, interrupt masks and
   priorities do nothing.
 - With `--port` the controller has already run for 15 s: the panel checks after power-on are over.
@@ -81,9 +84,27 @@ Without a settings file nothing is connected: no panel answers, and the inputs s
   be made here too.
 
 **Comparing two builds shows that they agree with each other, not with a real controller.** `replay_recording.py`
-does the second; its card files come from the recording, so file blocks agree by construction.
+does the second, for recordings from before the command frame. Its card files come from the recording, so file blocks
+agreed by construction; 0x8C has other arguments since the frame.
 
-## Results (2026-12-31)
+## Results on the command frame (2026-12-31, firmware `257a88e`, format 1a)
+
+All on the simulator. The format may still change.
+
+| Check | Result |
+|---|---|
+| `pytest sim` (parser, vectors, files, panels, cables) | 121 passed |
+| Broken traffic (cut, split, damaged frames, noise): firmware against `frame.py` | 2,000 sequences (`FRAME_SEEDS=50 pytest sim/test_frame.py -k broken`), none differs |
+| `node sim/test-page.js` | 19 passed (one needs `WEB_DISPLAY_TOOLS`) |
+| Native, WebAssembly and memory-checked builds on five command lists, without and with `world.txt` | same bytes, no memory error |
+| The firmware's own controller tests, unchanged, with `world.txt` and the switches below | 493 passed, 6 failed, 27 skipped (56 files) |
+
+The 6 failures come from the simulator or its settings: 3 the CPU load or the watchdog, 1 a card read that takes time,
+2 in `test_stream_trigger.py`, which sends frames for 4 rows (both pass with `--rows 4`).
+
+## Results before the command frame (2026-12-31, `6fafa9e`)
+
+From firmware with the old form of commands; not repeated on the frame.
 
 | Check | Result |
 |---|---|
@@ -107,9 +128,8 @@ number of lost replies differs there: the board loses a few of 100 to 2000, the 
 
 ## Before anything uses it
 
-- Give faults and the controller's state a place in `arena_sim.cpp`. `arena-sim-page.js` reads the serial framing a second
-  time by hand to make faults, and copies the whole memory for each look at the state. It was made to measure the gap to
-  the older simulator, and the reviews showed that it can be wrong when transfers overlap.
+- Give the controller's state a place in `arena_sim.cpp`: `arena-sim-page.js` copies the whole memory for each look at
+  it. (The request log and the refused Stop are behind the firmware's parser already.)
 - Take the supply readings from the firmware's own sampling (`src/PowerInput.cpp`). Here they are taken every 1 ms or 40 us,
   not weighted as in the firmware, and an LED scan does not take the converter from the metronome.
 - Show it when two outputs drive one cable. Now the high one wins.

@@ -32,3 +32,4 @@ led 2                         # mA of one LED held on (LED scan, 0xC2 bit "led s
 # fault LIST no-table [N]     # the panel gives no valid answer to a table read (the next N)
 # fault LIST keeps-table [N]  # the panel confirms a new table and does not take it
 # fault LIST none
+# stop-fault SKIP REFUSE      # let SKIP Stops pass, then refuse REFUSE of them (status 1); a display goes on

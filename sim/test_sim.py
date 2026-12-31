@@ -11,29 +11,38 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
+from frame import LARGEST_REPLY, Reader, frame  # noqa: E402
 from sim_port import PROGRAM, SimPort  # noqa: E402
 
 HERE = Path(__file__).parent
 
 
 class Host:
-    """A host on the simulator's port, without a serial library."""
+    """A host on the simulator's port, without a serial library. A command is written as length,
+    opcode, arguments and a reply comes back as length (low byte), status, opcode, payload; the
+    frame around them is made here."""
+
+    request = 0
 
     def __init__(self, port):
         assert port.startswith('/dev/ttys') or port.startswith('/dev/pts/')
         self.fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
 
     def ask(self, text, wait=2.0):
-        os.write(self.fd, bytes.fromhex(text))
-        got, end = b'', time.monotonic() + wait
+        _, opcode, *args = bytes.fromhex(text)
+        self.request = self.request % 255 + 1
+        os.write(self.fd, frame(self.request, opcode, args))
+        replies, end = Reader(LARGEST_REPLY, give_up_ms=1e9), time.monotonic() + wait
         while time.monotonic() < end:
             try:
-                got += os.read(self.fd, 4096)
+                got = replies.read(os.read(self.fd, 4096))
             except BlockingIOError:
                 time.sleep(0.001)
-            if got and len(got) > got[0]:
-                break
-        return got.hex(' ')
+                continue
+            for request, echo, body in got:
+                if (request, echo) == (self.request, opcode):
+                    return (bytes([len(body) + 1 & 255, body[0], echo]) + body[1:]).hex(' ')
+        return ''
 
 
 @pytest.fixture

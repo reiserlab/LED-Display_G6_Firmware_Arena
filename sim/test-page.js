@@ -3,8 +3,9 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 const { spawnSync } = require('child_process');
-const { createController } = require('./arena-sim-page.js');
+const { createController, encodeFrame, frameAt } = require('./arena-sim-page.js');
 const createSim = require('./build/arena-sim-wasm.js');
 const PATTERN = path.join(__dirname, '../tests/data/G6_2x10_grating_rotation_20px_range6.pat');
 const file = fs.readFileSync(PATTERN);
@@ -18,90 +19,186 @@ async function start(options) {
     c.got = Buffer.alloc(0);
     c.onData = (b) => { c.got = Buffer.concat([c.got, b]); };
     c.wait = (ms) => { for (const end = clock + ms; clock < end; ) { clock += 5; c.run(); } };
-    c.say = (...b) => { c.got = Buffer.alloc(0); c.write(b); c.wait(20); return c.got; };
+    c.frames = () => { const all = []; for (let at = 0, f; (f = frameAt(c.got, at)); at = f.end) all.push(f); return all; };
+    let number = 0;
+    // One command: its reply's body (status, payload), or null.
+    c.say = (cmd, ...args) => {
+        c.got = Buffer.alloc(0);
+        c.write(encodeFrame((number = (number % 200) + 1), cmd, args));
+        c.wait(20);
+        const f = c.frames();
+        assert(f.length < 2 && (f.length || !c.got.length), text(c.got));
+        assert((!f.length || (f[0].number === number && f[0].cmd === cmd && f[0].end === c.got.length)), text(c.got));
+        return f.length ? f[0].body : null;
+    };
     return c;
 }
 const tests = {
-    async 'a pattern file comes through byte for byte, and the next reply too'() {
-        const c = await start();
-        const r = c.say(3, 0x84, 1, 0);
-        c.wait(500);
-        assert.strictEqual(r.length > 0, true);
-        assert.strictEqual(c.got.length, 11 + file.length);
-        assert(c.got.subarray(11).equals(file));
-        assert.strictEqual(c.say(1, 0xd2)[2], 0xd2);
+    async 'a pattern file is read in blocks of 4096 bytes, byte for byte'() {
+        const c = await start(), bytes = [];
+        while (bytes.length < file.length) {
+            const r = c.say(0x8c, 1, 0, ...le(bytes.length, 4), ...le(4096, 2));
+            assert(r[0] === 0 && r.length > 13);
+            bytes.push(...r.subarray(13));
+        }
+        assert(Buffer.from(bytes).equals(file));
     },
-    async 'an upload in pieces is answered, and the next command too'() {
-        const c = await start();
-        c.write([0x85, 0, 0, ...le(file.length, 8), 1, 2].slice(0, 11));
-        for (let i = 0; i < file.length; i += 1000) { c.write(file.subarray(i, i + 1000)); c.wait(5); }
-        c.wait(200);
-        assert.deepStrictEqual([...c.got.subarray(1, 3)], [0, 0x85], text(c.got.subarray(0, 60)));
-        assert.strictEqual(c.say(1, 0xd2)[2], 0xd2);
+    async 'an upload in chunks, with other commands in between'() {
+        const c = await start(), crc = zlib.crc32(file);
+        assert.strictEqual(c.say(0x87, 0, 0, ...le(file.length, 4), ...le(crc, 4))[0], 0);
+        for (let i = 0; i < file.length; i += 4096) {
+            assert.strictEqual(c.say(0x89, ...le(i, 4), ...file.subarray(i, i + 4096))[0], 0);
+            assert.strictEqual(c.say(0xd2)[0], 0);
+        }
+        assert.deepStrictEqual([...c.say(0x8b)], [0, ...le(crc, 4)]);
     },
-    async 'the bytes of a file are never taken for a command, however they are cut'() {
-        const c = await start(), bytes = Uint8Array.from({ length: 64 }, (_, i) => [1, 0x30][i % 2]);
+    async 'a refused Stop'() {
+        const c = await start();
         c.state.inject.stopRefuse = 1;
-        c.write([0x85, 0, 0, 64]); c.write([0, 0, 0, 0, 0, 0, 0]);
-        for (let i = 0; i < 64; i += 2) c.write(bytes.subarray(i, i + 2));
-        c.wait(100);
-        assert.strictEqual(c.got[2], 0x85);
-        assert.strictEqual(c.state.inject.stopRefuse, 1);
-        assert.strictEqual(c.say(1, 0xd2)[2], 0xd2);
-        assert.strictEqual(c.say(1, 0x30)[1], 1); // now it is Stop
+        c.write([...encodeFrame(1, 0xd2, []), ...encodeFrame(2, 0x30, [])]);
+        c.wait(20);
+        assert.deepStrictEqual(c.frames().map((f) => [f.number, f.cmd, f.body[0]]), [[1, 0xd2, 0], [2, 0x30, 1]]);
+        c.state.inject.stopSkip = 1; // one Stop passes before the refusal
+        c.state.inject.stopRefuse = 1;
+        assert.deepStrictEqual([0, 0, 0].map(() => c.say(0x30)[0]), [0, 1, 0]);
+        assert.deepStrictEqual(c.state.log, [0xd2, 0x30, 0x30, 0x30, 0x30]);
     },
-    async 'a refused Stop waits for its turn'() {
-        const c = await start();
-        c.state.inject.stopRefuse = 2;
-        assert.deepStrictEqual([...c.say(1, 0xd2, 1, 0x30)].filter((_, i, a) => i === 2 || i === a[0] + 3), [0xd2, 0x30]);
+    async 'bytes that are no whole frame reach the firmware as they are'() {
+        const c = await start(), stop = encodeFrame(7, 0x30, []), bad = encodeFrame(8, 0xff, [3]);
+        bad[5] ^= 1;
+        c.write(stop.subarray(0, 3)); c.wait(20);
+        assert.strictEqual(c.got.length, 0);
+        c.write(stop.subarray(3)); c.wait(20);
+        assert.deepStrictEqual(c.frames().map((f) => f.number), [7]);
         c.got = Buffer.alloc(0);
-        c.write([3, 0x84, 1, 0]); c.write([1, 0x30]); // during a download
-        c.wait(500);
-        assert(c.got.subarray(11, 11 + file.length).equals(file));
-        assert.deepStrictEqual([...c.got.subarray(11 + file.length)].slice(0, 3), [9, 1, 0x30]);
+        c.write([...bad, 1, 2, 3, ...stop]); c.wait(20);
+        assert.deepStrictEqual(c.frames().map((f) => f.number), [7]);
+        assert.strictEqual(c.state.displayActive, false);
     },
-    async 'a command in two writes meets its fault'() {
+    async 'the inside of an upload is never taken for a Stop, however it is cut'() {
+        const c = await start(), stop = encodeFrame(9, 0x30, []), data = [1, 2, ...stop, 3];
+        const f = encodeFrame(5, 0x89, [0, 0, 0, 0, ...data]); // the Stop is bytes 11 to 17
+        const cuts = [[], [18]];
+        for (let i = 1; i < 11; i++) cuts.push([i], [i, 18], ...Array.from({ length: 10 - i }, (_, k) => [i, i + k + 1, 18]));
+        for (const cut of cuts) {
+            assert.strictEqual(c.say(0x87, 0, 0, ...le(data.length, 4), ...le(zlib.crc32(Buffer.from(data)), 4))[0], 0);
+            c.state.inject.stopRefuse = 1;
+            c.got = Buffer.alloc(0);
+            const at = [0, ...cut, ...(cut.length ? [11] : []), f.length].sort((a, b) => a - b);
+            for (let i = 1; i < at.length; i++) { c.write(f.subarray(at[i - 1], at[i])); c.wait(5); }
+            assert.deepStrictEqual(c.frames().map((x) => [x.number, x.cmd, x.body[0]]), [[5, 0x89, 0]], 'cut at ' + at);
+            assert.strictEqual(c.say(0x8b)[0], 0, 'cut at ' + at);
+            assert.strictEqual(c.say(0x30)[0], 1); // now it is Stop
+        }
+    },
+    async 'nor behind noise or the rest of another frame'() {
+        for (const before of [[[1, 2, 0xf5, 0, 0]], [encodeFrame(4, 0x17, []).subarray(0, 4), encodeFrame(4, 0x17, []).subarray(4)]]) {
+            const c = await start(), data = [1, 2, ...encodeFrame(9, 0x30, []), 3], f = encodeFrame(5, 0x89, [0, 0, 0, 0, ...data]);
+            assert.strictEqual(c.say(0x87, 0, 0, ...le(data.length, 4), ...le(zlib.crc32(Buffer.from(data)), 4))[0], 0);
+            c.state.inject.stopRefuse = 1;
+            c.got = Buffer.alloc(0);
+            if (before.length > 1) c.write(before[0]);
+            c.write([...before[before.length - 1], ...f.subarray(0, 11)]);
+            c.write(f.subarray(11, 18));
+            c.write(f.subarray(18));
+            c.wait(20);
+            assert.deepStrictEqual(c.frames().map((x) => [x.cmd, x.body[0]]).pop(), [0x89, 0]);
+            assert.deepStrictEqual([c.say(0x8b)[0], c.state.inject.stopRefuse, c.say(0x30)[0]], [0, 1, 1]);
+        }
+    },
+    async 'the state and handle() stay out of the way of the line'() {
         const c = await start();
-        c.state.inject.windowSilent = [2];
-        c.write([2, 0xdc]);
-        assert.strictEqual(c.say(2).length, 0);
+        c.write([253, 254, 255].flatMap((n) => [...encodeFrame(n, 0x17, [])]).concat(...encodeFrame(1, 0x16, [100, 0])));
+        assert.deepStrictEqual([...c.handle([1, 0x17])], [4, 0, 0x17, 100, 0]); // behind what was written
+        c.wait(20);
+        assert.deepStrictEqual(c.frames().map((f) => [f.number, f.body[1] | f.body[2] << 8]).slice(0, 3), [[253, 400], [254, 400], [255, 400]]);
+        // In the middle of an upload chunk whose data holds a whole All On.
+        const data = [...encodeFrame(9, 0xff, [3]), 1, 2], f = encodeFrame(5, 0x89, [0, 0, 0, 0, ...data]);
+        assert.strictEqual(c.say(0x87, 0, 0, ...le(data.length, 4), ...le(zlib.crc32(Buffer.from(data)), 4))[0], 0);
+        c.write(f.subarray(0, 17));
+        assert.strictEqual(c.state.displayActive, false);
+        assert.strictEqual(c.handle([1, 0x17])[1], 0);
+        c.write(f.subarray(17));
+        c.wait(20);
+        assert.strictEqual(c.say(0x8b)[0], 0);
+    },
+    async 'handle() meets the faults too'() {
+        const c = await start();
+        Object.assign(c.state.inject, { stopSkip: 1, stopRefuse: 1, windowSilent: [3] });
+        const long = [68, 0x30, ...new Array(67).fill(0)]; // no Stop: the faults wait
+        assert.strictEqual(c.handle(long)[1], 1);
+        assert.strictEqual(c.say(0x30, ...long.slice(2))[0], 1);
+        assert.deepStrictEqual([c.state.inject.stopSkip, c.state.inject.stopRefuse], [1, 1]);
+        assert.deepStrictEqual([0, 0, 0].map(() => c.handle([1, 0x30])[1]), [0, 1, 0]);
+        assert.deepStrictEqual([c.state.inject.stopSkip, c.state.inject.stopRefuse, c.handle([2, 0xdc, 3]).length], [0, 0, 0]);
+    },
+    async 'a late reply does not reach the next connection'() {
+        const c = await start(), first = c.onData;
+        c.state.inject.windowLate = { panel: 1, ms: 30 };
+        c.write(encodeFrame(1, 0xdc, [1])); c.wait(20);
+        assert.strictEqual(c.idle(), false);
+        c.onData = (b) => first(b);
+        await new Promise((done) => setTimeout(done, 60));
+        assert.strictEqual(c.got.length, 0);
+    },
+    async 'after a reset the controller is silent, and idle'() {
+        const c = await start();
+        assert.strictEqual(c.say(0x01)[0], 0);
+        clock += 1;
+        assert.strictEqual(c.idle(), true);
+        assert.strictEqual(c.say(0x30), null);
+    },
+    async 'a frame that was given up hides no later command'() {
+        const c = await start();
         c.state.inject.stopRefuse = 1;
-        c.write([1]);
-        assert.strictEqual(c.say(0x30)[1], 1);
-        assert.strictEqual(c.say(1, 0x30)[1], 0);
+        c.write(encodeFrame(3, 0x32, new Array(1064).fill(0)).subarray(0, 500));
+        c.wait(400);
+        assert.strictEqual(c.say(0x30)[0], 1);
+        assert.deepStrictEqual(c.state.log, [0x30]);
     },
-    async 'the state is not made up while a file is under way'() {
+    async 'a request in the layout of a retired command does nothing'() {
         const c = await start();
-        c.write([0x85, 0, 0, ...le(100, 8), 1]);
-        assert.throws(() => c.state.aoMv);
+        for (const old of [[0x85, 1, 0, 5, 0, 0, 0, 0, 0, 0, 0], [0xe0, 0x8f, 1, 0, 0, 0, 0, 0, 0], [1], [], [0x32], [0x32, 0, 0, ...new Array(1064).fill(0)], [0x32, 0x8f, 0, ...new Array(48).fill(0)]]) assert.throws(() => c.handle(old), /short layout/);
+        assert.deepStrictEqual([...c.say(0x80)], [0, 1, 0]); // the pattern is still there
     },
-    async 'half a command is dropped by the firmware, and the next one is answered'() {
+    async 'idle waits for a Stop behind a stray marker'() {
         const c = await start();
-        c.say(3, 0xa0);
-        c.wait(500);
-        assert.strictEqual(c.say(1, 0xd2)[2], 0xd2);
+        c.write([0xf5, ...encodeFrame(7, 0x30, [])]);
+        c.wait(100);
+        assert.deepStrictEqual([c.got.length, c.idle()], [0, false]);
+        c.wait(300);
+        assert.deepStrictEqual(c.frames().map((f) => f.number), [7]);
+        c.wait(300);
+        clock += 1; // the controller's clock ends each run a little ahead
+        assert.strictEqual(c.idle(), true);
+    },
+    async 'number 0 meets no fault'() {
+        const c = await start();
+        c.state.inject.stopRefuse = 1;
+        c.write(encodeFrame(0, 0x30, [])); c.wait(20);
+        assert.deepStrictEqual([c.got.length, c.state.inject.stopRefuse], [0, 1]);
     },
     async 'a fault meets the request it is for'() {
         const c = await start();
         c.state.inject.windowSilent = [2];
-        const r = c.say(2, 0xdc, 1, 2, 0xdc, 2);
-        assert.strictEqual(r.length, r[0] + 1);
+        c.write([...encodeFrame(1, 0xdc, [1]), ...encodeFrame(2, 0xdc, [2])]);
+        c.wait(20);
+        assert.deepStrictEqual(c.frames().map((f) => f.number), [1]);
         c.state.inject.windowSilent = [1];
-        c.wait(500);
-        assert(c.say(2, 0xdc, 2).length > 3 && c.say(2, 0xdc, 1).length === 0);
+        assert(c.say(0xdc, 2) && c.say(0xdc, 1) === null);
     },
     async 'reading the state leaves no trace'() {
         const [a, b] = [await start(), await start()];
         for (const c of [a, b]) {
             const from = clock;
-            c.say(3, 0xae, 1, 0);
-            c.say(8, 0x92, 3, 0xf4, 1, ...le(1000, 4)); // PWM; it stops when the host is silent
+            c.say(0xae, 1, 0);
+            c.say(0x92, 3, 0xf4, 1, ...le(1000, 4)); // PWM; it stops when the host is silent
             for (let i = 0; i < 100; i++) { if (c === b) { b.state.displayActive; b.state.aoMv; b.state.pwmDuty; } c.wait(100); }
-            c.left = c.say(1, 0x93);
+            c.left = c.say(0x93);
             clock = from;
         }
         assert.strictEqual(text(a.left), text(b.left));
-        assert(a.left[4] & 8, 'the PWM has timed out: ' + text(a.left));
+        assert(a.left[2] & 8, 'the PWM has timed out: ' + text(a.left));
     },
     async 'the state follows a request of handle() as well'() {
         const c = await start();
@@ -117,8 +214,10 @@ const tests = {
     async 'the server answers what was sent before its input ended'() {
         const web = process.env.WEB_DISPLAY_TOOLS;
         if (!web) return 'skipped: set WEB_DISPLAY_TOOLS';
-        const r = spawnSync('node', [path.join(__dirname, 'old-names-server.js'), web, '{}'], { input: Buffer.from([13, 0xdd, 1, 2, 1, 1, 0xe8, 3, 0xd0, 7, 0xb8, 0xb, 0xa0, 0xf, 1, 0xd2]), timeout: 30000 });
-        assert.deepStrictEqual([r.status, r.stdout[2], r.stdout[r.stdout[0] + 3]], [0, 0xdd, 0xd2]); // a stored table takes 0.4 s
+        const r = spawnSync('node', [path.join(__dirname, 'old-names-server.js'), web, '{}'], { input: Buffer.from([...encodeFrame(1, 0xdd, [1, 2, 1, 1, 0xe8, 3, 0xd0, 7, 0xb8, 0xb, 0xa0, 0xf]), 0xf5, ...encodeFrame(2, 0xd2, [])]), timeout: 30000 });
+        assert.strictEqual(r.status, 0, String(r.stderr));
+        const f = frameAt(r.stdout, 0); // a stored table takes 0.4 s; the stray marker behind it 0.25 s
+        assert.deepStrictEqual([r.status, f.cmd, frameAt(r.stdout, f.end).cmd], [0, 0xdd, 0xd2]);
     }
 };
 (async () => {

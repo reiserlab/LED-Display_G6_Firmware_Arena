@@ -34,29 +34,11 @@ require('./build/arena-sim-wasm.js')().then((m) => {
         }
     }
     m._sim_begin();
-    const buf = m._malloc(4096);
-    const hex = (v, w) => (v >>> 0).toString(16).padStart(w, '0');
-    const out = [];
     for (const line of fs.readFileSync(0, 'utf8').split('\n')) {
-        const w = line.split('#')[0].trim().split(/\s+/).filter(Boolean);
-        if (!w.length) continue;
-        if (w[0] === 'spi') {
-            out.push(`spi ${m._sim_spi_kib()} KiB ${hex(m._sim_spi_hash(), 8)} at ${m._sim_millis()} ms`);
-            continue;
-        }
-        if (w[0] === 'set') { out.push(setting(line.trim().slice(3)) || 'ok'); continue; }
-        if (w[0] === 'state') { out.push(m.UTF8ToString(m._sim_state())); continue; }
-        if (w[0] === 'step') m._sim_step(Number(w[1]) * 1000);
-        else {
-            const p = put(Uint8Array.from(w, (x) => parseInt(x, 16)));
-            m._sim_write(p, w.length);
-            m._free(p);
-            for (let ms = 0; ms < 20 && !m._sim_pending(); ms++) m._sim_step(1000);
-        }
-        let s = '<';
-        for (let n; (n = m._sim_read(buf, 4096)) > 0; )
-            for (let i = 0; i < n; i++) s += ' ' + hex(m.HEAPU8[buf + i], 2);
-        out.push(s);
+        const p = m.stringToNewUTF8(line);
+        const out = m.UTF8ToString(m._sim_line(p));
+        m._free(p);
+        if (out.startsWith('error:')) { console.error(out); process.exitCode = 1; return; }
+        if (out) console.log(out);
     }
-    console.log(out.join('\n'));
 });
