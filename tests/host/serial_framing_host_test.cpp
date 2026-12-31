@@ -395,6 +395,59 @@ static void test_late_reply() {
   CHECK(usb_tx == frame(0x21, 0xB1, { 0, 'x' }));
 }
 
+// README "One reply at a time": a command that runs gets at most one reply, a dropped reply is never sent
+// later, and replies leave in the order of the commands. Shown over more than 255 commands, so that the numbers
+// come again, all with one opcode, with replies made at once or later (as serviceI2c() does) and a host that
+// stops reading for up to 1.5 s. The payload starts with the count of the command, which tells copies apart.
+static void test_one_reply_each_in_order() {
+  std::mt19937 rnd(5);
+  Rig r; tx_fills = true;
+  constexpr uint32_t n = 3000;
+  for (uint32_t i = 0; i < n; ++i) r.host_writes(frame(1 + i % 255, 0x1E, { (uint8_t)i, (uint8_t)(i >> 8) }));
+  uint32_t ran = 0, reads_at = 0, owed_until = 0;
+  bool owed = false;
+  Bytes reply;
+  std::vector<Bytes> sent;   // the replies counted as sent, in order, as they must be on the wire
+  for (uint32_t end = now_ms + 3000000; now_ms < end && (ran < n || owed || r.sm->lastResponseStatus() != 0xFF); ++now_ms) {
+    if (now_ms >= reads_at) { tx_room = 6144; if (rnd() % 8 == 0) reads_at = now_ms + rnd() % 1500; }
+    r.sm->serviceUsb();
+    if (!owed && r.sm->hasCommand()) {
+      const ParsedCommand &c = r.sm->command();
+      r.sm->startCommand(); ++ran;
+      reply.assign(c.body, c.body + 2);
+      reply.resize(2 + rnd() % 4000, 0xF5);
+      owed = true; owed_until = now_ms + (rnd() % 4 ? 0 : rnd() % 30);
+      r.sm->commandConsumed();
+    }
+    if (owed && now_ms >= owed_until) { r.sm->sendResponse(0x1E, 0, reply.data(), reply.size()); owed = false; }
+    const uint32_t before = r.sm->repliesSent();
+    r.sm->flushResponses();
+    if (r.sm->repliesSent() != before) {
+      Bytes body = { 0 }; body.insert(body.end(), reply.begin(), reply.end());
+      sent.push_back(frame(1 + (ran - 1) % 255, 0x1E, body));
+    }
+  }
+  // What the host makes of it: whole frames with the right check sum. A reply dropped half way is none.
+  std::vector<Bytes> got;
+  for (size_t at = 0; at < usb_tx.size(); ) {
+    size_t next = at + 1;
+    while (next < usb_tx.size() && usb_tx[next] != 0xF5) ++next;
+    const Bytes wire(usb_tx.begin() + (long)at, usb_tx.begin() + (long)next);
+    Bytes f; bool good = wire[0] == 0xF5;
+    for (size_t i = 1; i < wire.size() && good; ++i) {
+      if (wire[i] != 0xF6) { f.push_back(wire[i]); continue; }
+      good = ++i < wire.size() && (wire[i] == 1 || wire[i] == 2);
+      if (good) f.push_back(wire[i] == 1 ? 0xF5 : 0xF6);
+    }
+    at = next;
+    if (good && f.size() >= 7 && f.size() == (size_t)(f[0] | f[1] << 8) + 5
+        && crc_bitwise(f.data(), f.size() - 2) == (f[f.size() - 2] | f[f.size() - 1] << 8)) got.push_back(wire);
+  }
+  CHECK(got == sent);   // each once, whole, in order, and none of a dropped one
+  CHECK(ran == n && sent.size() == r.sm->repliesSent() && sent.size() + r.sm->repliesDropped() == n);
+  CHECK(sent.size() > 255 && r.sm->repliesDropped() > 0);   // both happened
+}
+
 static void test_debug_text() {
   usb_tx.clear(); tx_room = 6144; tx_fills = usb_gone = false;
   g_dbg_on = false; DBG_PRINTF("muted\n"); CHECK(usb_tx.empty());
@@ -423,6 +476,7 @@ int main() {
   test_a_host_that_does_not_read();
   test_a_reply_in_pieces();
   test_late_reply();
+  test_one_reply_each_in_order();
   test_debug_text();
   if (failures == 0) std::printf("ok %d frames %d sequences\n", frames, sequences);
   return failures ? 1 : 0;
