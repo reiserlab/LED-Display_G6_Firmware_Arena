@@ -109,7 +109,8 @@ bool     caps_seen_ = false;
 uint8_t  cc_ = 0;           // 0 none, 1, 2
 uint8_t  bc_lvl_ = 0;
 uint8_t  cc_lvl_[2] = {0, 0};
-bool     cc_ok_[2] = {false, false};   // the last try to read this line worked (else cc_lvl_ is older)
+bool     cc_ok_[2] = {false, false};   // the last try to read this line worked (else cc_lvl_ is 0 after
+                                       // measureCcBlocking(), an older level with PD off)
 bool     cc_sel_ok_ = false;           // the chip took the selection of line cc_meas_
 uint8_t  cc_meas_ = 0;      // PD off: line currently measured (0 = CC1, 1 = CC2)
 bool     vbus_ok_ = false;
@@ -228,19 +229,21 @@ void serviceWindow(uint32_t now) {
 //   1 I2C error      a = register, b = 1 write / 0 read
 //   2 interrupts     a = INTERRUPTA, b = INTERRUPTB, c = INTERRUPT
 //   3 received       a, b = header low, high; c = state
-//   4 sent           a = type, b = object count, c = MessageID
-//   5 state          a = new state (0 = PD turned off: at start-up, no contract in time)
+//   4 sent           a = type, b = object count, c = MessageID; an I2C error on register
+//                    0x43 right after it = the chip did not take it (it is tried again)
+//   5 state          a = new state (0 = PD turned off: at start-up because no contract came
+//                    in time, later by a command)
 //   6 PD start       a, b, c = time since the controller started, ms (24 bits, low byte
 //                    first; 0xFFFFFF = that or longer). Also written by a start that is
-//                    then refused for want of a source: no state entry follows it.
+//                    then refused for want of a source: only a state 0 can follow it.
 //   7 CC lines       a = level on CC1, b = level on CC2 (0 none, 1 default, 2 1.5 A, 3 3 A),
-//                    c = input voltage present; 0xFF in any of them = not read (I2C error;
-//                    the start then goes by the last level that was read). At a PD start,
-//                    and with PD off whenever the line in use changes (a source that takes
-//                    its pull-up away): seen up to 2 x kCcMeasureMs after it happened.
+//                    c = input voltage present; 0xFF in any of them = not read (I2C error).
+//                    At a PD start both lines. With PD off one line, when its level came or
+//                    went or it can be read again; the other one is then 0xFE. Each line is
+//                    read every 2 x kCcMeasureMs, later when the main loop is held up.
 //   8 trace full     a, b = events not kept (low byte first; 0xFFFF = that or more),
 //                    c = state at the last of them, whose time this entry has
-constexpr uint8_t kNotRead = 0xFF;
+constexpr uint8_t kNotRead = 0xFF, kOtherLine = 0xFE;
 uint8_t  trace_[kTraceMax][6];
 uint8_t  trace_n_ = 0;
 uint32_t trace_t0_ = 0;
@@ -309,23 +312,32 @@ void traceCc() {
         (cc_ok_[0] || cc_ok_[1]) ? (uint8_t)vbus_ok_ : kNotRead);
 }
 
-// Measure both CC lines (blocking, about 1 ms). Rd stays on both. A line that
-// could not be selected or read keeps its last level and is marked in cc_ok_.
-void measureCcBlocking() {
-  uint8_t st0 = 0;
-  for (uint8_t line = 0; line < 2; ++line) {
-    cc_sel_ok_ = wr(REG_SWITCHES0, SW0_PDWN | (line == 0 ? SW0_MEAS_CC1 : SW0_MEAS_CC2));
-    delayMicroseconds(300);
-    cc_ok_[line] = cc_sel_ok_ && rdN(REG_STATUS0, &st0, 1);
-    if (cc_ok_[line]) {
-      cc_lvl_[line] = st0 & ST0_BC_LVL;
-      vbus_ok_ = st0 & ST0_VBUSOK;
-    }
-  }
-  cc_meas_ = 1;
+// The line in use, by the levels in cc_lvl_.
+void chooseCc() {
   if (cc_lvl_[0] == 0 && cc_lvl_[1] == 0) cc_ = 0;
   else cc_ = (cc_lvl_[0] >= cc_lvl_[1]) ? 1 : 2;
   bc_lvl_ = cc_ ? cc_lvl_[cc_ - 1] : 0;
+}
+
+// Measure both CC lines (blocking, about 1 ms; a transfer on a stuck bus ends
+// after at most 50 ms). Rd stays on both. A line that could not be selected or
+// read in three tries counts as level 0 and is marked in cc_ok_: a PD start
+// must not go by a level from before.
+void measureCcBlocking() {
+  uint8_t st0 = 0;
+  for (uint8_t line = 0; line < 2; ++line) {
+    cc_ok_[line] = false;
+    for (uint8_t attempt = 0; attempt < 3 && !cc_ok_[line]; ++attempt) {
+      cc_sel_ok_ = wr(REG_SWITCHES0, SW0_PDWN | (line == 0 ? SW0_MEAS_CC1 : SW0_MEAS_CC2));
+      if (!cc_sel_ok_) continue;
+      delayMicroseconds(300);
+      cc_ok_[line] = rdN(REG_STATUS0, &st0, 1);
+    }
+    cc_lvl_[line] = cc_ok_[line] ? (uint8_t)(st0 & ST0_BC_LVL) : 0;
+    if (cc_ok_[line]) vbus_ok_ = st0 & ST0_VBUSOK;
+  }
+  cc_meas_ = 1;
+  chooseCc();
 }
 
 constexpr uint8_t kTxWriteTries = 8;
@@ -508,8 +520,7 @@ void pollChip() {
   if (!rdN(REG_STATUS0A, r, 7)) {
     // Keep the chip as it is (receiver on the active line) and keep trying.
     if (bus_error_run_ >= kBusErrorLimit && state_ != kPdBusError) {
-      state_ = kPdBusError;
-      trace(5, state_);
+      setState(kPdBusError);
       contract_mv_ = contract_ma_ = 0;
       // What was queued and what the source offered are out of date by the
       // time the bus is back: a request needs fresh Source_Capabilities.
@@ -616,15 +627,16 @@ void service() {
     if (now - cc_ms_ < kCcMeasureMs) return;
     cc_ms_ = now;
     uint8_t st0;
+    const bool was_ok = cc_ok_[cc_meas_];
     cc_ok_[cc_meas_] = cc_sel_ok_ && rdN(REG_STATUS0, &st0, 1);   // not selected: it would be the other line's level
     if (cc_ok_[cc_meas_]) {
-      cc_lvl_[cc_meas_] = st0 & ST0_BC_LVL;
+      const uint8_t lvl = st0 & ST0_BC_LVL;
+      const bool news = !was_ok || (lvl != 0) != (cc_lvl_[cc_meas_] != 0);
+      cc_lvl_[cc_meas_] = lvl;
       vbus_ok_ = st0 & ST0_VBUSOK;
-      const uint8_t cc_before = cc_;
-      if (cc_lvl_[0] == 0 && cc_lvl_[1] == 0) cc_ = 0;
-      else cc_ = (cc_lvl_[0] >= cc_lvl_[1]) ? 1 : 2;
-      bc_lvl_ = cc_ ? cc_lvl_[cc_ - 1] : 0;
-      if (cc_ != cc_before) traceCc();
+      chooseCc();
+      // Only what was read now: the other line's level is from another time.
+      if (news) trace(7, cc_meas_ == 0 ? lvl : kOtherLine, cc_meas_ == 1 ? lvl : kOtherLine, vbus_ok_);
     }
     cc_meas_ ^= 1;
     cc_sel_ok_ = wr(REG_SWITCHES0, SW0_PDWN | (cc_meas_ == 0 ? SW0_MEAS_CC1 : SW0_MEAS_CC2));
@@ -697,7 +709,10 @@ const char *pdStart(uint16_t max_ma) {
   measureCcBlocking();
   traceCc();
   if (cc_ == 0) {
-    state_ = kPdOff;
+    // PD may have been on (a second start before the source answered), and the
+    // writes above may have failed: off only when the chip took it.
+    if (const char *err = pdStop(true)) return err;
+    if (!cc_ok_[0] || !cc_ok_[1]) return "I2C error reading the CC lines";
     return "no source on CC1 or CC2 (power is not arriving on USB-C)";
   }
   want_ma_ = max_ma;
@@ -748,12 +763,12 @@ const char *pdStop(bool force) {
   if (!ok) {
     // The chip may still be acknowledging: do not claim PD is off. pollChip()
     // keeps trying the bus; the host sees bus_error and can stop again.
-    if (state_ != kPdBusError) { state_ = kPdBusError; trace(5, state_); }
+    if (state_ != kPdBusError) setState(kPdBusError);
     return "I2C error turning PD off: the chip may still acknowledge messages";
   }
   cc_meas_ = 0;
   cc_sel_ok_ = true;
-  if (state_ != kPdOff) { state_ = kPdOff; trace(5, state_); }   // the end of a start that got no contract
+  if (state_ != kPdOff) setState(kPdOff);
   return nullptr;
 }
 

@@ -43,6 +43,11 @@ SCENARIOS = [
     "a_cc_line_that_cannot_be_read_says_so",
     "a_cc_line_that_cannot_be_selected_says_so",
     "no_cc_line_can_be_read",
+    "a_level_from_before_does_not_pick_the_line",
+    "one_failed_reading_is_tried_again",
+    "a_turned_cable_shows_each_line",
+    "a_loss_before_an_i2c_fault_stays_in_the_trace",
+    "a_second_start_on_a_dead_bus_does_not_claim_off",
     "a_lost_selection_with_pd_off_mixes_no_lines",
     "a_full_trace_says_how_much_is_missing",
 ]
@@ -94,13 +99,15 @@ def test_the_tool_reads_what_the_firmware_writes(exe, tool):
     t = _firmware_trace(exe, tool, "no_source_on_usb_c_costs_no_time")
     assert len(t) == 2 and t[1].endswith("CC1 none, CC2 none, input voltage yes")
     t = _firmware_trace(exe, tool, "a_cc_line_that_cannot_be_read_says_so")
-    assert t[1].endswith("I2C error  reg 0x40 read")
-    assert t[2].endswith("CC1 none, CC2 not read, input voltage yes")
+    assert all(s.endswith("I2C error  reg 0x40 read") for s in t[1:4])
+    assert t[4].endswith("CC1 none, CC2 not read, input voltage yes")
     t = _firmware_trace(exe, tool, "no_cc_line_can_be_read")
     assert any(s.endswith("CC1 not read, CC2 not read, input voltage not read") for s in t)
+    t = _firmware_trace(exe, tool, "a_pull_up_that_goes_away_is_traced")
+    assert t[-1].endswith("CC lines   CC2 none, input voltage yes")
     t = _firmware_trace(exe, tool, "a_full_trace_says_how_much_is_missing")
     assert len(t) == 30
-    assert re.search(r"trace full +\d+ later events not kept; state at the last one: no_response$", t[-1])
+    assert re.search(r"trace full +at least 65535 later events not kept; state at the last one: bus_error$", t[-1])
 
 
 def test_the_tool_on_odd_traces(tool):
