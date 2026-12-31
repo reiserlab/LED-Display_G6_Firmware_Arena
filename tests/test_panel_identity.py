@@ -42,7 +42,7 @@ from .commands import (
     controller_features,
 )
 from .test_stream_trigger import build_block, pack_gray_16
-from .transport import parse_response
+from .transport import build_frame
 
 CE_DISPLAY_ACTIVE = 10
 INVENTORY_FP_IN_PROGRESS = 0x04
@@ -137,8 +137,7 @@ def _dim_frame(transport):
     n = _panels(transport)
     block = build_block(0x31, pack_gray_16([[1] * 20 for _ in range(20)], 0))
     frame = b"FR\x00\x00" + block * n
-    transport._send(bytes([STREAM_FRAME_CMD, len(frame) & 0xFF, len(frame) >> 8]) + frame)
-    st, echo, payload, _ = parse_response(transport._recv_raw(timeout=4.0))
+    st, echo, payload, _ = transport.exchange(build_frame(STREAM_FRAME_CMD, frame), 4.0)
     assert (st, echo) == (0, STREAM_FRAME_CMD), bytes(payload)
 
 

@@ -31,7 +31,6 @@ def stamp_now() -> str:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port")
-    ap.add_argument("--ip")
     ap.add_argument("--interval", type=float, default=1.0, help="seconds between samples (default 1)")
     ap.add_argument("--count", type=int, default=0, help="stop after N samples (default: until Ctrl-C)")
     ap.add_argument("--bump-g", type=float, default=0.25, help="wake-up threshold in g (default 0.25)")

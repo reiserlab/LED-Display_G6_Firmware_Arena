@@ -1,21 +1,16 @@
-"""HIL tests for GET_PATTERN_BLOCK (0x8C): read a pattern file in framed blocks.
+"""HIL tests for GET_PATTERN_BLOCK (0x8C): read a pattern file in blocks.
 
-Why the command exists: the 0x84 download streams the whole file as raw bytes.
-A browser on macOS reads the port in a tty mode (PARMRK) whose kernel input
-queue holds about 1 KB, so a fast stream loses bytes there, and lost bytes in
-0xFF-rich data read as a serial break. With 0x8C the host asks for one block
-at a time, so no more than one framed reply (at most 200 bytes) is ever in
-flight.
+The host asks for one block at a time and picks its length, so no more is in flight than its
+serial layer takes: Chrome on macOS holds about 1 KB and lost bytes of the raw downloads that
+earlier firmware had (0x84, 0x8A).
 
-Wire:
-  request  [08 8C idx_lo idx_hi off_b0 off_b1 off_b2 off_b3 len]   idx 1-based
-  reply    framed, payload = file size u32 LE, the request's offset u32 LE,
-           pattern-list generation u16 LE, the request's index u16 LE, then up
-           to min(len, 184) bytes
+  arguments      index u16 (1-based), offset u32, length u16
+  reply payload  file size u32, the request's offset u32, pattern-list generation u16,
+                 the request's index u16, then up to min(length, 4096) bytes
 
 Indexes 0xFF00 and 0xFF01 are the card's /MANIFEST.bin and /MANIFEST.txt, read
 the same way (status 5 when the file is not on the card). With them a host can
-build the ZIP that GET_SD_ARCHIVE (0x8A) streams from block reads alone.
+build an archive of the card.
 
 The echoed index and offset let a host refuse a reply that belongs to an
 earlier request. The generation changes when a pattern file is added, deleted,
@@ -24,7 +19,7 @@ over.
 
 Most tests do not write to the SD card: they use a pattern that is already on
 it and skip when there is none. Two exceptions: one test turns the display on
-for a moment (ALL_ON, like the 0x84 guard test), and
+for a moment (ALL_ON), and
 test_generation_changes_with_the_files uploads one small pattern, renames and
 rewrites it, and deletes it again.
 
@@ -33,10 +28,9 @@ formats the SD card):
     pixi run pytest tests/test_pattern_block.py --transport=serial
 """
 
-import hashlib
+import binascii
 import struct
 import time
-import zlib
 from pathlib import Path
 
 import pytest
@@ -48,10 +42,7 @@ from .commands import (
     GET_CONTROLLER_INFO_CMD,
     GET_FILE_COUNT_CMD,
     GET_PATTERN_BLOCK_CMD,
-    GET_PATTERN_FILE_CMD,
-    GET_PATTERN_FILENAME_CMD,
     GET_PATTERN_INFO_CMD,
-    GET_SD_ARCHIVE_CMD,
     STOP_DISPLAY_CMD,
     controller_features,
 )
@@ -60,19 +51,17 @@ CE_SD_FILE_ERROR = 5         # ControllerError enum, src/constants.h
 CE_DISPLAY_ACTIVE = 10
 ROOT_FILE_BASE = 0xFF00      # CommandProcessor::kBlockRootFileBase
 ROOT_FILES = ("MANIFEST.bin", "MANIFEST.txt")   # index ROOT_FILE_BASE + position
-ARCHIVE_MAX_ENTRIES = 258    # CommandProcessor::kArchiveMaxEntries
 GRATING_PAT = Path(__file__).parent / "data" / "G6_2x10_grating_rotation_20px_50pct.pat"   # ~81 KB
-BLOCK_MAX = 184              # CommandProcessor::kBlockMaxBytes
+BLOCK_MAX = 4096             # CommandProcessor::kBlockMaxBytes
 BLOCK_HEADER = 12            # file size u32, offset u32, generation u16, index u16
 MAX_TEST_FILE_BYTES = 2 * 1024 * 1024   # keep the whole-file comparison short
-MAX_ARCHIVE_TEST_BYTES = 64 * 1024 * 1024   # whole card by blocks: about 1 s per 1 to 2 MB over USB serial
 
 
 def _block(transport, idx: int, offset: int, length: int):
     """One 0x8C request. Returns (status, file_size or None, data, payload).
     Every good reply must echo the request's index and offset."""
     st, echo, payload, _ = transport.command(
-        GET_PATTERN_BLOCK_CMD, struct.pack("<HIB", idx, offset, length), timeout=5.0,
+        GET_PATTERN_BLOCK_CMD, struct.pack("<HIH", idx, offset, length), timeout=5.0,
     )
     assert echo == GET_PATTERN_BLOCK_CMD
     if st != 0:
@@ -133,21 +122,18 @@ def test_feature_bit_is_reported(transport):
     assert controller_features(payload) & (1 << FEATURE_PATTERN_BLOCK_READ)
 
 
-def test_blocks_equal_the_stream_download(transport, sd_pattern):
-    """The file read block by block is the file 0x84 streams."""
+@pytest.mark.parametrize("length", [184, 1000, 1024, BLOCK_MAX])
+def test_every_block_length_gives_the_same_file(transport, sd_pattern, length):
     idx, size = sd_pattern
-    got = bytearray()
-    while len(got) < size:
-        st, file_size, data, _ = _block(transport, idx, len(got), BLOCK_MAX)
-        assert st == 0
-        assert file_size == size
-        assert 0 < len(data) <= BLOCK_MAX
-        got += data
-    assert len(got) == size
-
-    st, echo, stream, _ = transport.download_file(idx, timeout=60.0)
-    assert st == 0 and echo == GET_PATTERN_FILE_CMD
-    assert bytes(got) == stream
+    st, _, data, _ = transport.download_file(idx, timeout=60.0, block=length)
+    assert st == 0 and len(data) == size
+    # The pattern's own check sums: the last frame's CRC-16 closes the file.
+    n, rows, cols, gs = struct.unpack_from("<H", data, 6)[0], data[8], data[9], data[10]
+    frame = 4 + rows * cols * {1: 53, 2: 203}[gs] + 2
+    assert size == 18 + n * frame
+    for i in range(n):
+        body = data[18 + i * frame: 18 + (i + 1) * frame]
+        assert binascii.crc_hqx(body[:-2], 0xFFFF) == struct.unpack("<H", body[-2:])[0], f"frame {i}"
 
 
 def test_block_at_an_arbitrary_offset(transport, sd_pattern):
@@ -163,10 +149,9 @@ def test_block_at_an_arbitrary_offset(transport, sd_pattern):
 
 
 def test_length_is_capped(transport, sd_pattern):
-    """A request for more than 184 bytes returns at most 184: the framed reply
-    has to fit the controller's 200-byte response buffer."""
+    """A request for more than 4096 bytes returns 4096 at most."""
     idx, size = sd_pattern
-    st, file_size, data, _ = _block(transport, idx, 0, 255)
+    st, file_size, data, _ = _block(transport, idx, 0, 0xFFFF)
     assert st == 0 and file_size == size
     assert len(data) == min(BLOCK_MAX, size)
 
@@ -204,9 +189,9 @@ def test_index_out_of_range(transport):
 
 
 def test_wrong_frame_length_is_refused(transport, sd_pattern):
-    """The command takes exactly seven parameter bytes."""
+    """The command takes exactly eight argument bytes."""
     idx, size = sd_pattern
-    for params in (struct.pack("<HI", idx, 0), struct.pack("<HIBB", idx, 0, 10, 0)):
+    for params in (struct.pack("<HI", idx, 0), struct.pack("<HIB", idx, 0, 10), struct.pack("<HIHB", idx, 0, 10, 0)):
         st, echo, _, _ = transport.command(GET_PATTERN_BLOCK_CMD, params, timeout=5.0)
         assert echo == GET_PATTERN_BLOCK_CMD
         assert st != 0
@@ -328,7 +313,7 @@ def test_generation_changes_with_the_files(transport, sd_pattern):
 
 
 def test_block_refused_while_display_active(transport, sd_pattern):
-    """Same guard as the 0x84 download: no SD read while a display runs."""
+    """No SD read while a display runs."""
     idx, size = sd_pattern
     try:
         st_on, _, _, _ = transport.command(ALL_ON_CMD)
@@ -343,49 +328,8 @@ def test_block_refused_while_display_active(transport, sd_pattern):
 
 
 # ---------------------------------------------------------------------------
-# Manifest files and the archive built from blocks
+# Manifest files
 # ---------------------------------------------------------------------------
-
-def store_zip(entries) -> bytes:
-    """The ZIP that GET_SD_ARCHIVE streams, built from (name, bytes) pairs in
-    order: stored entries with data descriptors, all dates and attributes zero
-    (CommandProcessor::serviceArchive). webDisplayTools builds the same bytes in
-    js/arena-wire-g6.js (buildSdArchiveZip); STORE_ZIP_GOLDEN ties the two."""
-    out = bytearray()
-    central = bytearray()
-    for name, data in entries:
-        raw = name.encode("latin-1")   # one byte per character, as the card gives the name
-        crc = zlib.crc32(data) & 0xFFFFFFFF
-        offset = len(out)
-        out += struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0x0008, 0, 0, 0, 0, 0, 0, len(raw), 0) + raw
-        out += data
-        out += struct.pack("<IIII", 0x08074B50, crc, len(data), len(data))
-        central += struct.pack(
-            "<IHHHHHHIIIHHHHHII",
-            0x02014B50, 20, 20, 0x0008, 0, 0, 0, crc, len(data), len(data),
-            len(raw), 0, 0, 0, 0, 0, offset,
-        ) + raw
-    cd_offset = len(out)
-    out += central
-    out += struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(entries), len(entries), len(central), cd_offset, 0)
-    return bytes(out)
-
-
-# SHA-256 of store_zip(STORE_ZIP_SAMPLE). The same sample and hash are in
-# webDisplayTools tests/test-pattern-block-read.js, so the two builders agree.
-STORE_ZIP_SAMPLE = (
-    ("MANIFEST.bin", bytes([2, 0, 0, 0, 0, 0])),
-    ("MANIFEST.txt", b"Pattern Set\n"),
-    ("patterns/a.pat", bytes(range(256)) * 3),
-    ("patterns/empty.pat", b""),
-)
-STORE_ZIP_GOLDEN = "9a58610a070061001022025493a0fe988f97614575a7b29803ef2119ef2d553d"
-
-
-def test_store_zip_matches_the_shared_sample():
-    """No hardware: the builder used below is the one the web page mirrors."""
-    assert hashlib.sha256(store_zip(STORE_ZIP_SAMPLE)).hexdigest() == STORE_ZIP_GOLDEN
-
 
 def _read_blocks(transport, idx: int):
     """A whole file by blocks. Returns (status, bytes, generation)."""
@@ -410,21 +354,6 @@ def _read_blocks(transport, idx: int):
     return 0, bytes(got), generation
 
 
-def _pattern_name(transport, idx: int) -> str:
-    st, _, payload, _ = transport.command(GET_PATTERN_FILENAME_CMD, struct.pack("<H", idx), timeout=5.0)
-    assert st == 0
-    return bytes(payload[1:1 + payload[0]]).decode("latin-1")
-
-
-def _block_size(transport, idx: int):
-    """The size of a file from a block request for no bytes (None: not on the card)."""
-    st, file_size, _, payload = _block(transport, idx, 0, 0)
-    if st == CE_SD_FILE_ERROR:
-        return None
-    assert st == 0, f"index {idx:#x}: status {st}, {payload!r}"
-    return file_size
-
-
 def test_manifest_index_reads_the_manifest(transport):
     """0xFF00 / 0xFF01 answer with the manifest or with 'not on the card'."""
     transport.command(STOP_DISPLAY_CMD)
@@ -445,42 +374,3 @@ def test_manifest_index_reads_the_manifest(transport):
     if st == 0:
         assert len(data) == 6
         assert struct.unpack_from("<H", data, 0)[0] == _file_count(transport)
-
-
-def test_blocks_rebuild_the_archive(transport):
-    """Both manifests and every pattern, read in blocks and packed by
-    store_zip(), are byte for byte the ZIP that 0x8A streams."""
-    transport.command(STOP_DISPLAY_CMD)
-    count = _file_count(transport)
-    if count == 0:
-        pytest.skip("no pattern on the SD card (or no card): nothing to compare")
-    # The real sizes, from block requests for no bytes (GET_PATTERN_INFO gives none
-    # for a file whose header it cannot read), manifests included.
-    sizes = [_block_size(transport, ROOT_FILE_BASE + pos) for pos in range(len(ROOT_FILES))]
-    sizes += [_block_size(transport, idx) for idx in range(1, count + 1)]
-    total = sum(n or 0 for n in sizes)
-    if count > ARCHIVE_MAX_ENTRIES - len(ROOT_FILES) or total > MAX_ARCHIVE_TEST_BYTES:
-        pytest.skip(f"SD card too large for this comparison ({count} files, {total} bytes)")
-
-    entries = []
-    generations = set()
-    for pos, name in enumerate(ROOT_FILES):
-        st, data, gen = _read_blocks(transport, ROOT_FILE_BASE + pos)
-        if st == CE_SD_FILE_ERROR:
-            continue
-        assert st == 0
-        entries.append((name, data))
-        generations.add(gen)
-    for idx in range(1, count + 1):
-        st, data, gen = _read_blocks(transport, idx)
-        assert st == 0
-        entries.append(("patterns/" + _pattern_name(transport, idx), data))
-        generations.add(gen)
-    assert len(generations) == 1, f"the generation moved during the read: {generations}"
-    assert _file_count(transport) == count, "the pattern list changed during the read"
-
-    st, echo, stream, diag = transport.get_sd_archive(timeout=120.0)
-    assert st == 0 and echo == GET_SD_ARCHIVE_CMD, f"GET_SD_ARCHIVE failed: {st}, {diag}"
-    built = store_zip(entries)
-    assert len(built) == len(stream)
-    assert built == bytes(stream)

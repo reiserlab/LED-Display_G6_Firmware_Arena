@@ -15,7 +15,7 @@ import json, math, os, select, statistics as st, struct, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.environ.get("SOAK_TESTS", os.path.join(HERE, "..")))   # SOAK_TESTS: another checkout's codecs
-from tests.transport import SerialTransport, parse_response
+from tests.transport import SerialTransport
 from tests.telemetry_codec import NO_ACK, REC_STATE, ST_AIN_SAMPLE, SET_FLAG_EVENTS, build_get_block, build_set_telemetry, parse_block
 from tests.panel_reply_codec import SET_FLAG_CHECK, SET_FLAG_CLEAR, parse_summary
 from tests.panel_diag_codec import parse_diag
@@ -328,8 +328,7 @@ def t_stream(seconds):
         block = build_block(PANEL_CMD_GS16_ONESHOT, pack_gray_16(make_grid("all_on", level), 64))
         frame = bytes([ord("F"), ord("R"), 0, 0]) + block * _rows
         try:
-            t._send(bytes([0x32, len(frame) & 0xFF, len(frame) >> 8]) + frame)
-            s, echo, data = parse_response(t._recv_raw(timeout=4.0))[:3]
+            s, echo, data = t.command(0x32, frame, 4.0)[:3]
         except Exception as e:
             raise Stop(f"stream frame {n}: {type(e).__name__}: {e}")
         if s != 0 or echo != 0x32:

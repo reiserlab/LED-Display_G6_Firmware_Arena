@@ -37,7 +37,6 @@ def timed(t, cmd, params=b""):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port")
-    ap.add_argument("--ip")
     ap.add_argument("--expect", choices=("healthy", "fault"), default="healthy")
     ap.add_argument("--seconds", type=float, default=8.0)
     ap.add_argument("--probe-addr", type=lambda s: int(s, 0), default=None,

@@ -31,7 +31,6 @@ from tests.qwiic_sensors import NoQwiicJack, i2c_scan  # noqa: E402
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port")
-    ap.add_argument("--ip")
     ap.add_argument("--addr", type=lambda x: int(x, 0), default=PCA9685.ADDR)
     ap.add_argument("--freq", type=float, default=50.0, help="PWM frame rate, Hz (default 50)")
     ap.add_argument("--channel", type=int, help="servo channel 0..15")

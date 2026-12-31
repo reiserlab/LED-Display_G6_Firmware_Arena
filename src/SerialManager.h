@@ -1,77 +1,92 @@
 #pragma once
 
 #include <Arduino.h>
+#include "commands.h"
 #include "constants.h"
+#include "FrameLink.h"
 #include "MessageSource.h"
-#include "NetworkManager.h"  // for ParsedCommand
 
-// USB-CDC command source. Mirrors NetworkManager's interface but uses the
-// Teensy's USB Serial port (`Serial`) instead of TCP. Accepts the same G4-
-// compatible binary framing — `[length, cmd, params...]` for short commands
-// and `[0x32, len_lo, len_hi, ...]` for stream frames — so a host can drive
-// the controller via USB serial (e.g. browser Web Serial, pio device monitor,
-// raw `cat` / `printf`).
+// A command as the handlers read it. It lies in the receive buffer, and stays
+// valid until SerialManager::commandConsumed().
+struct ParsedCommand {
+  uint8_t        cmd;
+  const uint8_t *body;       // the arguments, behind the opcode
+  uint16_t       body_len;
+  // [length = 1 + body_len, opcode, arguments...]: the form handleBinaryCommand
+  // and its handlers read. Only for commands of at most
+  // short_command_byte_count_max bytes; nullptr for the others.
+  const uint8_t *data;
+  uint16_t       data_len;   // length + 1
+};
+
+// USB-CDC command source: frames of the host link (FrameLink.h, README.md
+// "Host link") on the Teensy's USB Serial port.
 //
-// In DEBUG_SERIAL builds, the same USB CDC link is shared with DBG_PRINTF
-// diagnostic output. The Teensy USB CDC pipe is bidirectional and packet-
-// based, so binary command bytes from the host and text printf bytes from
-// the firmware do not interfere on the wire — but a human-readable terminal
-// monitor will show interleaved text and binary, which can look noisy.
+// One command and one reply at a time. The next command is handed over only
+// when the reply before it has been written to USB: no reply is ever lost to
+// the next one, and a host that writes without reading is stopped, its Stop
+// included.
 class SerialManager : public MessageSource {
  public:
   void begin();
   void serviceUsb();
   void flushResponses();
 
-  bool hasCommand() const { return cmd_ready_; }
+  // A command is waiting and may run: no reply is queued.
+  bool hasCommand() const { return cmd_ready_ && resp_len_ == 0; }
   const ParsedCommand &command() const { return parsed_cmd_; }
-  // rx_held_: bytes buffered behind this command have waited for its handler,
-  // so the partial-command clock restarts at the next serviceUsb().
-  void commandConsumed() override { cmd_ready_ = false; rx_held_ = true; }
+  // Call when the command starts to run. Its request number goes on every
+  // reply until the next call, also on one that is sent later (serviceI2c()).
+  void startCommand() { reply_request_ = cmd_request_; ++frames_run_; }
+  // True for a command that is longer than its opcode allows. The caller
+  // answers status 1 and runs nothing.
+  bool commandTooLong() const { return parsed_cmd_.data == nullptr
+                                       && parsed_cmd_.cmd != AC::STREAM_FRAME_CMD
+                                       && parsed_cmd_.cmd != AC::UPLOAD_CHUNK_CMD; }
+  void refuseCommand() { reply_request_ = cmd_request_; ++refused_; }
+  void commandConsumed();
 
   using MessageSource::sendResponse;  // keep the char* convenience overload
   void sendResponse(uint8_t cmd_echo, uint8_t status,
                     const uint8_t *payload, size_t payload_len) override;
-  size_t readBulkBytes(uint8_t* buf, size_t max_len) override;
-  size_t sendRaw(const uint8_t* buf, size_t len) override;
-  uint8_t lastResponseStatus() const override { return resp_len_ > 0 ? resp_buf_[1] : 0xFF; }
-  uint32_t resyncCount() const { return resync_count_; }
+  uint8_t lastResponseStatus() const override { return resp_len_ > 0 ? resp_buf_[FrameLink::kBodyAt] : 0xFF; }
+  // Where the payload of the next reply goes, reply_payload_byte_count_max
+  // bytes: a handler with a large payload builds it here and passes this
+  // pointer to sendResponse(). Word-aligned from byte 12 on (0x8C reads the
+  // card into it). Only while a command runs (no reply is queued then).
+  uint8_t *replyPayload() override { return resp_buf_ + FrameLink::kBodyAt + 1; }
+
+  // GET_LINK_COUNTERS (0x9C), counted since the start.
+  uint32_t framesRun() const   { return frames_run_; }
+  uint32_t refused() const     { return refused_; }
+  uint32_t repliesSent() const { return replies_sent_; }
+  const FrameLink::Counters &rxCounters() const { return frames_.counters; }
 
  private:
-  static constexpr size_t RX_BUF_SIZE
-      = AC::constants::stream_header_byte_count
-        + AC::constants::frame_buf_byte_count_max + 16;
-  uint8_t rx_buf_[RX_BUF_SIZE];
-  size_t  rx_len_ = 0;
+  // The 23 and 14 bytes in front put the data of an upload chunk (frame + 9)
+  // and of a block read (frame + 18) on a 32-byte boundary: SdFat copies
+  // sector by sector when the address is not word-aligned.
+  static constexpr size_t RX_BUF_SIZE   = AC::constants::command_byte_count_max + FrameLink::kOverhead;   // and one more, see FrameLink::Parser
+  static constexpr size_t RESP_BUF_SIZE = AC::constants::reply_payload_byte_count_max + 2 + FrameLink::kOverhead;
+  alignas(32) uint8_t rx_mem_[23 + RX_BUF_SIZE + 1];
+  alignas(32) uint8_t resp_mem_[14 + RESP_BUF_SIZE];
+  uint8_t *const resp_buf_ = resp_mem_ + 14;
+  size_t         resp_len_ = 0;
 
-  ParsedCommand parsed_cmd_;
-  bool cmd_ready_ = false;
+  FrameLink::Parser frames_{rx_mem_ + 23, RX_BUF_SIZE, AC::constants::command_byte_count_max};
+  ParsedCommand parsed_cmd_ = {};
+  bool     cmd_ready_     = false;
+  uint8_t  cmd_request_   = 0;
+  uint8_t  reply_request_ = 0;
+  uint32_t frames_run_    = 0;
+  uint32_t refused_       = 0;
+  uint32_t replies_sent_  = 0;
 
-  static constexpr size_t RESP_BUF_SIZE = AC::constants::byte_count_per_response_max;
-  uint8_t resp_buf_[RESP_BUF_SIZE];
-  size_t  resp_len_ = 0;
+  // Input that was no frame leaves a telemetry record (STATE telemetry, code
+  // 0xED, arg = bytes dropped, up to 65535), at most one per interval.
+  static constexpr uint32_t drop_record_interval_ms = 250;
+  uint32_t dropped_recorded_ = 0;
+  uint32_t drop_record_ms_   = 0;
 
-  // Receive recovery. A command still incomplete more than
-  // partial_cmd_timeout_ms after its last byte was read (or after the command
-  // before it was released) is dropped. After that, and after any byte
-  // sequence the parser cannot frame, input is discarded until the host has
-  // been quiet for resync_quiet_ms; a host that keeps sending stays
-  // discarded until it pauses. No reply is sent for dropped input. Each event
-  // is counted and, when telemetry is on, leaves a record (STATE telemetry,
-  // code 0xED, arg = first byte of the dropped data).
-  // KNOWN FAULT, not fixed (README.md, "A command left unfinished takes the
-  // next bytes"; tests/test_serial_framing_host.py): until the timeout, the
-  // next bytes the host writes complete the unfinished command, also when
-  // they are a new command. `02 FF` then Stop `01 30` runs all on at range 1.
-  // The timeout runs between two passes of serviceUsb(), not between two
-  // arrivals: a held-up main loop reads a late Stop together with the part.
-  static constexpr uint32_t partial_cmd_timeout_ms = 250;
-  static constexpr uint32_t resync_quiet_ms        = 20;
-  uint32_t last_rx_ms_   = 0;      // millis() when bytes were last read
-  bool     rx_held_      = false;  // a command was pending or just consumed: restart the clock
-  bool     resync_       = false;  // discarding input until the host goes quiet
-  uint32_t resync_count_ = 0;
-
-  void parseIncoming();
-  void startResync(uint8_t first_byte);
+  bool accept(const FrameLink::Frame &f);
 };

@@ -221,7 +221,7 @@ extern Stats stats;
 // and exit.
 // ---------------------------------------------------------------------------
 enum LoadSection : uint8_t {
-  LOAD_INPUT      = 0,  // loopTick (watchdog kick), serviceDisconnects, USB (and TCP) receive and parse
+  LOAD_INPUT      = 0,  // loopTick (watchdog kick), USB receive and parse
   LOAD_COMMANDS   = 1,  // processCommand
   LOAD_DISPLAY    = 2,  // serviceDisplay: SD frame reads + SPI frame transfers
   LOAD_BACKGROUND = 3,  // telemetry, download / upload / archive steps, late boot blank
@@ -302,8 +302,7 @@ constexpr uint32_t watchdog_longop_ms  = 30000;  // finite window for SD format 
 // counter tick rate and program the real 2 s timeout from it.
 void watchdogBegin();
 // Refresh. Called by loopTick(); ALSO call from any bounded spin that runs in
-// main-loop context for longer than the timeout (sendRaw, drainBulkData, the
-// synchronous 0xE0 upload loop). Honours the starve test flag itself. Never
+// main-loop context for longer than the timeout. Honours the starve test flag itself. Never
 // call from an ISR — an ISR that keeps kicking would defeat the point.
 void watchdogKick();
 // Runtime enable/disable (SET_TELEMETRY bit4+bit6). Returns false if the

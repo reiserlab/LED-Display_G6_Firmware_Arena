@@ -9,23 +9,17 @@
 // read in DEBUG_SERIAL builds.
 extern volatile bool g_dbg_on;
 
-// Define DEBUG_SERIAL to enable Serial.printf diagnostics. When undefined, all
+// Define DEBUG_SERIAL to enable the DBG_PRINTF diagnostics. When undefined, all
 // debug prints and their formatting are compiled out.
 //
-// Diagnostics share the single USB-CDC pipe with command responses, so each
-// line is prefixed with AC::constants::diag_line_sentinel (a byte larger than
-// any response length byte) — letting a host demux diagnostics from [length,
-// status, ...] response frames and never desync. The line is emitted only when
-// g_dbg_on is set AND the USB TX buffer has room for a whole line, so a slow or
-// absent reader can never block the control loop (drops the line instead).
+// Each print is one frame of the host link with request number 0
+// (FrameLink.h, kKindDebugText), so it cannot be mixed up with a reply. It is
+// sent only when g_dbg_on is set AND the USB buffers have room for all of it: a
+// slow or absent reader can never block the control loop, the line is dropped.
+// A newline at the end is not sent; text over debug_text_byte_count_max is cut.
 #ifdef DEBUG_SERIAL
-  #define DBG_PRINTF(...) do { \
-      if (g_dbg_on && \
-          Serial.availableForWrite() >= AC::constants::diag_line_byte_count_max) { \
-        Serial.write(AC::constants::diag_line_sentinel); \
-        Serial.printf("[%lu] ", millis()); \
-        Serial.printf(__VA_ARGS__); \
-      } } while (0)
+  void debugPrintf(const char *format, ...) __attribute__((format(printf, 1, 2)));  // BootDiag.h
+  #define DBG_PRINTF(...) do { if (g_dbg_on) debugPrintf(__VA_ARGS__); } while (0)
 #else
   #define DBG_PRINTF(...) ((void)0)
 #endif
@@ -242,31 +236,22 @@ constexpr uint8_t  analog_sample_byte_count        = 7;
 constexpr uint8_t  analog_samples_max_per_reply    = 26;   // 11 + 26 x 7 = 193 bytes, under the 255-byte reply
 
 // -----------------------------------------------------------------------------
-// Ethernet / TCP framing.
+// Host link (FrameLink.h): the largest N of each kind of frame. N counts the
+// opcode and what follows it, without the check sum.
 // -----------------------------------------------------------------------------
 
-constexpr uint16_t ethernet_server_port = 62222;
+constexpr uint16_t upload_chunk_byte_count_max = 4096;   // file bytes in one UPLOAD_CHUNK (0x89) and in one block read (0x8C)
+constexpr uint16_t command_byte_count_max       = 1 + frame_buf_byte_count_max;   // a 16-level stream frame of all panels
+constexpr uint8_t  short_command_byte_count_max = 67;    // every command but STREAM_FRAME and UPLOAD_CHUNK: a rename (0x83) with the longest name
+constexpr uint16_t reply_payload_byte_count_max = 12 + upload_chunk_byte_count_max;   // behind the status byte: a full block read
+static_assert(1 + 4 + upload_chunk_byte_count_max <= command_byte_count_max, "an upload chunk must fit the receive buffer");
 
-// G6 stream header = [0x32, len_lo, len_hi]; no analog_x / analog_y bytes
-// (per g6_03-controller.md § Stream-Frame for G6).
-constexpr uint8_t stream_header_byte_count = 3;
-
-// First byte of a binary command is the "remaining length"; the max legal value
-// for a length byte is 0x31 (50 trailing bytes — comfortably above any G6
-// non-stream command). 0x32 is the stream-command discriminator.
-constexpr uint8_t first_command_byte_max_value_binary = 0x32;
-
+// Every reply but the block read's stays below this: 3 + payload. The number
+// is the reply buffer of the link before 2026-12-31; the record sizes and page
+// lengths that hosts know come from it.
 constexpr uint16_t byte_count_per_response_max = 200;
 
-// DEBUG_SERIAL diagnostic line framing (firmware->host on the USB-CDC pipe).
-// Each diagnostic line is prefixed with diag_line_sentinel; because it exceeds
-// the largest possible response length byte (byte_count_per_response_max), a
-// host can split sentinel-prefixed diagnostic text from [length, status, ...]
-// response frames unambiguously. diag_line_byte_count_max bounds one line
-// (sentinel + "[millis] " + body + newline); DBG_PRINTF only writes when the
-// USB TX buffer has at least this much room.
-constexpr uint8_t diag_line_sentinel        = 0xFF;
-constexpr int     diag_line_byte_count_max  = 110;
+constexpr int debug_text_byte_count_max = 160;   // DBG_PRINTF: longest text of one frame
 
 // -----------------------------------------------------------------------------
 // Controller identity — get-controller-info (0xC2).
@@ -331,6 +316,8 @@ constexpr uint8_t feature_bit_led_scan        = 18;  // LED scan 0xDA/0xDB (LedS
                                                      // time. Only builds for a board with the supply current monitor (arena_10-10
                                                      // v2). Without this bit both opcodes are unknown commands
 constexpr uint8_t feature_bit_panel_raw       = 19;  // 0xD7: one raw message to one panel, with an optional read
+constexpr uint8_t feature_bit_framed_link     = 20;  // host link in frames with a check sum and a request number (FrameLink.h), files in
+                                                     // chunks (0x87-0x8D), link counters 0x9C. A host that can read this bit speaks it
 #ifdef PERF_ASYNC_FRAME
 constexpr bool modes_metronome_present = true;
 #else
@@ -369,7 +356,8 @@ constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventor
                                                (power_input_present ? (1u << feature_bit_power_input) : 0u) |
                                                (1u << feature_bit_larger_pattern) |
                                                (led_scan_present ? (1u << feature_bit_led_scan) : 0u) |
-                                               (panel_raw_present ? (1u << feature_bit_panel_raw) : 0u);
+                                               (panel_raw_present ? (1u << feature_bit_panel_raw) : 0u) |
+                                               (1u << feature_bit_framed_link);
 
 // -----------------------------------------------------------------------------
 // SD pattern backend — Modes 2/3/4 load .pat files from the built-in SD slot.
@@ -384,6 +372,9 @@ constexpr char     manifest_txt_path[]              = "/MANIFEST.txt";
 // Panel firmware image for SPI in-system programming (g6_03 § Panel firmware
 // update). A single image is held at a time; the trailing 32-byte footer is
 // {magic[8], version[16], image_crc32(u32 LE), image_size(u32 LE)}.
+constexpr char     upload_temp_path[]               = "/upload.tmp";   // an upload (0x87-0x8D) until its commit
+constexpr char     upload_same_path[]               = "/upload.same";  // + a digit: a second name of a file's data, after a rename cut short
+constexpr char     replaced_suffix[]                = ".upload-old";   // the file it replaces, beside it, during the commit
 constexpr char     firmware_dir[]                   = "/firmware";
 constexpr char     firmware_path[]                  = "/firmware/panel.bin";
 constexpr uint8_t  firmware_footer_byte_count       = 32;
@@ -694,18 +685,20 @@ constexpr uint8_t  all_on_range_default = 2;
 enum ControllerError : uint8_t {
   CE_NONE            = 0,
   CE_UNKNOWN_CMD     = 1,   // unrecognized opcode
-  CE_BAD_PAYLOAD_LEN = 2,   // framing length mismatch
+  CE_BAD_PAYLOAD_LEN = 2,   // 0x89: wrong offset, the payload names the expected one (u32)
   CE_BAD_PARAM       = 3,   // out-of-range pattern / frame index
   CE_SD_NOT_PRESENT  = 4,   // no SD card mounted
   CE_SD_FILE_ERROR   = 5,   // pattern file missing / unreadable
   CE_HEADER_CRC      = 6,   // pattern header CRC-8 mismatch / bad magic
-  CE_FRAME_CRC       = 7,   // per-frame CRC-16 mismatch / bad FR magic
+  CE_FRAME_CRC       = 7,   // per-frame CRC-16 mismatch / bad FR magic; 0x8B: size or CRC-32 of the upload does not match
   CE_ARENA_MISMATCH       = 8,   // the pattern does not fit this controller: other columns, fewer rows than it drives, or a bad panel mask (PatternFit.h)
   CE_MANIFEST_WRITE_ERROR = 9,   // MANIFEST.bin or MANIFEST.txt write failed
   CE_DISPLAY_ACTIVE       = 10,  // command refused: display is running; stop first
   CE_SD_FORMAT_ERROR      = 11,  // SD.format() failed (purge-memory, 0x8F)
   CE_OLD_PATTERN          = 12,  // a frame holds a range byte above G6::range_max: a pattern file written
                                  // for the retired duty byte (rewrite it, or start the trial with a range)
+  CE_NO_UPLOAD            = 13,  // 0x89 / 0x8B: no upload is open (begin again)
+  CE_LIST_CHANGED         = 14,  // 0x8B: the pattern list changed since the upload began, the target index may name another file
 };
 
 // -----------------------------------------------------------------------------

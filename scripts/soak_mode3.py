@@ -70,6 +70,9 @@ try:
 except ImportError:  # --dry-run works without it
     serial = None
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tests import transport as host_link  # noqa: E402
+
 # --------------------------------------------------------------------------
 # Wire protocol (mirrors src/commands.h / tests/commands.py in the firmware repo)
 # --------------------------------------------------------------------------
@@ -86,7 +89,6 @@ GET_HEALTH_CMD = 0xCA
 GET_FIRMWARE_INFO_CMD = 0xE3
 
 CAP_HEALTH_BIT = 0x80  # GET_CONTROLLER_INFO capability bitmap bit 7
-DIAG_SENTINEL = 0xFF  # DEBUG_SERIAL diagnostic line: 0xFF <ascii> \n
 
 # GET_HEALTH payload, schema ver 1, 66 bytes LE -- CommandProcessor::handleGetHealth.
 # (webDisplayTools' decodeHealth reads only the first 55 bytes; both are accepted.)
@@ -128,7 +130,8 @@ ARENA_STATES = ("ALL_OFF", "ALL_ON", "STREAMING_FRAME", "OPEN_LOOP", "SHOW_FRAME
 
 
 def build_frame(cmd: int, params: bytes = b"") -> bytes:
-    """[length, cmd, params...] -- length excludes itself."""
+    """[length, cmd, params...]: the form of the log and of its readers. On the wire the
+    command goes as a frame (SerialLink.command)."""
     body = bytes([cmd]) + params
     return bytes([len(body)]) + body
 
@@ -274,14 +277,12 @@ class Reply:
         self.payload = payload
         self.dt_ms = dt_ms
         self.stale = stale  # frames with a foreign echo skipped while waiting
-        self.diag = diag or []  # 0xFF diagnostic lines seen while waiting
+        self.diag = diag or []  # diagnostic lines seen while waiting
 
 
 class SerialLink:
-    """USB-CDC link. Single-flight: `command()` blocks until the reply whose echo
-    matches the opcode arrives, or raises ReplyTimeout. Framing mirrors
-    tests/transport.py in the firmware repo (length-prefixed, 0xFF diag lines
-    stripped). A late reply to an EARLIER command (echo mismatch) is skipped and
+    """USB serial link. Single-flight: `command()` blocks until the reply with its request
+    number arrives, or raises ReplyTimeout. A late reply to an EARLIER command is skipped and
     counted (`Reply.stale`) rather than being mistaken for this command's reply.
     """
 
@@ -292,37 +293,21 @@ class SerialLink:
         self.baud = baud
         self.settle = settle
         self._ser = None
-        self._buf = bytearray()
+        self._buf = b""
         self.stale_total = 0
 
     def open(self):
         self._ser = serial.Serial(self.port, baudrate=self.baud, timeout=0.005)
         time.sleep(self.settle)
-        self._ser.reset_input_buffer()
-        self._buf.clear()
+        self.flush_input()
 
     def close(self):
         ser, self._ser = self._ser, None
-        if not ser:
-            return
-        try:
-            # Drain whatever the Teensy is still pushing so its USB TX spin-wait can
-            # exit before the port closes (see SerialTransport.close in the fw tests).
-            deadline = time.monotonic() + 2.0
-            while time.monotonic() < deadline:
-                waiting = ser.in_waiting
-                if waiting:
-                    ser.read(waiting)
-                else:
-                    time.sleep(0.05)
-                    if not ser.in_waiting:
-                        break
-        except Exception:
-            pass
-        try:
-            ser.close()
-        except Exception:
-            pass
+        if ser:
+            try:
+                ser.close()
+            except Exception:
+                pass
 
     @property
     def is_open(self) -> bool:
@@ -334,58 +319,31 @@ class SerialLink:
                 self._ser.reset_input_buffer()
             except Exception:
                 pass
-        self._buf.clear()
+        self._buf = b""
 
     def command(self, cmd: int, params: bytes = b"", timeout: float = 1.0) -> Reply:
         ser = self._ser
         if ser is None:
             raise OSError("port not open")
         t0 = time.monotonic()
-        ser.write(build_frame(cmd, params))
+        message = host_link.build_frame(cmd, params)
+        ser.write(message)
         ser.flush()
-        deadline = t0 + timeout
         stale = 0
         diag: list[str] = []
         while True:
-            frame = self._pop_frame(diag)
-            if frame is not None:
-                status, echo, payload = frame
-                if echo == cmd:
-                    return Reply(status, echo, payload, (time.monotonic() - t0) * 1000.0, stale, diag)
-                stale += 1
-                self.stale_total += 1
-                continue
-            now = time.monotonic()
-            if now >= deadline:
+            frames, self._buf = host_link.split_frames(self._buf)
+            for request, echo, body in frames:
+                if request == 0:
+                    diag.append(body.decode("ascii", "replace").strip())
+                elif request == message[3] and echo == cmd and body:
+                    return Reply(body[0], echo, body[1:], (time.monotonic() - t0) * 1000.0, stale, diag)
+                else:
+                    stale += 1
+                    self.stale_total += 1
+            if time.monotonic() >= t0 + timeout:
                 raise ReplyTimeout(f"response timeout after {int(timeout * 1000)} ms (cmd 0x{cmd:02X})")
-            chunk = ser.read(max(1, ser.in_waiting))
-            if chunk:
-                self._buf.extend(chunk)
-
-    def _pop_frame(self, diag: list):
-        """Consume one complete response frame from the buffer -> (status, echo, payload),
-        or None if incomplete. Leading 0xFF diagnostic lines are consumed into `diag`."""
-        buf = self._buf
-        while buf:
-            if buf[0] == DIAG_SENTINEL:
-                nl = buf.find(b"\n")
-                if nl == -1:
-                    return None
-                diag.append(bytes(buf[1:nl]).decode("ascii", "replace").strip())
-                del buf[: nl + 1]
-                continue
-            length = buf[0]
-            if length == 0:  # never valid (status+echo always present); resync
-                del buf[0]
-                continue
-            if len(buf) < 1 + length:
-                return None
-            frame = bytes(buf[1: 1 + length])
-            del buf[: 1 + length]
-            status = frame[0]
-            echo = frame[1] if len(frame) > 1 else -1
-            return status, echo, frame[2:]
-        return None
+            self._buf += ser.read(max(1, ser.in_waiting))
 
 
 class FakeLink:
@@ -680,14 +638,6 @@ class Soak:
             if track:
                 self.timeouts += 1
                 self._win["timeouts"] += 1
-            # A late reply to THIS command would be taken for the next same-opcode command's
-            # (replies match by opcode only). One probe of a different opcode: Link.command
-            # discards every frame that is not its echo, so a stale reply is consumed here.
-            if cmd != GET_CONTROLLER_INFO_CMD:
-                try:
-                    self.link.command(GET_CONTROLLER_INFO_CMD, b"", 0.3)
-                except Exception:
-                    pass
         except Exception as e:  # SerialException, OSError, ...
             err = f"transport error: {e.__class__.__name__}: {e}"
             if track:

@@ -1,13 +1,8 @@
-"""USB-CDC-specific tests.
-
-Skipped automatically when --transport=tcp is selected.
-"""
+"""The first command after opening the port, and the diagnostic text (0xC3)."""
 
 import pytest
 
 from .commands import ALL_OFF_CMD, SET_DIAG_OUTPUT_CMD
-
-pytestmark = pytest.mark.serial_only
 
 
 def test_settle_not_confused(transport):

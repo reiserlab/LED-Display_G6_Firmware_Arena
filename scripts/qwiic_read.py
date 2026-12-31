@@ -50,7 +50,6 @@ def cell(s, r: dict, flat: dict) -> str:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port")
-    ap.add_argument("--ip")
     ap.add_argument("--interval", type=float, default=0.0,
                     help="extra seconds between rounds (default 0: paced by the slowest integration)")
     ap.add_argument("--count", type=int, default=0, help="stop after N rounds (default: until Ctrl-C)")

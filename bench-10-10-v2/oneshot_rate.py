@@ -15,7 +15,7 @@ import sys
 import time
 
 sys.path.insert(0, "."); sys.path.insert(0, "bench-10-10-v2")
-from tests.transport import SerialTransport, parse_response  # noqa: E402
+from tests.transport import SerialTransport  # noqa: E402
 from tests.test_stream_trigger import pack_gray_16, build_block  # noqa: E402
 import light_tests as L  # noqa: E402
 
@@ -28,12 +28,11 @@ def frame_bytes(rig, panel_cmd, level, duty):
     dark = build_block(panel_cmd, pack_gray_16([[0] * L.N for _ in range(L.N)], duty))
     lit = build_block(panel_cmd, pack_gray_16([[level] * L.N for _ in range(L.N)], duty))
     frame = b"FR\x00\x00" + b"".join(lit if (i + 1) in rig.panels else dark for i in range(rig.panel_count))
-    return bytes([L.STREAM_FRAME, len(frame) & 0xFF, len(frame) >> 8]) + frame
+    return L.build_frame(L.STREAM_FRAME, frame)
 
 
 def send(t, msg):
-    t._send(msg)
-    st, _, payload, _ = parse_response(t._recv_raw(timeout=4.0))
+    st, _, payload, _ = t.exchange(msg, 4.0)
     if st != 0:
         raise SystemExit(f"STREAM_FRAME refused: {bytes(payload).decode(errors='replace')}")
 

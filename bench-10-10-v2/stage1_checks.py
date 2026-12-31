@@ -32,7 +32,7 @@ from tests.commands import (ALL_OFF_CMD, ALL_ON_CMD, DISPLAY_PSRAM_INDEX_CMD, FE
                             TRIAL_PARAMS_CMD)
 from tests.telemetry_codec import ST_ERROR_GLYPH  # noqa: E402
 from tests.test_stream_trigger import GS16_BLOCK_BYTES, PANEL_CMD_GS16_ONESHOT, build_block, make_grid, pack_gray_16  # noqa: E402
-from tests.transport import parse_response  # noqa: E402
+from tests.transport import build_frame  # noqa: E402
 
 STATE = {0: "ALL_OFF", 1: "ALL_ON", 2: "STREAMING_FRAME", 3: "OPEN_LOOP", 7: "ERROR_DISPLAY"}
 MISSING_PATTERN = 0xFFF0
@@ -54,8 +54,7 @@ def stream(s, ranges):
         assert len(block) == GS16_BLOCK_BYTES
         frame += block
     n = len(frame)
-    s.t._send(bytes([STREAM_FRAME_CMD, n & 0xFF, n >> 8]) + frame)
-    st, echo, p, _ = parse_response(s.t._recv_raw(timeout=4.0))
+    st, echo, p, _ = s.t.exchange(build_frame(STREAM_FRAME_CMD, frame), 4.0)
     if echo != STREAM_FRAME_CMD:
         raise BenchError(f"stream frame: got the reply to 0x{echo:02X}")
     return st, bytes(p)

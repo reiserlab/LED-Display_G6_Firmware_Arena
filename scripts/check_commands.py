@@ -37,7 +37,8 @@ PYTHON = ROOT / "tests" / "commands.py"
 
 # Names tests/commands.py keeps for an opcode the firmware no longer has. The
 # value is retired: no opcode of commands.h may use it again.
-RETIRED = {"PSRAM_PLAY_REMOVED_CMD": 0x3B}
+RETIRED = {"PSRAM_PLAY_REMOVED_CMD": 0x3B, "GET_PATTERN_FILE_CMD": 0x84, "SET_PATTERN_FILE_CMD": 0x85,
+           "GET_SD_ARCHIVE_CMD": 0x8A, "SET_FIRMWARE_FILE_CMD": 0xE0}
 
 # A value is a hex literal or a decimal without a leading zero: `010` is 8 in C
 # and 10 to a careless reader, and a suffix or an expression is not read at all.

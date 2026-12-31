@@ -119,8 +119,7 @@ def main():
             [[level if pattern is None or (row // 2 + col // 4) % 2 == pattern else 0 for col in range(n)]
              for row in range(n)], duty))
         frame = b"FR\x00\x00" + b"".join(lit if (i + 1) in rig.panels else dark for i in range(rig.panel_count))
-        rig.t._send(bytes([lt.STREAM_FRAME, len(frame) & 0xFF, len(frame) >> 8]) + frame)
-        st, _, payload, _ = lt.parse_response(rig.t._recv_raw(timeout=4.0))
+        st, _, payload, _ = rig.t.exchange(lt.build_frame(lt.STREAM_FRAME, frame), 4.0)
         if st != 0:
             raise SystemExit(f"STREAM_FRAME refused: {bytes(payload).decode(errors='replace')}")
 
@@ -243,7 +242,7 @@ def main():
         for what, f in steps:
             try:
                 if what == "all-off":
-                    t._ser.reset_input_buffer()
+                    t.drop_input()
                 f()
             except (SystemExit, Exception) as e:   # noqa: BLE001  keep going with the other steps
                 problems.append(f"{what}: {e}")

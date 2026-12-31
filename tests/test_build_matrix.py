@@ -17,10 +17,9 @@ BUILDS = {
                        "POWER_INPUT_PD_AT_BOOT", "BENCH_PANEL_RAW", "PANEL_IDENTITY_AT_BOOT"},
     "arena-10-14": {"ARENA_HW_10_14", "PERF_ASYNC_FRAME", "BENCH_PANEL_RAW",
                     "PANEL_IDENTITY_AT_BOOT"},
-    "arena-10-10-v1": {"ARENA_HW_10_10", "PERF_ASYNC_FRAME"},
 }
 # pixi task suffix -> environment
-TASKS = {"10-10-v2": "arena-10-10-v2", "10-14": "arena-10-14", "10-10-v1": "arena-10-10-v1"}
+TASKS = {"10-10-v2": "arena-10-10-v2", "10-14": "arena-10-14"}
 
 
 def _ini():
@@ -41,7 +40,7 @@ def _pixi_tasks():
     return tasks
 
 
-def test_environments_are_the_three_builds():
+def test_environments_are_the_two_builds():
     envs = {s[len("env:"):] for s in _ini().sections() if s.startswith("env:")}
     assert envs == set(BUILDS) | {"teensy41-base"}
 
@@ -109,5 +108,5 @@ def test_ci_builds_every_board_and_runs_the_host_checks():
         assert word not in code, word
     assert re.findall(r"^  (\w+):\n    name:", code, re.M) == ["host", "build"]
     # CI never uploads firmware and never runs a task that talks to a controller
-    for word in ("deploy-", "test-serial", "test-tcp", "upload", "--transport=serial"):
+    for word in ("deploy-", "test-serial", "upload", "--transport=serial"):
         assert word not in code, word

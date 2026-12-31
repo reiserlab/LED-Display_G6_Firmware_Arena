@@ -40,7 +40,7 @@ sys.path.insert(0, ".")
 sys.path.insert(0, "scripts")
 import analog_cal as ac  # noqa: E402
 from tests.test_health import HEALTH_FMT, HEALTH_LEN, Health  # noqa: E402
-from tests.transport import SerialTransport  # noqa: E402
+from tests.transport import SerialTransport, build_frame  # noqa: E402
 
 SET_AO, STOP, GET_HEALTH, RESET = 0xA0, 0x30, 0xCA, 0x01
 LOW_MV, HIGH_MV = 500, 4500
@@ -213,7 +213,7 @@ def main():
                 check("cleared", not rec["ch"][1]["valid"] and (step == "clear2" or not rec["ch"][0]["valid"]))
             elif step == "reset":
                 up0 = uptime_s(t)
-                t._send(bytes([1, RESET]))
+                t._send(build_frame(RESET))
                 t.close()
                 time.sleep(6.0)
                 for _ in range(20):

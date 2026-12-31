@@ -1,21 +1,24 @@
-// Host build of the USB serial framing: src/SerialManager.cpp itself, compiled on the host
-// with a fake clock and a fake USB port, driven by tests/test_serial_framing_host.py. Each
-// check prints nothing; a failed check prints the line and makes the exit status 1.
+// Host build of the host link: src/SerialManager.cpp and src/FrameLink.h themselves, compiled
+// on the computer with a fake clock and a fake USB port, driven by
+// tests/test_serial_framing_host.py. That test writes the wire-format vectors
+// (tests/data/host_link_vectors.json) to standard input, one per line:
 //
-// What it is for: the receive recovery (a command left unfinished, SerialManager.h) and the
-// KNOWN FAULT that goes with it (README.md, "A command left unfinished takes the next
-// bytes"). The tests named known_fault_* describe what the firmware does today, not what it
-// should do: a fix of the framing changes them, and that is their purpose.
+//   in  <request> <opcode> <body> <frame>          a frame a host sends
+//   out <request> <opcode> <body> <frame>          a frame the controller sends
+//   seq <last_by_ms> <n> n x <ms> <bytes> <m> m x <request> <opcode> <body>
 //
-// What it does not show: what the command code then does with the bytes. That part was run
-// on the simulated controller (the firmware's command code built for the host, branch
-// claude/one-simulator-trial) on 2026-12-31 and is written down in the README. Nor does it
-// show anything about the USB interrupt: the three instructions that mask it are removed.
+// (bytes in hex, "-" for none). Each check prints nothing; a failed check prints its line and
+// makes the exit status 1.
+//
+// What it does not show: what the command code does with a command, and anything about the USB
+// interrupt: the three instructions that mask it are removed.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
-#include <initializer_list>
+#include <iostream>
+#include <random>
+#include <string>
 #include <vector>
 
 #include "Arduino.h"
@@ -26,9 +29,10 @@ uint32_t millis() { return now_ms; }
 
 static std::deque<uint8_t> usb_rx;      // bytes the host has written, not yet read by the firmware
 static std::vector<uint8_t> usb_tx;     // bytes the firmware has written to the host
+static int tx_room = 6144;
 HostSerial Serial;
 int HostSerial::available() { return (int)usb_rx.size(); }
-int HostSerial::availableForWrite() { return 4096; }
+int HostSerial::availableForWrite() { return tx_room; }
 size_t HostSerial::write(const uint8_t *buf, size_t len) { usb_tx.insert(usb_tx.end(), buf, buf + len); return len; }
 extern "C" int usb_serial_read(void *buffer, uint32_t size) {
   uint32_t n = 0;
@@ -39,6 +43,7 @@ extern "C" int usb_serial_read(void *buffer, uint32_t size) {
 // The firmware's own headers first, so that the two macros below reach only the text of
 // SerialManager.cpp. That file masks the USB interrupt with three ARM instructions
 // (`__asm__ volatile("...")`), which no host compiler accepts; they do nothing here.
+#include "BootDiag.h"
 #include "Health.h"
 #include "SerialManager.h"
 #include "Telemetry.h"
@@ -55,295 +60,344 @@ void clear() {}
 void watchdogKick() {}
 }  // namespace Health
 
-static std::vector<uint16_t> drops;   // first byte of each input the firmware dropped (record 0xED)
+static uint32_t drop_records = 0;
 namespace Telemetry {
-void state(uint8_t kind, uint8_t code, uint16_t arg) {
-  if (kind == ST_TELEMETRY && code == 0xED) drops.push_back(arg);
+void state(uint8_t kind, uint8_t code, uint16_t) {
+  if (kind == ST_TELEMETRY && code == 0xED) ++drop_records;
 }
 }  // namespace Telemetry
 
 static int failures = 0;
-#define CHECK(cond) do { if (!(cond)) { std::printf("FAILED line %d: %s\n", __LINE__, #cond); ++failures; } } while (0)
+static std::string context;
+#define CHECK(cond) do { if (!(cond)) { std::printf("FAILED line %d: %s  %s\n", __LINE__, #cond, context.c_str()); ++failures; } } while (0)
+
+using Bytes = std::vector<uint8_t>;
+struct Command {
+  int request, opcode; Bytes body; uint32_t at_ms;
+  bool operator==(const Command &o) const { return request == o.request && opcode == o.opcode && body == o.body; }
+};
+
+// What a host sends, made by hand here and not with the firmware's encoder.
+static uint16_t crc_bitwise(const uint8_t *p, size_t n) {
+  uint16_t c = 0xFFFF;
+  while (n--) { c ^= (uint16_t)(*p++ << 8); for (int i = 0; i < 8; ++i) c = (c & 0x8000) ? (uint16_t)((c << 1) ^ 0x1021) : (uint16_t)(c << 1); }
+  return c;
+}
+static Bytes frame(int request, int opcode, const Bytes &body = {}) {
+  const size_t n = 1 + body.size();
+  Bytes f = { 0xF5, (uint8_t)n, (uint8_t)(n >> 8), (uint8_t)request, (uint8_t)opcode };
+  f.insert(f.end(), body.begin(), body.end());
+  const uint16_t c = crc_bitwise(f.data() + 1, f.size() - 1);
+  f.push_back((uint8_t)c); f.push_back((uint8_t)(c >> 8));
+  return f;
+}
+static Bytes operator+(Bytes a, const Bytes &b) { a.insert(a.end(), b.begin(), b.end()); return a; }
+static Bytes head(const Bytes &b, size_t n) { return Bytes(b.begin(), b.begin() + n); }
 
 // ---- a controller's serial side and a host ----
-using Bytes = std::vector<uint8_t>;
 struct Rig {
   SerialManager *sm = new SerialManager();   // about 12 kB: not on the stack
-  std::vector<Bytes> commands;               // every command the parser handed over, in order
-  bool busy = false;                         // the command code keeps the last command pending
-  Rig() { usb_rx.clear(); usb_tx.clear(); drops.clear(); }
-  // The command code is not part of this build and nothing here answers a command, so every
-  // byte sent to the host would come from the framing itself. It sends none: a dropped
-  // command and discarded input get no reply (a framed reply could land in a file download).
-  ~Rig() { CHECK(usb_tx.empty()); delete sm; }
+  std::vector<Command> commands;             // every command handed over, in order
+  bool answer = false;                       // the command code answers every command (status 0, no payload)
+  uint32_t t0 = now_ms;
+  Rig() { usb_rx.clear(); usb_tx.clear(); drop_records = 0; tx_room = 6144; }
+  ~Rig() { delete sm; }
   Rig(const Rig &) = delete;
   Rig &operator=(const Rig &) = delete;
 
-  void host_writes(std::initializer_list<uint8_t> bytes) { usb_rx.insert(usb_rx.end(), bytes.begin(), bytes.end()); }
+  void host_writes(const Bytes &b) { usb_rx.insert(usb_rx.end(), b.begin(), b.end()); }
   // One pass of the main loop: read, parse, run (here: note and release) a command, send.
   void pass() {
     sm->serviceUsb();
-    if (sm->hasCommand() && !busy) {
+    if (sm->hasCommand()) {
       const ParsedCommand &c = sm->command();
-      commands.emplace_back(c.data, c.data + c.data_len);
-      CHECK(c.data_len < 2 || c.cmd == c.data[1]);   // short commands: the opcode is the second byte
-      CHECK(!c.is_stream && !c.is_bulk);             // and they go to the short-command code
+      if (sm->commandTooLong()) {
+        sm->refuseCommand();
+        sm->sendResponse(c.cmd, 1, "Command too long");
+      } else {
+        sm->startCommand();
+        // The request number is not in ParsedCommand: read it from a reply.
+        sm->sendResponse(c.cmd, 0, "");
+        if (c.data) {   // the short form is the same command: [length, opcode, arguments]
+          CHECK(c.data[0] == c.body_len + 1 && c.data[1] == c.cmd && c.data + 2 == c.body && c.data_len == c.body_len + 2);
+        } else {
+          CHECK(c.cmd == AC::STREAM_FRAME_CMD || c.cmd == AC::UPLOAD_CHUNK_CMD);
+        }
+        const uint8_t *reply = sm->replyPayload() - 6;
+        commands.push_back({ reply[3], c.cmd, Bytes(c.body, c.body + c.body_len), now_ms - t0 });
+      }
       sm->commandConsumed();
     }
     sm->flushResponses();
+    if (!answer) usb_tx.clear();
   }
-  // The main loop runs freely for `ms`: one pass every millisecond.
-  void runs(uint32_t ms) { for (uint32_t i = 0; i < ms; ++i) { ++now_ms; pass(); } }
+  // The main loop runs freely for `ms`: a few passes every millisecond.
+  void runs(uint32_t ms) { for (uint32_t i = 0; i < ms; ++i) { ++now_ms; for (int k = 0; k < 4; ++k) pass(); } }
   // The main loop is held up for `ms` (a panel scan, a card write): time passes, nothing is read.
   void held_up(uint32_t ms) { now_ms += ms; }
+  bool ran_only(const Bytes &f) const { return commands.size() == 1 && frame(commands[0].request, commands[0].opcode, commands[0].body) == f; }
 };
 
-static const Bytes kStop   = { 0x01, AC::STOP_DISPLAY_CMD };
-static const Bytes kAllOn1 = { 0x02, AC::ALL_ON_CMD, 0x01 };   // all on at range 1 (0 = full, 6 = dimmest)
+static const Bytes kStop   = frame(9, AC::STOP_DISPLAY_CMD);
+static const Bytes kAllOn3 = frame(8, AC::ALL_ON_CMD, { 3 });
+static const Bytes kStream = frame(7, AC::STREAM_FRAME_CMD, Bytes(8124, 0x5A));
 
-// Whole commands arrive as they were written.
-static void test_whole_commands() {
+// ---- the vectors ----
+static Bytes unhex(const std::string &s) {
+  Bytes b;
+  if (s != "-") for (size_t i = 0; i + 1 < s.size(); i += 2) b.push_back((uint8_t)std::stoi(s.substr(i, 2), nullptr, 16));
+  return b;
+}
+static void test_vectors(int &frames, int &sequences) {
+  std::string kind, body, bytes;
+  while (std::cin >> kind) {
+    if (kind == "in" || kind == "out") {
+      int request, opcode;
+      std::cin >> request >> opcode >> body >> bytes;
+      const Bytes b = unhex(body), f = unhex(bytes);
+      context = kind + " " + bytes.substr(0, 40);
+      CHECK(frame(request, opcode, b) == f);
+      if (kind == "in") {
+        Rig r; r.host_writes(f); r.runs(2);
+        CHECK(r.commands.size() == 1 && (r.commands[0] == Command{ request, opcode, b, 0 }));
+      } else {
+        uint8_t out[8200];
+        if (!b.empty()) memcpy(out + FrameLink::kBodyAt, b.data(), b.size());
+        const size_t n = FrameLink::seal(out, (uint8_t)request, (uint8_t)opcode, b.size());
+        CHECK(Bytes(out, out + n) == f);
+        if (request != 0) {   // the same through sendResponse(), as the answer to a command
+          Rig r; r.answer = true;
+          r.host_writes(frame(request, 0x1E)); r.sm->serviceUsb(); r.sm->startCommand();
+          r.sm->sendResponse((uint8_t)opcode, b[0], b.data() + 1, b.size() - 1);
+          CHECK(r.sm->lastResponseStatus() == b[0]);
+          r.sm->flushResponses();
+          CHECK(usb_tx == f);
+        }
+      }
+      ++frames;
+    } else {
+      uint32_t last_by; int n, m;
+      std::cin >> last_by >> n;
+      Rig r;
+      context = "sequence " + std::to_string(sequences);
+      for (int i = 0; i < n; ++i) {
+        uint32_t at; std::cin >> at >> bytes;
+        if (now_ms - r.t0 < at) r.runs(at - (now_ms - r.t0));
+        r.host_writes(unhex(bytes));
+        for (int k = 0; k < 4; ++k) r.pass();
+      }
+      r.runs(600);
+      std::cin >> m;
+      CHECK((int)r.commands.size() == m);
+      for (int i = 0; i < m; ++i) {
+        int request, opcode; std::cin >> request >> opcode >> body;
+        if (i < (int)r.commands.size()) CHECK((r.commands[i] == Command{ request, opcode, unhex(body), 0 }));
+      }
+      if (!r.commands.empty()) CHECK(r.commands.back().at_ms <= last_by);
+      ++sequences;
+    }
+    context.clear();
+  }
+}
+
+// ---- the faults of the framing before 2026-12-31, gone ----
+// A command cut anywhere, then a Stop at any time: the Stop runs, the cut command does not.
+static void test_cut_command_then_stop() {
+  for (size_t cut = 1; cut < kAllOn3.size(); ++cut)
+    for (uint32_t gap : { 0u, 1u, 100u, 250u, 2000u }) {
+      context = "cut " + std::to_string(cut) + " gap " + std::to_string(gap);
+      Rig r;
+      r.host_writes(head(kAllOn3, cut)); r.pass(); r.runs(gap);
+      const uint32_t at = now_ms - r.t0;
+      r.host_writes(kStop); r.pass(); r.runs(400);
+      CHECK(r.ran_only(kStop));
+      CHECK(!r.commands.empty() && r.commands[0].at_ms <= at + FrameLink::kGiveUpMs + 1);
+    }
+  context.clear();
+}
+// The same when the main loop was held up in between and reads both at once.
+static void test_held_up_loop() {
+  for (size_t cut = 1; cut < kAllOn3.size(); ++cut) {
+    context = "held up, cut " + std::to_string(cut);
+    Rig r;
+    r.host_writes(head(kAllOn3, cut)); r.pass(); r.held_up(5000);
+    r.host_writes(kStop); r.pass(); r.runs(400);
+    CHECK(r.ran_only(kStop));
+  }
+  context = "a whole stream frame whose rest waits in the USB buffers";
   Rig r;
-  r.host_writes({ 0x01, 0x30 });
-  r.runs(5);
-  r.host_writes({ 0x02, 0xFF, 0x03, 0x01, 0x1E });   // two commands in one write
-  r.runs(5);
-  CHECK(r.commands.size() == 3);
-  if (r.commands.size() == 3) {
-    CHECK(r.commands[0] == kStop);
-    CHECK(r.commands[1] == (Bytes{ 0x02, 0xFF, 0x03 }));
-    CHECK(r.commands[2] == (Bytes{ 0x01, 0x1E }));
-  }
-  CHECK(r.sm->resyncCount() == 0 && drops.empty());
+  r.host_writes(head(kStream, 512)); r.pass(); r.held_up(3000);
+  r.host_writes(Bytes(kStream.begin() + 512, kStream.begin() + 4600)); r.pass(); r.held_up(3000);
+  r.host_writes(Bytes(kStream.begin() + 4600, kStream.end())); r.pass();
+  CHECK(r.ran_only(kStream));
+  // A loop that is slow in every pass still gives a cut frame up.
+  context = "every pass takes 100 ms";
+  Rig s;
+  s.host_writes(head(kStream, 1000)); s.pass();
+  s.host_writes(kStop);
+  for (int i = 0; i < 20; ++i) { s.held_up(100); s.pass(); }
+  CHECK(s.ran_only(kStop));
+  CHECK(!s.commands.empty() && s.commands[0].at_ms <= 1400);
+  context.clear();
 }
-
-// The recovery as designed: a command left unfinished is dropped once more than 250 ms have
-// passed since its last byte was read, with no reply, and counted. A Stop written after that
-// (and after the 20 ms of discarding) is taken.
-static void test_unfinished_command_is_dropped_after_the_timeout() {
-  for (uint32_t wait_ms : { 300u, 350u, 1000u }) {
-    Rig r;
-    r.host_writes({ 0x02, 0xFF });   // all on, the range byte never comes
-    r.runs(wait_ms);
-    CHECK(r.commands.empty());
-    CHECK(r.sm->resyncCount() == 1);
-    CHECK(drops.size() == 1 && drops[0] == 0x02);
-    r.host_writes({ 0x01, 0x30 });
-    r.runs(5);
-    CHECK(r.commands.size() == 1 && r.commands[0] == kStop);
-  }
-}
-
-// The numbers of the recovery: no drop at 250 ms, the drop at 251 ms, then input is discarded
-// until 20 ms have passed with no byte. A byte in that time starts the 20 ms again.
-static void test_timeout_and_discard_boundaries() {
-  {
-    Rig r;
-    r.host_writes({ 0x02, 0xFF });
-    r.runs(1);                           // read at this pass
-    r.runs(250);
-    CHECK(r.sm->resyncCount() == 0);     // 250 ms after the read: still waiting
-    r.runs(1);
-    CHECK(r.sm->resyncCount() == 1);     // 251 ms: dropped
-    r.runs(19);
-    r.host_writes({ 0x01, 0x30 });       // read at the pass 20 ms after the drop: discarded
-    r.runs(40);
-    CHECK(r.commands.empty());
-  }
-  {
-    Rig r;
-    r.host_writes({ 0x02, 0xFF });
-    r.runs(252);                         // dropped at the last pass
-    r.runs(20);                          // 20 ms with no byte: the discarding ends
-    r.host_writes({ 0x01, 0x30 });
-    r.runs(5);
-    CHECK(r.commands.size() == 1 && r.commands[0] == kStop);
-  }
-  {
-    Rig r;
-    r.host_writes({ 0x02, 0xFF });
-    r.runs(252);
-    r.runs(10);
-    r.host_writes({ 0x55 });             // a byte during the discarding: the 20 ms start again
-    r.runs(15);
-    r.host_writes({ 0x01, 0x30 });       // 25 ms after the drop, 15 ms after that byte: discarded
-    r.runs(40);
-    CHECK(r.commands.empty());
-    CHECK(r.sm->resyncCount() == 1);
-  }
-}
-
-// KNOWN FAULT (README.md): a Stop written before the 250 ms have passed is not a Stop. Its
-// first byte, the length 0x01, becomes the missing range byte: all on at range 1. Its second
-// byte, 0x30, is left over as the length byte of a command of 48 bytes.
-static void test_known_fault_stop_completes_the_unfinished_command() {
-  for (uint32_t gap_ms : { 1u, 100u, 250u }) {
-    Rig r;
-    r.host_writes({ 0x02, 0xFF });
-    r.runs(1);                        // the firmware has read the part
-    r.runs(gap_ms - 1);
-    r.host_writes({ 0x01, 0x30 });    // the host gives up and cleans up
-    r.runs(5);
-    CHECK(r.commands.size() == 1 && r.commands[0] == kAllOn1);
-    CHECK(r.sm->resyncCount() == 0);  // nothing was dropped: to the firmware this was one good command
-
-    // The left-over 0x30 is dropped 250 ms later. Only then is a Stop a Stop.
-    r.runs(300);
-    CHECK(r.commands.size() == 1);
-    CHECK(r.sm->resyncCount() == 1 && drops.size() == 1 && drops[0] == 0x30);
-    r.host_writes({ 0x01, 0x30 });
-    r.runs(5);
-    CHECK(r.commands.size() == 2 && r.commands.back() == kStop);
-  }
-}
-
-// KNOWN FAULT, what follows: commands a host writes while the left-over 0x30 waits are its
-// payload. A host that repeats Stop every 100 ms gets no reply 23 times; the 24th Stop
-// completes a command of 49 bytes whose opcode byte is 0x01, the restart.
-static void test_known_fault_later_commands_are_swallowed() {
+// A host that repeats Stop faster than the time-out is heard (each Stop used to restart the clock).
+static void test_repeated_stop() {
   Rig r;
-  r.host_writes({ 0x02, 0xFF });
+  r.host_writes(head(kStream, 1000)); r.pass();
+  for (int i = 0; i < 10; ++i) { r.runs(100); r.host_writes(kStop); r.pass(); }
   r.runs(100);
-  r.host_writes({ 0x01, 0x30 });
-  r.runs(100);
-  CHECK(r.commands.size() == 1 && r.commands[0] == kAllOn1);
-  for (int i = 1; i <= 23; ++i) {
-    r.host_writes({ 0x01, 0x30 });
-    r.runs(100);
-    CHECK(r.commands.size() == 1);   // no command, so no reply and no Stop
+  CHECK(r.commands.size() == 10);
+  CHECK(!r.commands.empty() && r.commands[0].at_ms <= 252);
+}
+// Every single wrong bit of a frame, and every lost or doubled byte: nothing runs but the Stop behind it.
+static void test_damaged_frames() {
+  for (size_t i = 0; i < kAllOn3.size(); ++i) {
+    for (int bit = 0; bit < 8; ++bit) {
+      Bytes f = kAllOn3; f[i] ^= (uint8_t)(1 << bit);
+      Rig r; r.host_writes(f + kStop); r.runs(300); CHECK(r.ran_only(kStop));
+    }
+    Bytes lost = kAllOn3;   lost.erase(lost.begin() + (long)i);
+    Bytes twice = kAllOn3;  twice.insert(twice.begin() + (long)i, twice[i]);
+    Rig a; a.host_writes(lost + kStop);  a.runs(300); CHECK(a.ran_only(kStop));
+    Rig b; b.host_writes(twice + kStop); b.runs(300);
+    // A doubled first or last byte leaves the frame whole, with one byte outside it: it runs, once.
+    CHECK(i == 0 || i + 1 == kAllOn3.size() ? b.commands.size() == 2 : b.ran_only(kStop));
   }
-  r.host_writes({ 0x01, 0x30 });
-  r.runs(5);
+}
+// Each start has its own 250 ms: a good frame that comes in two pieces behind a broken start is not
+// given up with it.
+static void test_two_pieces_behind_a_cut_command() {
+  Rig r;
+  r.host_writes(head(kAllOn3, 5)); r.pass(); r.runs(200);
+  r.host_writes(head(kStream, 4000)); r.pass(); r.runs(60);
+  r.host_writes(Bytes(kStream.begin() + 4000, kStream.end())); r.pass(); r.runs(5);
+  CHECK(r.ran_only(kStream));
+  // Bytes that trickle in, one read each: more reads than the parser keeps apart.
+  Rig s;
+  s.host_writes(head(kAllOn3, 5)); s.pass(); s.runs(100);
+  for (size_t i = 0; i < 100; ++i) { s.host_writes({ kStream[i] }); s.pass(); s.runs(1); }
+  s.runs(100);
+  s.host_writes(Bytes(kStream.begin() + 100, kStream.end())); s.pass(); s.runs(5);
+  CHECK(s.ran_only(kStream));
+  s.host_writes(head(kStream, 100)); s.pass(); s.runs(20); s.host_writes(kStop); s.pass(); s.runs(260);
+  CHECK(s.commands.size() == 2 && s.commands[1].opcode == AC::STOP_DISPLAY_CMD);
+}
+// A frame whose check sum ends in the marker's value, cut before that byte: the marker of the next
+// frame completes it. Both run, in the order the host wrote them.
+static void test_frame_ending_in_the_marker() {
+  const Bytes on = frame(149, AC::ALL_ON_CMD, { 3 });
+  CHECK(on.back() == 0xF5);
+  for (uint32_t gap : { 0u, 1u, 100u, 249u, 300u, 2000u }) {
+    context = "gap " + std::to_string(gap);
+    Rig r; r.host_writes(head(on, on.size() - 1)); r.pass(); r.runs(gap);
+    r.host_writes(kStop); r.pass(); r.runs(5);
+    CHECK(r.commands.size() == (gap < 250 ? 2u : 1u) && r.commands.back().opcode == AC::STOP_DISPLAY_CMD);
+    // The whole frame, then a Stop at once or later: nothing waits, nothing is dropped.
+    Rig w; w.host_writes(on); if (gap) { w.pass(); w.runs(gap); }
+    w.host_writes(kStop); w.pass(); w.pass(); w.runs(1);
+    CHECK(w.commands.size() == 2 && w.commands[1].at_ms <= gap + 1 && w.sm->rxCounters().dropped == 0);
+    // The largest frame behind it, in one read and in single bytes.
+    Rig b; b.host_writes(head(on, on.size() - 1)); b.pass(); b.host_writes(kStream); b.runs(5);
+    CHECK(b.commands.size() == 2 && b.commands[1].opcode == AC::STREAM_FRAME_CMD);
+    Rig c; c.host_writes(head(on, on.size() - 1));
+    for (uint8_t x : kStop) { c.host_writes({ x }); c.pass(); }
+    c.runs(2);
+    CHECK(c.commands.size() == 2 && c.commands[1].opcode == AC::STOP_DISPLAY_CMD);
+  }
+  context.clear();
+}
+// Random pixels cut anywhere, then a Stop: never a command out of the pixels.
+static void test_random_input() {
+  std::mt19937 rng(1);
+  uint32_t worst = 0;
+  for (int trial = 0; trial < 300; ++trial) {
+    Bytes body(8124); for (auto &b : body) b = (uint8_t)rng();
+    if (trial % 3 == 0) for (size_t i = 0; i < body.size(); i += 3) body[i] = 0xF5;   // many false starts
+    Rig r;
+    r.host_writes(head(frame(10, AC::STREAM_FRAME_CMD, body), 1 + rng() % 8000)); r.pass(); r.runs(20);
+    const uint32_t at = now_ms - r.t0;
+    r.host_writes(kStop); r.pass(); r.runs(300);
+    CHECK(r.ran_only(kStop));
+    if (!r.commands.empty() && r.commands[0].at_ms - at > worst) worst = r.commands[0].at_ms - at;
+  }
+  CHECK(worst <= FrameLink::kGiveUpMs + 1);
+  Rig r;
+  for (int i = 0; i < 1000; ++i) { Bytes b(4096); for (auto &x : b) x = (uint8_t)rng(); r.host_writes(b); r.pass(); r.runs(1); }
+  r.runs(300);
+  CHECK(r.commands.empty());
+  CHECK(r.sm->rxCounters().dropped >= 1000u * 4096u - 8200u);
+  CHECK(drop_records > 0 && drop_records <= 1300 / 250 + 2);   // bounded, however much is dropped
+}
+
+// ---- limits ----
+static void test_limits() {
+  Rig r; r.answer = true;
+  r.host_writes(kStream); r.runs(2);                                   // the largest frame
+  r.host_writes(frame(3, 0x83, Bytes(66, 1))); r.runs(2);              // the longest short command (N 67)
   CHECK(r.commands.size() == 2);
-  if (r.commands.size() == 2) {
-    const Bytes &c = r.commands[1];
-    CHECK(c.size() == 49 && c[0] == 0x30 && c[1] == AC::SYSTEM_RESET_CMD);
-  }
-  CHECK(r.sm->resyncCount() == 0);
+  usb_tx.clear();
+  r.host_writes(frame(4, 0x83, Bytes(67, 1))); r.runs(2);              // one more: status 1, not run
+  CHECK(r.commands.size() == 2 && usb_tx.size() > 6 && usb_tx[3] == 4 && usb_tx[4] == 0x83 && usb_tx[5] == 1);
+  usb_tx.clear();
+  r.host_writes(frame(0, AC::STOP_DISPLAY_CMD)); r.runs(300);          // request number 0: not run, no reply
+  CHECK(r.commands.size() == 2 && usb_tx.empty());
+  CHECK(r.sm->refused() == 2 && r.sm->framesRun() == 2);
+  r.host_writes(frame(5, AC::UPLOAD_CHUNK_CMD, Bytes(4100, 2))); r.runs(2);
+  CHECK(r.commands.size() == 3);
 }
 
-// KNOWN FAULT, the shortest case: a lone length byte. The next command's length byte, 0x01
-// for every command without arguments, becomes the opcode: 0x01 is the restart.
-static void test_known_fault_lone_length_byte() {
-  Rig r;
-  r.host_writes({ 0x02 });
-  r.runs(100);
-  r.host_writes({ 0x01, 0x30 });
-  r.runs(5);
-  CHECK(r.commands.size() == 1 && r.commands[0] == (Bytes{ 0x02, AC::SYSTEM_RESET_CMD, 0x30 }));
+// ---- one reply at a time ----
+static void test_reply_before_the_next_command() {
+  Rig r; r.answer = true;
+  tx_room = 0;                                      // the host does not read
+  r.host_writes(frame(1, 0x1E) + frame(2, 0x17) + kStop); r.runs(500);
+  CHECK(r.commands.size() == 1 && usb_tx.empty());  // the Stop waits as well
+  tx_room = 6144; r.runs(3);
+  CHECK(r.commands.size() == 3);
+  CHECK(usb_tx == frame(1, 0x1E, { 0 }) + frame(2, 0x17, { 0 }) + frame(9, AC::STOP_DISPLAY_CMD, { 0 }));
+  CHECK(r.sm->repliesSent() == 3);
+}
+// A reply that comes later than its command keeps the command's request number.
+static void test_late_reply() {
+  Rig r; r.answer = true;
+  r.host_writes(frame(0x21, 0xB1) + kStop);
+  r.sm->serviceUsb(); CHECK(r.sm->hasCommand());
+  r.sm->startCommand(); r.sm->commandConsumed();    // its reply is owed
+  r.sm->serviceUsb();                               // the Stop is read and waits
+  r.sm->sendResponse(0xB1, 0, "x");
+  r.sm->flushResponses();
+  CHECK(usb_tx == frame(0x21, 0xB1, { 0, 'x' }));
 }
 
-// KNOWN FAULT, a Stop cut after its first byte: the next Stop completes `01 01`, a restart
-// command of the right length. A length check in the restart command would not refuse it.
-static void test_known_fault_stop_cut_short_then_stop() {
-  Rig r;
-  r.host_writes({ 0x01 });
-  r.runs(100);
-  r.host_writes({ 0x01, 0x30 });
-  r.runs(5);
-  CHECK(r.commands.size() == 1 && r.commands[0] == (Bytes{ 0x01, AC::SYSTEM_RESET_CMD }));
+static void test_debug_text() {
+  usb_tx.clear(); tx_room = 6144;
+  g_dbg_on = false; DBG_PRINTF("muted\n"); CHECK(usb_tx.empty());
+  g_dbg_on = true;  DBG_PRINTF("value %d\n", 5);
+  const std::string text = "[" + std::to_string(now_ms) + "] value 5";
+  CHECK(usb_tx == frame(0, 1, Bytes(text.begin(), text.end())));
+  usb_tx.clear(); DBG_PRINTF("%s", std::string(500, 'a').c_str()); CHECK(usb_tx.size() == 160 + 7);
+  usb_tx.clear(); { DebugLines d; for (const char *p = "one\ntwo"; *p; ++p) d.write((uint8_t)*p); }
+  CHECK(usb_tx == frame(0, 1, { 'o', 'n', 'e' }) + frame(0, 1, { 't', 'w', 'o' }));
+  usb_tx.clear(); { DebugLines d; for (int i = 0; i < 170; ++i) d.write((uint8_t)'b'); }   // cut into two lines
+  CHECK(usb_tx == frame(0, 1, Bytes(160, 'b')) + frame(0, 1, Bytes(10, 'b')));
+  usb_tx.clear(); tx_room = 10; DBG_PRINTF("no room"); CHECK(usb_tx.empty());   // dropped, never waits
 }
-
-// KNOWN FAULT, why no wait of the host is a protection. The 250 ms count from the pass that
-// read the last byte to a later pass that finds no new byte, not from one arrival to the
-// next. While the main loop is held up, a Stop written seconds after the part is read
-// together with it.
-static void test_known_fault_wait_does_not_help_while_the_loop_is_held_up() {
-  {
-    Rig r;
-    r.host_writes({ 0x02, 0xFF });
-    r.runs(1);
-    r.held_up(2000);
-    r.host_writes({ 0x01, 0x30 });   // 2 s after the part
-    r.runs(5);
-    CHECK(r.commands.size() == 1 && r.commands[0] == kAllOn1);
-  }
-  {
-    // The order inside one pass: read first, then look at the clock. Bytes that are there at
-    // the pass 251 ms after the last read complete the command; an empty pass at 251 ms
-    // drops it (test_timeout_and_discard_boundaries).
-    Rig r;
-    r.host_writes({ 0x02, 0xFF });
-    r.runs(1);
-    r.held_up(250);
-    r.host_writes({ 0x01, 0x30 });
-    r.runs(1);                       // this pass is 251 ms after the read
-    CHECK(r.commands.size() == 1 && r.commands[0] == kAllOn1);
-    CHECK(r.sm->resyncCount() == 0);
-  }
-  {
-    // Two hold-ups in a row (two slow steps of a panel sweep, about 3 s each). The part is
-    // written during the first and read between them; the Stop, written 5 s after the part,
-    // arrives during the second.
-    Rig r;
-    r.host_writes({ 0x02, 0xFF });
-    r.held_up(3000);
-    r.runs(1);                       // the one pass between the hold-ups reads the part
-    r.held_up(1999);
-    r.host_writes({ 0x01, 0x30 });   // 5 s after the host wrote the part
-    r.held_up(1000);
-    r.runs(5);
-    CHECK(r.commands.size() == 1 && r.commands[0] == kAllOn1);
-    CHECK(r.sm->resyncCount() == 0);
-  }
-  {
-    // The clock of an unfinished command also starts again when the command before it is
-    // released: here the command code keeps a command pending for 2 s (a file transfer does).
-    Rig r;
-    r.host_writes({ 0x01, 0x1E, 0x02, 0xFF });   // a whole command and a part, in one write
-    r.busy = true;
-    r.runs(2000);
-    r.busy = false;
-    r.runs(100);
-    r.host_writes({ 0x01, 0x30 });   // 2.1 s after the part was written
-    r.runs(5);
-    CHECK(r.commands.size() == 2 && r.commands.back() == kAllOn1);
-  }
-}
-
-// Right after the drop the firmware discards input until it has seen 20 ms with no byte.
-// A Stop written in that time is lost without a reply: nothing runs, and the host must send
-// it again. With the main loop held up, "that time" can be seconds.
-static void test_stop_written_during_the_discard_is_lost() {
-  {
-    Rig r;
-    r.host_writes({ 0x02, 0xFF });
-    r.runs(260);
-    r.host_writes({ 0x01, 0x30 });   // 260 ms after the part
-    r.runs(300);
-    CHECK(r.commands.empty());
-    CHECK(r.sm->resyncCount() == 1);
-    r.host_writes({ 0x01, 0x30 });
-    r.runs(5);
-    CHECK(r.commands.size() == 1 && r.commands[0] == kStop);
-  }
-  {
-    Rig r;
-    r.host_writes({ 0x02, 0xFF });
-    r.runs(1);
-    r.held_up(3000);
-    r.runs(1);                       // this pass drops the part and starts the discarding
-    CHECK(r.sm->resyncCount() == 1);
-    r.held_up(3000);
-    r.host_writes({ 0x01, 0x30 });   // 3 s after the drop: the firmware has not yet seen the quiet
-    r.runs(40);
-    CHECK(r.commands.empty());
-    r.host_writes({ 0x01, 0x30 });
-    r.runs(5);
-    CHECK(r.commands.size() == 1 && r.commands[0] == kStop);
-  }
-}
+volatile bool g_dbg_on = false;
 
 int main() {
-  test_whole_commands();
-  test_unfinished_command_is_dropped_after_the_timeout();
-  test_timeout_and_discard_boundaries();
-  test_known_fault_stop_completes_the_unfinished_command();
-  test_known_fault_later_commands_are_swallowed();
-  test_known_fault_lone_length_byte();
-  test_known_fault_stop_cut_short_then_stop();
-  test_known_fault_wait_does_not_help_while_the_loop_is_held_up();
-  test_stop_written_during_the_discard_is_lost();
-  if (failures == 0) std::printf("ok\n");
+  int frames = 0, sequences = 0;
+  test_vectors(frames, sequences);
+  test_cut_command_then_stop();
+  test_held_up_loop();
+  test_repeated_stop();
+  test_damaged_frames();
+  test_two_pieces_behind_a_cut_command();
+  test_frame_ending_in_the_marker();
+  test_random_input();
+  test_limits();
+  test_reply_before_the_next_command();
+  test_late_reply();
+  test_debug_text();
+  if (failures == 0) std::printf("ok %d frames %d sequences\n", frames, sequences);
   return failures ? 1 : 0;
 }

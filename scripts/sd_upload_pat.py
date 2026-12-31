@@ -3,7 +3,7 @@
 
     python3 scripts/sd_upload_pat.py --port /dev/cu.usbmodemXXXX --file soak-patterns/sine_2000f_gs16.pat --name sine_2000f_gs16.pat
 
-Stops the display first (SD writes are refused while displaying), uploads to the staging slot (0x85 idx 0),
+Stops the display first (SD writes are refused while displaying), uploads to the staging slot (target 0),
 promotes it with 0x83, then reads GET_PATTERN_INFO 0x88 back and prints "index frames". Exit 1 on any failure.
 """
 import argparse, os, struct, sys, time

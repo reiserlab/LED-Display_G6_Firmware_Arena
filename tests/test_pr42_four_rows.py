@@ -25,7 +25,7 @@ import pytest
 
 from .commands import ALL_OFF_CMD, SET_PANEL_DISPLAY_MODE_CMD, STOP_DISPLAY_CMD, STREAM_FRAME_CMD
 from .test_stream_trigger import PANEL_CMD_GS16_ONESHOT, build_block, make_grid, pack_gray_16
-from .transport import parse_response
+from .transport import build_frame
 
 MODE_PERSIST = 1
 
@@ -48,7 +48,7 @@ def _row_frame(target_row):
         blocks += _ON_BLOCK if row == target_row else _OFF_BLOCK
     frame = _FRAME_PREFIX + bytes(blocks)
     n = len(frame)
-    return bytes([STREAM_FRAME_CMD, n & 0xFF, (n >> 8) & 0xFF]) + frame
+    return build_frame(STREAM_FRAME_CMD, frame)
 
 
 def _set_panel_display_mode(transport, mode):
@@ -64,9 +64,7 @@ def _stream_row(transport, target_row):
     immediately). The arena keeps re-delivering this frame at its refresh
     rate until the next _stream_row()/_restore call."""
     _set_panel_display_mode(transport, MODE_PERSIST)
-    transport._send(_row_frame(target_row))
-    raw = transport._recv_raw(timeout=4.0)
-    st, echo, _, _ = parse_response(raw)
+    st, echo, _, _ = transport.exchange(_row_frame(target_row), 4.0)
     assert st == 0, f"STREAM_FRAME row={target_row} failed: status={st}"
     assert echo == STREAM_FRAME_CMD
 

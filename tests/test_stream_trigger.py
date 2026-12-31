@@ -20,7 +20,7 @@ EINT) to observe triggered/gated behavior on the physical display.
 """
 
 from .commands import ALL_OFF_CMD, STOP_DISPLAY_CMD, STREAM_FRAME_CMD
-from .transport import parse_response
+from .transport import build_frame
 
 # --- arena frame geometry (src/constants.h, src/G6PanelProtocol.h) ---------
 PANEL_COUNT_PER_FRAME     = 40    # 4 rows x 10 cols
@@ -79,18 +79,14 @@ def build_block(cmd_id, payload):
 
 
 def build_stream_command(cmd_id, grid, range_byte):
-    """Full opcode-first STREAM_FRAME wire command: [0x32, len_lo, len_hi, prefix, 20 blocks].
-
-    Not length-prefixed like standard commands — mirrors SET_PATTERN_FILE (0x85).
-    """
+    """A whole STREAM_FRAME command: frame prefix and one block per panel as its arguments."""
     payload = pack_gray_16(grid, range_byte)
     block = build_block(cmd_id, payload)
     assert len(block) == GS16_BLOCK_BYTES, (len(block), GS16_BLOCK_BYTES)
     prefix = bytes([ord('F'), ord('R'), 0, 0])
     frame = prefix + block * PANEL_COUNT_PER_FRAME
     assert len(frame) == GS16_FRAME_BYTES, (len(frame), GS16_FRAME_BYTES)
-    n = len(frame)
-    return bytes([STREAM_FRAME_CMD, n & 0xFF, (n >> 8) & 0xFF]) + frame
+    return build_frame(STREAM_FRAME_CMD, frame)
 
 
 def make_grid(name, level=15):
@@ -121,9 +117,7 @@ def make_grid(name, level=15):
 
 def _stream(transport, cmd_id, grid, range_byte):
     """Send a STREAM_FRAME command and return the parsed ack tuple."""
-    transport._send(build_stream_command(cmd_id, grid, range_byte))
-    raw = transport._recv_raw(timeout=4.0)   # longer: 8124-byte frame + SPI fan-out to 40 panels
-    return parse_response(raw)
+    return transport.exchange(build_stream_command(cmd_id, grid, range_byte), 4.0)   # longer: 8124-byte frame + SPI fan-out to 40 panels
 
 
 # ---------------------------------------------------------------------------

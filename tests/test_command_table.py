@@ -93,7 +93,7 @@ def test_a_name_assigned_twice_is_reported():
 
 
 def test_the_retired_value_is_not_free():
-    assert cc.RETIRED == {"PSRAM_PLAY_REMOVED_CMD": 0x3B}
+    assert set(cc.RETIRED.values()) == {0x3B, 0x84, 0x85, 0x8A, 0xE0}
     reused = sub(HEADER, r"^(\s*)(STOP_DISPLAY_CMD\s*=)", r"\1NEW_THING_CMD = 0x3B,\n\1\2")
     found = problems(header=reused)
     assert "0x3B is retired (PSRAM_PLAY_REMOVED_CMD) and src/commands.h uses it again for NEW_THING_CMD" in found
@@ -102,14 +102,14 @@ def test_the_retired_value_is_not_free():
 
 
 def test_feature_bits_are_compared():
-    moved = sub(PYTHON, r"^(FEATURE_LED_SCAN\s*=\s*)18", r"\g<1>20")
-    assert problems(python=moved) == ["feature bit LED_SCAN is 18 in src/constants.h and 20 in tests/commands.py"]
+    moved = sub(PYTHON, r"^(FEATURE_LED_SCAN\s*=\s*)18", r"\g<1>31")
+    assert problems(python=moved) == ["feature bit LED_SCAN is 18 in src/constants.h and 31 in tests/commands.py"]
     without = sub(PYTHON, r"^FEATURE_PANEL_RAW\s*=.*\n", "")
     assert problems(python=without) == [
         "feature_bit_panel_raw = 19 is in src/constants.h, FEATURE_PANEL_RAW is not in tests/commands.py"]
-    extra = PYTHON + "\nFEATURE_NEW_THING = 20\n"
+    extra = PYTHON + "\nFEATURE_NEW_THING = 31\n"
     assert problems(python=extra) == [
-        "FEATURE_NEW_THING = 20 is in tests/commands.py, feature_bit_new_thing is not in src/constants.h"]
+        "FEATURE_NEW_THING = 31 is in tests/commands.py, feature_bit_new_thing is not in src/constants.h"]
     twice = sub(CONSTANTS, r"^(constexpr uint8_t feature_bit_panel_raw\s*=\s*)19", r"\g<1>18")
     assert "src/constants.h: feature bit 18 is used by LED_SCAN and PANEL_RAW" in problems(constants=twice)
 
@@ -152,9 +152,9 @@ def test_a_feature_bit_the_reader_cannot_read_stops_the_check(line):
 
 
 def test_a_new_feature_bit_in_the_firmware_is_reported():
-    more = CONSTANTS + "\nconstexpr uint8_t feature_bit_new_thing = 0x14;  // hex is read\n"
+    more = CONSTANTS + "\nconstexpr uint8_t feature_bit_new_thing = 0x1F;  // hex is read\n"
     assert problems(constants=more) == [
-        "feature_bit_new_thing = 20 is in src/constants.h, FEATURE_NEW_THING is not in tests/commands.py"]
+        "feature_bit_new_thing = 31 is in src/constants.h, FEATURE_NEW_THING is not in tests/commands.py"]
     # the octal trap on an existing bit: 010 is 8 in C, the bit of the panel tail
     with pytest.raises(cc.ParseError, match="cannot read"):
         problems(constants=sub(CONSTANTS, r"^(constexpr uint8_t feature_bit_panel_bank_windows\s*=\s*)10", r"\g<1>010"))
@@ -234,16 +234,15 @@ def test_host_only_run_opens_nothing():
     # run, one that asks for it at run time is refused, and a transport that a test
     # constructs for itself does not open, nor one in a program the test starts. A
     # --transport after the flag changes nothing.
-    for extra in ([], ["--transport=serial"], ["--transport=tcp", "--ip", "192.0.2.1"]):
+    for extra in ([], ["--transport=serial"]):
         out = _probe("--host-only", *extra)
-        assert "2 passed" in out and "3 failed" in out and "2 deselected" in out, out
+        assert "2 passed" in out and "2 failed" in out and "2 deselected" in out, out
         assert "PASSED tests/host_only_probe.py::test_plain" in out, out
         assert "PASSED tests/host_only_probe.py::test_a_program_started_by_a_test_opens_a_serial_transport" in out, out
         assert "test_takes_transport" not in out, out                 # neither of the two ran
         assert "host tests only (--host-only): this test needs a controller" in out, out
         assert "host tests only (--host-only): serial port" in out, out
-        assert "host tests only (--host-only): TCP connection to 192.0.2.1" in out, out
-        for ran in ("ran with a transport", "got a transport", "opened a port", "opened a connection",
+        for ran in ("ran with a transport", "got a transport", "opened a port",
                     "could not open port", "No G6 arena"):
             assert ran not in out, out
 
@@ -266,7 +265,7 @@ def test_the_refusal_is_put_back_after_the_session():
 
 
 def test_without_the_flag_the_probe_would_look_for_a_controller():
-    # The control: the same file without --host-only keeps all six tests (collection
+    # The control: the same file without --host-only keeps all its tests (collection
     # only, nothing runs), so the result above is the flag's doing.
     out = _probe("--collect-only", code=0)
-    assert "7 tests collected" in out and "deselected" not in out, out
+    assert "6 tests collected" in out and "deselected" not in out, out

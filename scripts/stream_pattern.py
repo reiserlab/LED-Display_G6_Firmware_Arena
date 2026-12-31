@@ -4,47 +4,26 @@ Parses a v2 G6PT pattern file (18-byte header + per-frame "FR"-prefixed panel
 blocks — see docs/development/g6_04-pattern-file-format.md) and pushes each
 frame straight to the controller via STREAM_FRAME (0x32); no SD upload
 needed. Panel blocks are forwarded byte-for-byte from the file (they're
-already fully formatted: header/parity + cmd + pixel data + duty_cycle), so
+already fully formatted: header/parity + cmd + pixel data + range byte), so
 the arena firmware just relays them to SPI unmodified.
 
-Standalone script — only needs the G4-compatible binary wire protocol; no
-arena_interface package required. Talks over either transport the firmware
-accepts, same framing on both:
-  * TCP, port 62222 (default) — see all_on.py / play_pattern.py
-  * Teensy USB-CDC serial (--port) — see all_on_serial.py / cipo_common.py
-
 Examples:
-    # Loop the default pattern forever at 20 fps until Ctrl-C, over TCP
-    python stream_pattern.py
+    # Loop a pattern at 20 fps until Ctrl-C
+    pixi run python scripts/stream_pattern.py my_pattern.pat
 
-    # Same, over serial
-    python stream_pattern.py --port /dev/cu.usbmodem121699401
-
-    # Play a specific pattern twice at 10 fps against a given controller IP
-    python stream_pattern.py my_pattern.pat --ip 10.0.0.5 --fps 10 --loops 2
+    # Twice at 10 fps, on a given port
+    pixi run python scripts/stream_pattern.py my_pattern.pat --port /dev/cu.usbmodem121699401 --fps 10 --loops 2
 """
 
 import argparse
-import socket
 import struct
 import sys
 import time
 from pathlib import Path
 
-try:
-    import serial  # pyserial, bundled with the platformio pixi env
-except ImportError:
-    serial = None
-
-TCP_PORT = 62222
-IP_ADDRESS = "10.103.40.36"
-SERIAL_BAUD = 115200  # CDC link ignores the actual rate; opening does not reset the board
-DIAG_SENTINEL = 0xFF  # DEBUG_SERIAL diagnostic-line marker (SerialManager.h)
-
-DEFAULT_PATTERN = (
-    Path(__file__).resolve().parent.parent
-    / "debug" / "G6_4x10_4x10_grating_rotation_20px_50pct.pat"
-)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from scripts.arena_port import AmbiguousArenaPort, find_arena_port  # noqa: E402
+from tests.transport import SerialTransport  # noqa: E402
 
 STREAM_FRAME_CMD = 0x32
 STOP_DISPLAY_CMD = 0x30
@@ -165,114 +144,18 @@ class PatternFile:
         return self._data[start : start + self._body_byte_count]
 
 
-# ---------------------------------------------------------------------------
-# Transport: TCP or Teensy USB-CDC serial, same G4 binary framing on both --
-# command [length, cmd, params...], response [length, status, echo, ...].
-# STREAM_FRAME (0x32) is the one opcode-first exception, not length-prefixed.
-# ---------------------------------------------------------------------------
-class Transport:
-    def send(self, data):
-        raise NotImplementedError
-
-    def _read_chunk(self):
-        raise NotImplementedError
-
-    def close(self):
-        pass
-
-    def recv_status(self, timeout=2.0):
-        """Accumulate bytes until a full [length, status, echo, ...] response
-        frame is present, skipping any leading DEBUG_SERIAL diagnostic lines
-        (each prefixed with DIAG_SENTINEL and newline-terminated). Returns the
-        status byte, or None if nothing complete arrived in time."""
-        deadline = time.monotonic() + timeout
-        buf = bytearray()
-        while time.monotonic() < deadline:
-            chunk = self._read_chunk()
-            if chunk:
-                buf.extend(chunk)
-            i = 0
-            while i < len(buf):
-                if buf[i] == DIAG_SENTINEL:
-                    nl = buf.find(b"\n", i)
-                    if nl == -1:
-                        break  # incomplete diag line -- wait for more
-                    i = nl + 1
-                    continue
-                length = buf[i]
-                if i + 1 + length > len(buf):
-                    break  # incomplete frame -- wait for more
-                frame = buf[i + 1:i + 1 + length]
-                return frame[0] if frame else None
-            buf = buf[i:]
-        return None
-
-
-class TcpTransport(Transport):
-    def __init__(self, ip, port=TCP_PORT):
-        self._sock = socket.create_connection((ip, port), timeout=2.0)
-        self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-
-    def send(self, data):
-        self._sock.sendall(data)
-
-    def _read_chunk(self):
-        self._sock.settimeout(0.2)
-        try:
-            return self._sock.recv(4096)
-        except socket.timeout:
-            return b""
-
-    def close(self):
-        self._sock.close()
-
-
-class SerialTransport(Transport):
-    """Teensy USB-CDC link. Mirrors cipo_common.open_cdc()."""
-
-    def __init__(self, port, baud=SERIAL_BAUD, settle=0.3):
-        if serial is None:
-            sys.exit("pyserial not found -- run via `pixi run python ...`")
-        self._ser = serial.Serial(port, baudrate=baud, timeout=0.2)
-        time.sleep(settle)
-        self._ser.reset_input_buffer()
-
-    def send(self, data):
-        self._ser.write(data)
-        self._ser.flush()
-
-    def _read_chunk(self):
-        return self._ser.read(max(1, self._ser.in_waiting))
-
-    def close(self):
-        self._ser.close()
-
-
-def send_command(transport, label, body, timeout=1.0):
-    transport.send(bytes(body))
-    status = transport.recv_status(timeout)
+def send_command(transport, label, cmd, params=b"", timeout=1.0):
+    status = transport.command(cmd, params, timeout)[0]
     print(f"{label:>16} -> status={status}")
     return status
-
-
-def send_frame(transport, payload, timeout=2.0):
-    """STREAM_FRAME (0x32) wire form: opcode-first, not length-prefixed like
-    standard commands — [0x32, len_lo, len_hi, prefix, panel_blocks...]."""
-    n = len(payload)
-    transport.send(bytes([STREAM_FRAME_CMD, n & 0xFF, (n >> 8) & 0xFF]) + payload)
-    return transport.recv_status(timeout)
 
 
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("pattern", nargs="?", default=str(DEFAULT_PATTERN),
-                        help="path to a .pat (G6PT v2) file")
-    parser.add_argument("--ip", default=IP_ADDRESS,
-                        help="controller IP (TCP transport, default unless --port given)")
-    parser.add_argument("--port", default=None,
-                        help="Teensy USB-CDC device node -- use serial transport instead of TCP")
+    parser.add_argument("pattern", help="path to a .pat (G6PT v2) file, with a range byte (0 to 6) in its panel blocks")
+    parser.add_argument("--port", default=None, help="USB serial device (found if omitted)")
     parser.add_argument("--fps", type=float, default=20.0,
                         help="frame-advance rate in Hz (0 = as fast as the arena acks)")
     parser.add_argument("--loops", type=int, default=0,
@@ -286,16 +169,15 @@ def main():
         f"{pat.frame_byte_count} B/frame on disk"
     )
 
-    if args.port:
-        transport = SerialTransport(args.port)
-        print(f"connected via serial {args.port}")
-    else:
-        try:
-            transport = TcpTransport(args.ip)
-        except OSError as e:
-            print(f"connect to {args.ip}:{TCP_PORT} failed: {e}", file=sys.stderr)
-            sys.exit(1)
-        print(f"connected via TCP {args.ip}:{TCP_PORT}")
+    try:
+        port = args.port or find_arena_port()
+    except AmbiguousArenaPort as e:
+        sys.exit(str(e))
+    if not port:
+        sys.exit("no arena found; pass --port")
+    transport = SerialTransport(port)
+    transport.open()
+    print(f"connected to {port}")
 
     period = 1.0 / args.fps if args.fps > 0 else 0.0
 
@@ -303,16 +185,16 @@ def main():
         # Persist mode: without this the controller rewrites every streamed
         # panel block's cmd byte to Oneshot (the default), which only shows
         # each frame briefly instead of holding it for continuous playback.
-        send_command(transport, "panel-mode", [0x02, SET_PANEL_DISPLAY_MODE_CMD, MODE_PERSIST])
+        send_command(transport, "panel-mode", SET_PANEL_DISPLAY_MODE_CMD, bytes([MODE_PERSIST]))
 
         loop_count = 0
         try:
             while args.loops == 0 or loop_count < args.loops:
                 for i in range(pat.frame_count):
                     t0 = time.monotonic()
-                    status = send_frame(transport, pat.frame_payload(i))
+                    status, _, text, _ = transport.command(STREAM_FRAME_CMD, pat.frame_payload(i), 2.0)
                     if status != 0:
-                        print(f"frame {i}: stream-frame status={status}", file=sys.stderr)
+                        sys.exit(f"frame {i} was refused with status {status}: {bytes(text).decode('utf-8', 'replace')}")
                     if period:
                         dt = period - (time.monotonic() - t0)
                         if dt > 0:
@@ -322,8 +204,8 @@ def main():
         except KeyboardInterrupt:
             print("\ninterrupted")
         finally:
-            send_command(transport, "stop-display", [0x01, STOP_DISPLAY_CMD])
-            send_command(transport, "all-off", [0x01, ALL_OFF_CMD])
+            send_command(transport, "stop-display", STOP_DISPLAY_CMD)
+            send_command(transport, "all-off", ALL_OFF_CMD)
     finally:
         transport.close()
 

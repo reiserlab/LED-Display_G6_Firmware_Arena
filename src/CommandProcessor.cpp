@@ -17,13 +17,12 @@
 #include "DioPair.h"
 #include <Wire.h>
 
-// The files in the card's root that a host can read besides the patterns, in the
-// order the 0x8A archive stores them. GET_PATTERN_BLOCK serves entry i as index
-// kBlockRootFileBase + i. Paths start with '/'; the archive name is the rest.
 // Reply text of every command that refuses a range byte above the largest range.
 static const char kRangeRefusedText[] = "range must be 0 to 6 (0 = full, each step half): not sent";
 static_assert(G6::range_max == 6, "kRangeRefusedText names the largest range");
 
+// The files in the card's root that a host can read besides the patterns:
+// GET_PATTERN_BLOCK serves entry i as index kBlockRootFileBase + i.
 static const char *const kSdRootFiles[] = {
   AC::constants::manifest_bin_path,
   AC::constants::manifest_txt_path,
@@ -56,7 +55,7 @@ void CommandProcessor::serviceLateBootBlank() {
     return;
   }
   if (!due) return;
-  if (dl_active_ || ul_active_ || ar_active_) return;
+  if (upload_.open()) return;
   ++late_boot_tries_;
   enterAllOff();
   if (late_boot_tries_ == 1 && inventory_.presenceValid()) {
@@ -78,16 +77,16 @@ FLASHMEM void CommandProcessor::beginPanelInventory() {
   inventory_.scanPresence();
   inventory_.startFingerprints(/*log_when_done=*/true);
 #ifdef DEBUG_SERIAL
-  SentinelPrint diag;
+  DebugLines diag;
   inventory_.printPresence(diag);
 #endif
 }
 
-// A bulk or stream command takes the panels (or blocks for seconds): end a
-// running LED scan first. Plain binary commands are handled in handleBinaryCommand.
+// A stream frame or an upload chunk ends a running LED scan. The other commands
+// are handled in handleBinaryCommand.
 void CommandProcessor::stopLedScanFor(const ParsedCommand &cmd) {
 #ifdef LED_SCAN_ENABLED
-  if ((cmd.is_bulk || cmd.is_stream) && LedScan::running()) LedScan::stop(isp_);
+  if (cmd.data == nullptr && LedScan::running()) LedScan::stop(isp_);
 #else
   (void)cmd;
 #endif
@@ -110,8 +109,8 @@ void CommandProcessor::serviceLedScan() {
 void CommandProcessor::serviceInventory() {
   if (!inventory_.fingerprintActive()) return;
   // Same gate as 0xC8/0xC9: ISP traffic only while the display is stopped and
-  // no SD transfer is in flight. A running display pauses the sweep.
-  if (state_ != ArenaState::ALL_OFF || dl_active_ || ul_active_ || ar_active_) return;
+  // no upload is open. A running display pauses the sweep.
+  if (state_ != ArenaState::ALL_OFF || upload_.open()) return;
   // One step on an unresponsive panel can take ~3.4 s (400 ms ENTER retry +
   // 3 s VERIFY_CRC poll), past the 2 s watchdog: run it in the long-op window.
   if (!Health::watchdogSuspend()) Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, PANEL_INVENTORY_SCAN_CMD);
@@ -119,7 +118,7 @@ void CommandProcessor::serviceInventory() {
   if (!Health::watchdogResume()) Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, PANEL_INVENTORY_SCAN_CMD);
   if (done && inventory_.logWhenDone()) {
 #ifdef DEBUG_SERIAL
-    SentinelPrint diag;
+    DebugLines diag;
     inventory_.printFingerprints(diag);
 #endif
 #ifdef PANEL_IDENTITY_AT_BOOT
@@ -136,14 +135,14 @@ FLASHMEM void CommandProcessor::startIdentitySweep() {
 // sweep, and after it: both address the panels.
 void CommandProcessor::serviceIdentity() {
   if (!identity_.active()) return;
-  if (state_ != ArenaState::ALL_OFF || dl_active_ || ul_active_ || ar_active_) return;
+  if (state_ != ArenaState::ALL_OFF || upload_.open()) return;
   if (inventory_.fingerprintActive()) return;
 #ifdef LED_SCAN_ENABLED
   if (LedScan::running()) return;
 #endif
   if (identity_.step(isp_)) {
 #ifdef DEBUG_SERIAL
-    SentinelPrint diag;
+    DebugLines diag;
     identity_.print(diag);
 #endif
   }
@@ -259,76 +258,23 @@ const char *CommandProcessor::dioRoleName(DioRole role) const {
 // ---------------------------------------------------------------------------
 
 void CommandProcessor::processCommand() {
-  // Drain one command from each source per loop iteration. Net first
-  // (lower-latency TCP path), then serial. Each source uses its own
-  // response buffer; current_source_ tells the handlers which one to
-  // send the reply back through.
-  //
-  // A source with an active 0x84 download (dl_active_, issue #16 fix 2),
-  // 0x85 upload (ul_active_), or 0x8A archive (ar_active_, PR #27 review
-  // point 2) is skipped here even if it has a newly-parsed command waiting.
-  //
-  // Downloads and archives: sendRaw() flushes any queued response frame
-  // before writing raw bytes, so handling a new command on that same source
-  // would splice a framed response into the middle of the in-flight raw
-  // byte stream, corrupting it from the client's point of view.
-  //
-  // Uploads: a command that hands off to serviceUpload() is deliberately
-  // left un-consumed (hasCommand() stays true) so parseIncoming() doesn't
-  // mistake its still-arriving raw file bytes for a new framed command.
-  // handleBulkWriteCommand()'s return value says whether THIS call handed
-  // off (true) or was fully, synchronously handled already (false). See
-  // the ul_* fields' comment in CommandProcessor.h (PR #27 review point 1)
-  // for why consuming based on the stale global ul_active_ flag instead let
-  // a REJECTED command get redispatched, and re-rejected, on every loop()
-  // iteration for as long as an UNRELATED transfer on the other source ran.
-  //
-  // Either way, the command stays queued until the transfer finishes. The
-  // OTHER source is unaffected — that's the concurrency fix 2 is for.
-  if (net_.hasCommand() && !(dl_active_ && dl_source_ == &net_)
-                        && !(ul_active_ && ul_source_ == &net_)
-                        && !(ar_active_ && ar_source_ == &net_)
-      && !(i2c_pending_ && i2c_source_ == &net_)) {
-    current_source_ = &net_;
-    DioPair::hostActivity();   // PWM host timeout (DioPair.h): a command arrived. NOT renewed when it ends.
-    const ParsedCommand &cmd = net_.command();
+  // One command per main-loop pass, and none while a reply is still queued
+  // (hasCommand()) or owed (an I2C transaction, serviceI2c()).
+  if (i2c_pending_ || !serial_.hasCommand()) return;
+  current_source_ = &serial_;
+  DioPair::hostActivity();   // PWM host timeout (DioPair.h): a command arrived. NOT renewed when it ends.
+  const ParsedCommand &cmd = serial_.command();
+  if (serial_.commandTooLong()) {
+    serial_.refuseCommand();
+    current_source_->sendResponse(cmd.cmd, 1, "Command too long");
+  } else {
+    serial_.startCommand();
     stopLedScanFor(cmd);
-    if (cmd.is_bulk) {
-      const bool fw_upload = (cmd.cmd == SET_FIRMWARE_FILE_CMD);  // synchronous image upload: 30 s watchdog window
-      if (fw_upload && !Health::watchdogSuspend()) Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, cmd.cmd);
-      bool async_handoff = handleBulkWriteCommand(cmd);
-      if (fw_upload && !Health::watchdogResume()) Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, cmd.cmd);
-      if (!async_handoff) net_.commandConsumed();
-    } else if (cmd.is_stream) {
-      handleStreamCommand(cmd);
-      net_.commandConsumed();
-    } else {
-      handleBinaryCommand(cmd);
-      net_.commandConsumed();
-    }
+    if (cmd.cmd == STREAM_FRAME_CMD)      handleStreamCommand(cmd);
+    else if (cmd.cmd == UPLOAD_CHUNK_CMD) handleUploadChunk(cmd);
+    else                                  handleBinaryCommand(cmd);
   }
-  if (serial_.hasCommand() && !(dl_active_ && dl_source_ == &serial_)
-                           && !(ul_active_ && ul_source_ == &serial_)
-                           && !(ar_active_ && ar_source_ == &serial_)
-      && !(i2c_pending_ && i2c_source_ == &serial_)) {
-    current_source_ = &serial_;
-    DioPair::hostActivity();
-    const ParsedCommand &cmd = serial_.command();
-    stopLedScanFor(cmd);
-    if (cmd.is_bulk) {
-      const bool fw_upload = (cmd.cmd == SET_FIRMWARE_FILE_CMD);  // synchronous image upload: 30 s watchdog window
-      if (fw_upload && !Health::watchdogSuspend()) Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, cmd.cmd);
-      bool async_handoff = handleBulkWriteCommand(cmd);
-      if (fw_upload && !Health::watchdogResume()) Telemetry::state(Telemetry::ST_TELEMETRY, 0xEE, cmd.cmd);
-      if (!async_handoff) serial_.commandConsumed();
-    } else if (cmd.is_stream) {
-      handleStreamCommand(cmd);
-      serial_.commandConsumed();
-    } else {
-      handleBinaryCommand(cmd);
-      serial_.commandConsumed();
-    }
-  }
+  serial_.commandConsumed();
   current_source_ = nullptr;
 }
 
@@ -336,10 +282,6 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
   const uint32_t t_rx_us = micros();  // telemetry CMD.t_us: receipt time, before dispatch
   const uint8_t *buf = cmd.data;
   uint8_t claimed_len = buf[0];
-  if (cmd.data_len - 1 != claimed_len) {
-    // Malformed framing — drop silently to keep the wire quiet.
-    return;
-  }
 
   uint8_t pos = 1;
   uint8_t command_byte = buf[pos++];
@@ -352,10 +294,10 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
   last_cmd_rx_us_ = t_rx_us;  // FRAME.req_age_us origin for SET_FRAME_POSITION
 
   // Synchronous handlers that legitimately run longer than the 2 s watchdog
-  // (SD format, panel ISP program/verify, ZIP entry collection over 258 files)
+  // (SD format, panel ISP program/verify)
   // pause it for the dispatch; everything else must finish in well under 2 s.
   const bool long_op = command_byte == PURGE_MEMORY_CMD || command_byte == G6_PROGRAM_PANEL_CMD
-                    || command_byte == G6_VERIFY_PANEL_CMD || command_byte == GET_SD_ARCHIVE_CMD
+                    || command_byte == G6_VERIFY_PANEL_CMD
                     || command_byte == PANEL_INVENTORY_SCAN_CMD;  // presence rescan: ~2.4 s with 48 panels absent
   if (long_op && !Health::watchdogSuspend()) {
     // The RTWDOG refused the 30 s window (unlock/RCS timeout; state unknown).
@@ -368,7 +310,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
   if (LedScan::running() && command_byte != GET_LED_SCAN_CMD && command_byte != LED_SCAN_CMD
       && command_byte != GET_POWER_INPUT_CMD && command_byte != GET_ANALOG_IN_CONFIG_CMD
       && command_byte != GET_ANALOG_IN_CMD && command_byte != GET_ANALOG_IN_RAW_CMD
-      && command_byte != GET_HEALTH_CMD
+      && command_byte != GET_HEALTH_CMD && command_byte != GET_LINK_COUNTERS_CMD
       && command_byte != GET_FIRMWARE_VERSION_CMD && command_byte != GET_PANEL_IDENTITY_CMD
       && command_byte != GET_OPERATING_MODE_CMD && command_byte != GET_METRONOME_CMD
       && command_byte != GET_ANALOG_SAMPLES_CMD) {
@@ -378,7 +320,8 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
 
   // The file a 0x8C block read left open belongs to that read only: any other
   // command (it may rename, delete or rewrite files, or start a display) closes it.
-  // Bulk writes and streamed frames do not come through here and close it themselves.
+  // Upload chunks and streamed frames do not come through here: a chunk leaves it
+  // open (it writes another file), a streamed frame closes it.
   if (command_byte != GET_PATTERN_BLOCK_CMD) endBlockRead();
 
   // Set by a handler that sends its reply later (0xB0/0xB1 → serviceI2c()),
@@ -395,17 +338,6 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       break;
 
     case ALL_ON_CMD:
-      // PR #27 review point 8: a state transition mid-transfer doesn't
-      // disrupt the transfer itself (serviceDownload()/serviceUpload()/
-      // serviceArchive() don't read state_ at all) or corrupt anything (SD
-      // is SDIO, not shared with the panel SPI path, and loop() is
-      // single-threaded so accesses are naturally serialized), but it's
-      // still confusing at the bench to have the arena visibly change while
-      // an SD transfer nobody can see is still in flight, so refuse it.
-      if (dl_active_ || ul_active_ || ar_active_) {
-        current_source_->sendResponse(command_byte, 1, "SD transfer in progress");
-        break;
-      }
       // [01 FF] all-on at the all-on range; [02 FF range] sets that range
       // first. A value above the largest range is refused: nothing is sent
       // and the display stays as it is.
@@ -742,23 +674,12 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         current_source_->sendResponse(command_byte, 1, "Index out of range");
         break;
       }
-      // PR #27 point 8 follow-up: a rename re-sorts the 1-based index space
-      // (invalidating the dl_idx_/ul_idx_ latched by in-flight transfers) and
-      // a promote (idx 0) moves pattern.temp — possibly the very file an
-      // idx-0 upload has open. Renames are rare and transfers are short, so
-      // refuse outright rather than tracking the shift.
-      if (dl_active_ || ul_active_ || ar_active_) {
-        current_source_->sendResponse(command_byte, 1, "SD transfer in progress");
-        break;
-      }
-
       char new_name[AC::constants::pattern_name_byte_count];
       memcpy(new_name, buf + pos, name_len);
       new_name[name_len] = '\0';
 
       // Recreate /patterns if a prior purge-memory (0x8F) wiped it; cheap
-      // and idempotent when the directory already exists (mirrors
-      // handleSetFirmwareFile / the 0x85 handler above).
+      // and idempotent when the directory already exists.
       SD.mkdir(AC::constants::pattern_dir);
 
       uint16_t new_idx = 0;
@@ -775,51 +696,45 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
     }
 
     case GET_PATTERN_BLOCK_CMD: {
-      // [08 8C idx_lo idx_hi off_b0..b3 len]  Framed reply, 12 B + data:
+      // [8C index u16, offset u32, length u16]  Reply payload, 12 B + data:
       //   file size u32 LE, the request's offset u32 LE, pattern-list generation
       //   u16 LE, the request's index u16 LE, then
-      //   min(len, kBlockMaxBytes, size - offset) bytes from offset.
+      //   min(length, kBlockMaxBytes, size - offset) bytes from offset.
       // offset == size gives the header alone. The host reads a file as a series
-      // of these, one request at a time, so no reply is larger than one frame: a
-      // host serial layer with a small input queue (Chrome's on macOS holds about
-      // 1 KB and drops what does not fit) cannot be overrun, which a 0x84 stream
-      // does. The echoed index and offset let the host refuse a reply that belongs
-      // to an earlier request. The generation (SdManager::generation()) changes
+      // of these, one request at a time, and picks a length its serial layer can
+      // take (Chrome's on macOS holds about 1 KB and dropped what did not fit in
+      // the raw downloads of earlier firmware). The echoed index and offset tell
+      // which part this is. The generation (SdManager::generation()) changes
       // when a file is added, deleted, renamed or rewritten: a host that sees it
       // change between two blocks has parts of two different files and must start
       // over. It counts from 1 at every boot, so a host also drops a partly read
       // file when the connection is lost.
       // Indexes kBlockRootFileBase and up are not patterns but the two manifest
       // files in the card's root (+0 MANIFEST.bin, +1 MANIFEST.txt), read the
-      // same way. With them a host can read everything the 0x8A archive holds
-      // (both manifests, then every pattern) in framed blocks and build the same
-      // ZIP itself. A manifest that is not on the card answers CE_SD_FILE_ERROR
-      // ("File not found"), as 0x8A leaves such a file out; without a mounted
+      // same way. With them a host can read the manifests and every pattern and
+      // build a ZIP of the card itself. A manifest that is not on the card answers
+      // CE_SD_FILE_ERROR ("File not found"); without a mounted
       // card the answer is CE_SD_NOT_PRESENT, so "no card" never reads as "no
       // manifest". Every rewrite of the manifests moves the generation
       // (SdManager::writeManifest).
-      // Refused while a display runs and during any 0x84/0x85/0x8A transfer.
+      // Refused while a display runs; works between the chunks of an upload.
       // Every refusal closes the file an earlier block left open.
       if (state_ != ArenaState::ALL_OFF) {
         endBlockRead();
         current_source_->sendResponse(command_byte, CE_DISPLAY_ACTIVE, "Stop display first");
         break;
       }
-      if (dl_active_ || ul_active_ || ar_active_) {
+      if (claimed_len != 9) {
         endBlockRead();
-        current_source_->sendResponse(command_byte, 1, "SD transfer in progress");
-        break;
-      }
-      if (claimed_len != 8) {
-        endBlockRead();
-        current_source_->sendResponse(command_byte, 1, "Expected [08 8C idx_lo idx_hi off(4) len]");
+        current_source_->sendResponse(command_byte, 1, "Expected [8C index u16, offset u32, length u16]");
         break;
       }
       uint16_t idx;
       uint32_t offset;
       memcpy(&idx, buf + pos, sizeof(idx));
       memcpy(&offset, buf + pos + 2, sizeof(offset));
-      uint8_t want = buf[pos + 6];
+      uint16_t want;
+      memcpy(&want, buf + pos + 6, sizeof(want));
       if (want > kBlockMaxBytes) want = kBlockMaxBytes;
       if (!sd_.available()) {
         endBlockRead();
@@ -874,9 +789,9 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
         current_source_->sendResponse(command_byte, 1, "Offset past the end of the file");
         break;
       }
-      uint8_t payload[kBlockHeaderBytes + kBlockMaxBytes];
-      static_assert(3 + sizeof(payload) < AC::constants::byte_count_per_response_max,
-                    "a 0x8C reply must fit one response frame");
+      uint8_t *payload = current_source_->replyPayload();   // 4 KB: built in the reply buffer
+      static_assert(kBlockHeaderBytes + kBlockMaxBytes <= AC::constants::reply_payload_byte_count_max,
+                    "a 0x8C reply must fit the reply buffer");
       const uint16_t generation = sd_.generation();
       memcpy(payload,     &file_size,  sizeof(file_size));
       memcpy(payload + 4, &offset,     sizeof(offset));
@@ -890,8 +805,8 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
           current_source_->sendResponse(command_byte, 1, "Seek failed");
           break;
         }
-        const size_t rd = blk_file_.read(payload + kBlockHeaderBytes, n);
-        if (rd != n) {
+        const int rd = blk_file_.read(payload + kBlockHeaderBytes, n);
+        if (rd != (int)n) {
           endBlockRead();
           current_source_->sendResponse(command_byte, 1, "File read failed");
           break;
@@ -904,66 +819,54 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       break;
     }
 
-    case GET_PATTERN_FILE_CMD: {
-      // [03 84 idx_lo idx_hi]  Response: [0x0A, 0, 0x84, size_b0..b7], then raw
-      // bytes streamed asynchronously by serviceDownload() — see fixes 1-3 in
-      // debug/issue-16-bulk-download-notes.md.
+    case UPLOAD_BEGIN_CMD: {
+      if (claimed_len != 11) {
+        current_source_->sendResponse(command_byte, 1, "Expected [87 target u16, size u32, CRC-32 u32]");
+        break;
+      }
       if (state_ != ArenaState::ALL_OFF) {
-        current_source_->sendResponse(command_byte, CE_DISPLAY_ACTIVE,
-                                      "Stop display first");
+        current_source_->sendResponse(command_byte, CE_DISPLAY_ACTIVE, "Stop display before writing to SD");
         break;
       }
-      if (dl_active_) {
-        current_source_->sendResponse(command_byte, 1, "Download already in progress");
+      uint16_t target;
+      uint32_t size, crc;
+      memcpy(&target, buf + pos, sizeof(target));
+      memcpy(&size, buf + pos + 2, sizeof(size));
+      memcpy(&crc, buf + pos + 6, sizeof(crc));
+      const uint8_t err = upload_.begin(target, size, crc);
+      if (err) {
+        current_source_->sendResponse(command_byte, err, upload_.error());
         break;
       }
-      if (claimed_len != 3) {
-        current_source_->sendResponse(command_byte, 1, "Expected [03 84 idx_lo idx_hi]");
+      const uint16_t chunk_max = upload_chunk_byte_count_max;
+      current_source_->sendResponse(command_byte, 0, (const uint8_t *)&chunk_max, sizeof(chunk_max));
+      break;
+    }
+
+    case UPLOAD_COMMIT_CMD: {
+      if (state_ != ArenaState::ALL_OFF) {   // the upload stays open
+        current_source_->sendResponse(command_byte, CE_DISPLAY_ACTIVE, "Stop display before writing to SD");
         break;
       }
-      uint16_t idx;
-      memcpy(&idx, buf + pos, sizeof(idx));
-      if (idx == 0 || idx > sd_.patternCount()) {
-        current_source_->sendResponse(command_byte, 1, "Index out of range");
-        break;
-      }
-      // Mirror of the 0x85-side dl_idx_ guard: refuse downloading the one
-      // file an active upload has open for write, rather than streaming a
-      // torn half-written file under a status-0 header (point 8 symmetry).
-      if (patternBusy(idx)) {
-        current_source_->sendResponse(command_byte, 1, "Pattern is in use");
-        break;
-      }
-      const char* name = sd_.patternName(idx);
-      if (!name) {
-        current_source_->sendResponse(command_byte, 1, "Pattern not found");
-        break;
-      }
-      char path[sizeof(AC::constants::pattern_dir) + AC::constants::pattern_name_byte_count + 1];
-      snprintf(path, sizeof(path), "%s/%s", AC::constants::pattern_dir, name);
-      File f = SD.open(path, FILE_READ);
-      if (!f) {
-        current_source_->sendResponse(command_byte, 1, "File open failed");
-        break;
-      }
-      uint32_t file_size = (uint32_t)f.size();
-      // Send header: [0x0A, 0, 0x84, size_b0..b7] (8-byte uint64 LE; upper 4 bytes = 0)
-      uint8_t size_buf[8] = {};
-      memcpy(size_buf, &file_size, sizeof(file_size));
-      current_source_->sendResponse(command_byte, 0, size_buf, sizeof(size_buf));
-      // Hand off to serviceDownload() (driven from loop(), like serviceDisplay())
-      // to stream the body one ~4 KB chunk per loop iteration instead of blocking
-      // here for the whole file — the old version starved everything else in
-      // loop() (TCP/USB command intake, display refresh, response flushing) for
-      // as long as the transfer ran.
-      dl_file_      = f;
-      dl_source_    = current_source_;
-      dl_idx_       = idx;
-      dl_remaining_ = file_size;
-      dl_deadline_  = millis() + kDownloadIdleTimeoutMs;
-      dl_active_    = true;
-      DBG_PRINTF("[cmd] get-pattern-file idx=%u name=%s size=%lu (async)\n",
-                 (unsigned)idx, name, (unsigned long)file_size);
+      uint32_t crc = 0;
+      const uint8_t err = upload_.commit(crc);
+      if (err) current_source_->sendResponse(command_byte, err, upload_.error());
+      else     current_source_->sendResponse(command_byte, 0, (const uint8_t *)&crc, sizeof(crc));
+      break;
+    }
+
+    case UPLOAD_CANCEL_CMD:
+      upload_.cancel();
+      current_source_->sendResponse(command_byte, 0, "");
+      break;
+
+    case GET_LINK_COUNTERS_CMD: {
+      const FrameLink::Counters &rx = serial_.rxCounters();
+      const uint32_t v[6] = { serial_.framesRun(), rx.bad_crc, rx.gave_up,
+                              serial_.refused(), rx.dropped, serial_.repliesSent() };
+      uint8_t payload[1 + sizeof(v)] = { 1 };
+      memcpy(payload + 1, v, sizeof(v));
+      current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
       break;
     }
 
@@ -975,28 +878,10 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       }
       uint16_t idx;
       memcpy(&idx, buf + pos, sizeof(idx));
-      // Refuse deleting the one file an active download/upload has open
-      // (PR #27 review point 8) rather than racing it. A download degrades
-      // gracefully if its file vanishes anyway, but refusing here avoids
-      // silently stranding that client instead of just telling it no.
-      if (patternBusy(idx)) {
-        current_source_->sendResponse(command_byte, 1, "Pattern is in use");
-        break;
-      }
       uint8_t err = sd_.deletePattern(idx);
       if (err != CE_NONE) {
         current_source_->sendResponse(command_byte, err, "Delete failed");
         break;
-      }
-      // Deleting a lower-sorted pattern compacts the 1-based index space
-      // (SdManager::removeAt), so shift the latched transfer indices down
-      // with it — otherwise patternBusy()/the 0x85 dl_idx_ guard would keep
-      // guarding the wrong pattern for the rest of the transfer. idx 0
-      // (pattern.temp) doesn't live in the sorted array and shifts nothing;
-      // idx == dl_idx_/ul_idx_ was already refused by patternBusy() above.
-      if (idx >= 1) {
-        if (dl_active_ && dl_idx_ > idx) --dl_idx_;
-        if (ul_active_ && ul_idx_ > idx) --ul_idx_;
       }
       DBG_PRINTF("[cmd] delete-pattern-file idx=%u\n", (unsigned)idx);
       current_source_->sendResponse(command_byte, 0, "");
@@ -1005,7 +890,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
 
     case PURGE_MEMORY_CMD: {
       // Formats the whole SD card (SdManager::purgeMemory() -> SD.format()),
-      // so it's guarded like the other SD-writing commands (0x84/0x85/0xE0):
+      // so it's guarded like the other SD-writing commands:
       // refuse while the display is running, since a format destroys
       // whatever pattern file Mode 2/3/4 might currently be reading, and the
       // format itself blocks this single-threaded loop for its full
@@ -1015,15 +900,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
                                       "Stop display first");
         break;
       }
-      // Same reasoning as DELETE_PATTERN_FILE_CMD above, but "all" has no
-      // single index to check against, so refuse outright while any transfer
-      // mechanism is active (PR #27 review point 8). ar_ included: wiping the
-      // library mid-archive would zero-fill every remaining ZIP entry while
-      // the client has already been promised a status-0 archive.
-      if (dl_active_ || ul_active_ || ar_active_) {
-        current_source_->sendResponse(command_byte, 1, "A transfer is in progress");
-        break;
-      }
+      upload_.cancel();   // its temporary file goes with the rest
       uint8_t err = sd_.purgeMemory();
       if (err != CE_NONE) {
         current_source_->sendResponse(command_byte, err, "Purge-memory failed");
@@ -1034,26 +911,6 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       break;
     }
 
-    case GET_SD_ARCHIVE_CMD:
-      if (state_ != ArenaState::ALL_OFF) {
-        current_source_->sendResponse(command_byte, CE_DISPLAY_ACTIVE,
-                                      "Stop display first");
-        break;
-      }
-      if (ar_active_) {
-        current_source_->sendResponse(command_byte, 1, "Archive already in progress");
-        break;
-      }
-      // Mirror of the 0x85-during-archive guard: an archive reads every
-      // pattern in the library, so starting one while an upload is rewriting
-      // a pattern would silently bake torn file content into a status-0 ZIP.
-      if (ul_active_) {
-        current_source_->sendResponse(command_byte, 1, "Upload in progress");
-        break;
-      }
-      handleGetSdArchive();
-      break;
-
     case GET_FIRMWARE_INFO_CMD:
       handleGetFirmwareInfo();
       break;
@@ -1062,14 +919,6 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       if (state_ != ArenaState::ALL_OFF) {
         current_source_->sendResponse(command_byte, CE_DISPLAY_ACTIVE,
                                       "Stop display before flashing a panel");
-        break;
-      }
-      // Same rationale as the 0xE0 guard (PR #27 point 8): panel flashing
-      // blocks loop() for several seconds reading /firmware/panel.bin + SPI
-      // ISP, long enough to starve an in-flight transfer toward its idle
-      // deadline. Refuse rather than interleave.
-      if (dl_active_ || ul_active_ || ar_active_) {
-        current_source_->sendResponse(command_byte, 1, "SD transfer in progress");
         break;
       }
       if (identity_.active()) {   // a reflash between two pages would mix two firmwares in one record
@@ -1083,12 +932,6 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       if (state_ != ArenaState::ALL_OFF) {
         current_source_->sendResponse(command_byte, CE_DISPLAY_ACTIVE,
                                       "Stop display before verifying a panel");
-        break;
-      }
-      // Same rationale as G6_PROGRAM_PANEL_CMD above: multi-second blocking
-      // SD + ISP work would starve an in-flight transfer.
-      if (dl_active_ || ul_active_ || ar_active_) {
-        current_source_->sendResponse(command_byte, 1, "SD transfer in progress");
         break;
       }
       handleVerifyPanel(cmd);
@@ -1334,10 +1177,6 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
                                       "Stop display before changing the active rows");
         break;
       }
-      if (dl_active_ || ul_active_ || ar_active_) {
-        current_source_->sendResponse(command_byte, 1, "SD transfer in progress");
-        break;
-      }
       // rows = 0 erases the stored setting (back to all rows of the build).
       const uint8_t panels_before = ArenaRows::panels();
       const char *err = buf[pos] == 0 ? ArenaRows::clear() : ArenaRows::store(buf[pos]);
@@ -1385,12 +1224,6 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       }
       uint16_t pattern_id;
       memcpy(&pattern_id, buf + pos, sizeof(pattern_id));
-      // Same guard as handleTrialParams (PR #27 review point 8): this starts
-      // a display via sd_.openPattern(), an SD read mid-transfer otherwise.
-      if (dl_active_ || ul_active_ || ar_active_) {
-        current_source_->sendResponse(command_byte, 1, "SD transfer in progress");
-        break;
-      }
       trial_range_param_ = G6::trial_range_stored;  // 0x03 declares no per-trial range: the stored byte (#33)
       if (!enterPatternMode(ArenaState::SHOW_FRAME, pattern_id, 0, 0, 0, 0)) {
         current_source_->sendResponse(command_byte, 1, loadFailedText("SET_PATTERN_ID"));
@@ -1404,9 +1237,8 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
     }
 
     case SYSTEM_RESET_CMD:
-      // Ack first so the host receives confirmation before the USB/TCP link drops.
+      // Ack first so the host receives confirmation before the USB link drops.
       current_source_->sendResponse(command_byte, 0, "rebooting");
-      net_.flushResponses();
       serial_.flushResponses();
       delay(10);
       // Stop the refresh and never return: SYSRESETREQ takes effect a few µs
@@ -1815,10 +1647,6 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
                                       "Stop display before analog calibration");
         break;
       }
-      if (dl_active_ || ul_active_ || ar_active_) {
-        current_source_->sendResponse(command_byte, 1, "SD transfer in progress");
-        break;
-      }
       uint8_t ch     = buf[pos++];
       uint8_t action = buf[pos++];
       if (ch != 1 && ch != 2) {
@@ -2199,8 +2027,8 @@ void CommandProcessor::handleStreamCommand(const ParsedCommand &cmd) {
   uint32_t t0 = micros();
 #endif
   endBlockRead();   // a streamed frame starts a display: no 0x8C file stays open under it
-  const uint8_t *buf = cmd.data;
-  uint32_t frame_byte_count = cmd.data_len - stream_header_byte_count;
+  const uint8_t *buf = cmd.body;
+  uint32_t frame_byte_count = cmd.body_len;
 
   uint16_t block_size;
   // A streamed frame carries the ACTIVE rows only (ArenaRows.h).
@@ -2222,16 +2050,15 @@ void CommandProcessor::handleStreamCommand(const ParsedCommand &cmd) {
   // A range byte above the largest range is never sent: refuse the frame and
   // leave the display as it is (a host that still sends a duty sees status 1
   // on every frame, instead of panels that go dark without a reason).
-  if (G6::first_block_with_bad_range(buf + stream_header_byte_count + stream_frame_prefix_byte_count,
+  if (G6::first_block_with_bad_range(buf + stream_frame_prefix_byte_count,
                                      ArenaRows::panels(), block_size) >= 0) {
     current_source_->sendResponse(STREAM_FRAME_CMD, 1, kRangeRefusedText);
     return;
   }
 
-  // Copy the frame payload into our owned buffer so the network layer can
-  // recycle its receive slot.
+  // Copy the frame: the receive buffer is needed for the next one.
   invalidateFrameBuf();  // streamed frame replaces the SD frame
-  memcpy(frame_buf_, buf + stream_header_byte_count, frame_byte_count);
+  memcpy(frame_buf_, buf, frame_byte_count);
   frame_byte_count_  = (uint16_t)frame_byte_count;
   block_byte_count_  = block_size;
   patchDispMode();
@@ -2878,9 +2705,8 @@ void CommandProcessor::handleSetTelemetry(const ParsedCommand &cmd) {
 //                           bit3 synthetic producer on
 //   off 16  u16 boot_count  boots that kept this ring (saturates at 65535)
 //
-// 178, not 180: SerialManager::sendResponse accepts a payload only while
-// 3 + payload_len < RESP_BUF_SIZE (200), i.e. payload <= 196 B, and the
-// header takes 18 of those.
+// 178: the limit of the link before the frame (196 B of payload, 18 of them
+// this header). Kept, so the block's form did not change with the link.
 // ---------------------------------------------------------------------------
 
 void CommandProcessor::handleGetTelemetryBlock(const ParsedCommand &cmd) {
@@ -2955,17 +2781,6 @@ void CommandProcessor::handleGetTelemetryBlock(const ParsedCommand &cmd) {
 // ---------------------------------------------------------------------------
 
 void CommandProcessor::handleTrialParams(const ParsedCommand &cmd) {
-  // PR #27 review point 8: trial-start opens a pattern via sd_.openPattern(),
-  // an SD read, mid-transfer of an unrelated dl_/ul_/ar_ operation. Same
-  // reasoning as the ALL_ON guard above: not corrupting (SD is SDIO, and
-  // loop() is single-threaded so accesses are naturally serialized), but
-  // confusing to have the display change while an SD transfer is still in
-  // flight, so refuse it rather than let it interleave.
-  if (dl_active_ || ul_active_ || ar_active_) {
-    current_source_->sendResponse(TRIAL_PARAMS_CMD, 1, "SD transfer in progress");
-    return;
-  }
-
   const uint8_t *p = cmd.data + 2;          // first param byte
   uint8_t param_len = cmd.data[0] - 1;       // claimed_len minus the cmd byte
   if (param_len < 11) {
@@ -3210,27 +3025,6 @@ void CommandProcessor::handleDisplayPsramIndex(const ParsedCommand &cmd) {
 }
 
 // ---------------------------------------------------------------------------
-// serviceDisconnects: called every loop() iteration, before the per-
-// transfer service functions. PR #27 review point 5: a TCP client can
-// disconnect out from under an active 0x84/0x85/0x8A transfer, and
-// NetworkManager::serviceTcp() will happily accept a brand-new client on
-// the very same source afterward. Without this check, dl_/ul_/ar_active_
-// stay set with a stale dl_/ul_/ar_source_ pointer, so the NEW client's
-// bytes (or, for downloads/archives, its next command) get fed into or
-// blocked by a transfer it never started. isConnected() defaults to true
-// on MessageSource (serial has no equivalent failure mode, matching the
-// review's USB exclusion), so this is a no-op for serial_-owned transfers.
-// ---------------------------------------------------------------------------
-
-void CommandProcessor::serviceDisconnects() {
-  if (dl_active_ && !dl_source_->isConnected()) endDownload();
-  if (ul_active_ && !ul_source_->isConnected()) abortUpload();
-  if (ar_active_ && !ar_source_->isConnected()) abortArchive();
-  // The I2C transaction itself runs to its end; only the reply is dropped.
-  if (i2c_pending_ && i2c_source_ && !i2c_source_->isConnected()) i2c_source_ = nullptr;
-}
-
-// ---------------------------------------------------------------------------
 // Qwiic I2C bridge (0xB0 / 0xB1), deferred reply.
 //
 // The handlers validate the request, start it in QwiicBus, and return without
@@ -3279,7 +3073,6 @@ void CommandProcessor::serviceI2c() {
     }
     current_source_ = nullptr;
   }
-  // Recorded even when the client is gone: the bytes still went to the device.
   Telemetry::cmd(i2c_t_rx_us_, i2c_cmd_, st, i2c_req_, i2c_req_len_);
   DBG_PRINTF("[cmd] i2c 0x%02X done status=%u len=%u\n",
              (unsigned)i2c_cmd_, (unsigned)st, (unsigned)QwiicBus::dataLen());
@@ -3491,77 +3284,33 @@ void CommandProcessor::serviceTrialTimer() {
 }
 
 // ---------------------------------------------------------------------------
-// serviceDownload — one GET_PATTERN_FILE (0x84) chunk per loop() call.
-//
-// Issue #16 fixes 1-3: the old handler streamed the whole file inline inside
-// processCommand(), blocking net_.serviceTcp(), serial_.serviceUsb(),
-// serviceDisplay(), and both flushResponses() for the entire transfer (fix 2).
-// This drains one ~4 KB chunk per call instead, so those all keep running.
-//
-// dl_deadline_ resets on every successfully drained chunk rather than being
-// set once for the whole transfer (fix 3), so a slow-but-progressing host
-// doesn't trip the idle ceiling just because the transfer runs long. A short
-// return from sendRaw() (fix 1's stall bound) means the host has stopped
-// draining — abort immediately rather than waiting out the idle deadline.
+// Files (0x87-0x8D): the ends that no command makes.
 // ---------------------------------------------------------------------------
-void CommandProcessor::serviceDownload() {
-  // A 0x8C block read that stopped coming: close its file.
+void CommandProcessor::serviceFiles() {
   if (blk_open_ && (int32_t)(millis() - blk_deadline_) >= 0) endBlockRead();
-  if (!dl_active_) return;
-
-  if ((int32_t)(millis() - dl_deadline_) >= 0) {
-    DBG_PRINTF("[cmd] get-pattern-file idle TIMEOUT, %lu bytes remaining\n",
-               (unsigned long)dl_remaining_);
-    endDownload();
-    return;
-  }
-
-  if (dl_remaining_ == 0) {
-    endDownload();
-    return;
-  }
-
-  static uint8_t chunk[4096];
-  size_t to_read = (dl_remaining_ < sizeof(chunk)) ? (size_t)dl_remaining_ : sizeof(chunk);
-  // File::read() returns int: -1 on I/O error, 0 on EOF, else bytes read.
-  // Check the sign BEFORE narrowing to size_t — casting -1 straight to
-  // size_t (as an earlier version of this code did) yields SIZE_MAX, which
-  // then gets handed to sendRaw() as the length of a 4096-byte buffer:
-  // an out-of-bounds read that crashes/reboots the controller instead of
-  // cleanly aborting the download.
-  int rd = dl_file_.read(chunk, to_read);
-  if (rd <= 0) {  // unexpected EOF/read error before dl_remaining_ hit 0
-    DBG_PRINTF("[cmd] get-pattern-file EOF/read-error rd=%d, %lu bytes remaining\n",
-               rd, (unsigned long)dl_remaining_);
-    endDownload();
-    return;
-  }
-  size_t n = (size_t)rd;
-
-  size_t sent = dl_source_->sendRaw(chunk, n);
-  if (sent) DioPair::hostActivity();   // bytes the host took: PWM host timeout (DioPair.h)
-  dl_remaining_ -= sent;
-  if (sent < n) {
-    DBG_PRINTF("[cmd] get-pattern-file STALL sent=%lu/%lu, %lu bytes remaining\n",
-               (unsigned long)sent, (unsigned long)n, (unsigned long)dl_remaining_);
-    endDownload();
-    return;
-  }
-
-  dl_deadline_ = millis() + kDownloadIdleTimeoutMs;
-  if (dl_remaining_ == 0) {
-    endDownload();
-  }
+  upload_.service();
 }
 
-// Common teardown for serviceDownload(), on completion, timeout, read error,
-// stall, or (PR #27 review point 5) the owning source disconnecting. No
-// response is sent either way: the header response already promised the
-// file's total size; the client infers success or failure from how many
-// bytes it actually received.
-void CommandProcessor::endDownload() {
-  dl_file_.close();
-  dl_active_ = false;
+// UPLOAD_CHUNK (0x89). The data lies in the receive buffer. No telemetry CMD
+// record: a file is hundreds of these.
+void CommandProcessor::handleUploadChunk(const ParsedCommand &cmd) {
+  if (state_ != ArenaState::ALL_OFF) {   // the upload stays open: Stop, then send the chunk again
+    current_source_->sendResponse(UPLOAD_CHUNK_CMD, CE_DISPLAY_ACTIVE, "Stop display before writing to SD");
+    return;
+  }
+  if (cmd.body_len < 5) {
+    current_source_->sendResponse(UPLOAD_CHUNK_CMD, 1, "Expected [89 offset u32, 1 to 4096 bytes]");
+    return;
+  }
+  uint32_t offset;
+  memcpy(&offset, cmd.body, sizeof(offset));
+  const uint8_t err = upload_.chunk(offset, cmd.body + 4, cmd.body_len - 4);
+  if (err == 0 || err == CE_BAD_PAYLOAD_LEN) {
+    const uint32_t next = upload_.nextOffset();
+    current_source_->sendResponse(UPLOAD_CHUNK_CMD, err, (const uint8_t *)&next, sizeof(next));
+  } else {
+    current_source_->sendResponse(UPLOAD_CHUNK_CMD, err, upload_.error());
+  }
 }
 
 // The file a GET_PATTERN_BLOCK (0x8C) read left open: closed by any other
@@ -3571,118 +3320,6 @@ void CommandProcessor::endBlockRead() {
   blk_file_.close();
   blk_open_ = false;
   blk_idx_  = 0;
-}
-
-// ---------------------------------------------------------------------------
-// serviceUpload — one SET_PATTERN_FILE (0x85) chunk per loop() call.
-//
-// Mirrors serviceDownload() above (issue #16): reads+writes one ~4 KB chunk
-// per call instead of blocking inside processCommand() for the whole
-// transfer, and ul_deadline_ resets on every chunk actually read off the
-// wire rather than staying fixed from the start, so a slow-but-progressing
-// host doesn't trip the idle ceiling just because the transfer runs long.
-//
-// Unlike the download side, a failure here (idle timeout or SD write error)
-// doesn't mean the transfer can just stop: the host already committed to
-// sending total_len bytes, and whatever it hasn't sent yet will still land
-// on the wire and get misparsed as a bogus command unless something reads
-// and discards it first. ul_phase_'s kDraining value is that second phase:
-// same chunked service loop, just discarding instead of writing, with its
-// own bound (kUploadDrainTimeoutMs) since by then the transfer is already a
-// lost cause and this is purely resync, not recovery. See the ul_* fields'
-// comment in CommandProcessor.h (PR #27 review point 3) for why this is an
-// explicit phase transition rather than a bool checked at two sites: an
-// earlier version of this function used the latter and, on the FIRST
-// write-phase timeout, fell straight into the same "give up" response this
-// function now only reaches on a SECOND (drain-phase) timeout, never
-// reading the bytes still in flight, so they landed on the wire and got
-// misparsed as bogus commands once the source was freed up.
-// ---------------------------------------------------------------------------
-void CommandProcessor::serviceUpload() {
-  if (!ul_active_) return;
-
-  if (ul_phase_ == UploadPhase::kWriting) {
-    if ((int32_t)(millis() - ul_deadline_) >= 0) {
-      // First (write-phase) timeout: transition into draining instead of
-      // finalizing here. ul_drain_deadline_ is an absolute cap from now,
-      // not idle-reset; see the field comment in CommandProcessor.h.
-      ul_file_.close();
-      SD.remove(ul_path_);
-      ul_fail_status_ = 1;
-      strncpy(ul_fail_msg_, "Upload timeout", sizeof(ul_fail_msg_) - 1);
-      ul_phase_ = UploadPhase::kDraining;
-      ul_drain_deadline_ = millis() + kUploadDrainTimeoutMs;
-      return;
-    }
-  } else {  // kDraining
-    if ((int32_t)(millis() - ul_drain_deadline_) >= 0) {
-      // Draining also timed out — give up on resync too; the next framed
-      // byte the parser sees may be garbage, but continuing to wait
-      // indefinitely isn't better.
-      ul_source_->sendResponse(SET_PATTERN_FILE_CMD, ul_fail_status_, ul_fail_msg_);
-      ul_active_ = false;
-      ul_source_->commandConsumed();
-      return;
-    }
-  }
-
-  static uint8_t chunk[4096];
-  size_t want = (ul_remaining_ < sizeof(chunk)) ? (size_t)ul_remaining_ : sizeof(chunk);
-  size_t got = ul_source_->readBulkBytes(chunk, want);
-  if (got) DioPair::hostActivity();    // bytes from the host: PWM host timeout (DioPair.h)
-  if (got == 0) return;  // nothing new this tick; the checks above cover staleness
-
-  if (ul_phase_ == UploadPhase::kWriting) {
-    size_t written = ul_file_.write(chunk, got);
-    if (written != got) {
-      ul_file_.close();
-      SD.remove(ul_path_);
-      ul_fail_status_ = 1;
-      strncpy(ul_fail_msg_, "SD write error (card full?)", sizeof(ul_fail_msg_) - 1);
-      ul_phase_ = UploadPhase::kDraining;
-      ul_drain_deadline_ = millis() + kUploadDrainTimeoutMs;
-    }
-  }
-  ul_remaining_ -= (uint32_t)got;
-  // kDraining's deadline is an absolute cap set once above, not reset here.
-  if (ul_phase_ == UploadPhase::kWriting) {
-    ul_deadline_ = millis() + kUploadIdleTimeoutMs;
-  }
-
-  if (ul_remaining_ == 0) {
-    switch (ul_phase_) {
-      case UploadPhase::kDraining:
-        ul_source_->sendResponse(SET_PATTERN_FILE_CMD, ul_fail_status_, ul_fail_msg_);
-        break;
-      case UploadPhase::kWriting: {
-        uint32_t elapsed_ms = millis() - ul_start_ms_;
-        uint32_t kbps = elapsed_ms > 0 ? (uint32_t)(ul_total_ / elapsed_ms) : 0;
-        DBG_PRINTF("[cmd] set-pattern-file idx=%u wrote %lu bytes in %lu ms (%lu kB/s) to %s\n",
-                   (unsigned)ul_idx_, (unsigned long)ul_total_,
-                   (unsigned long)elapsed_ms, (unsigned long)kbps, ul_path_);
-        ul_file_.close();
-        ul_source_->sendResponse(SET_PATTERN_FILE_CMD, 0, "");
-        break;
-      }
-    }
-    ul_active_ = false;
-    ul_source_->commandConsumed();
-  }
-}
-
-// Teardown for an upload whose owning source disconnected (PR #27 review
-// point 5), distinct from serviceUpload()'s own timeout/error paths: those
-// still expect the host to resume (kWriting -> kDraining) or have already
-// finished, so they respond and consume normally. A disconnected source has
-// nothing left to respond to and nothing left to resync, so this always
-// deletes the partial file and fully deactivates in one step; there's no
-// draining phase to enter since no more bytes will ever arrive on this
-// connection.
-void CommandProcessor::abortUpload() {
-  ul_file_.close();
-  SD.remove(ul_path_);
-  ul_active_ = false;
-  ul_source_->commandConsumed();
 }
 
 void CommandProcessor::serviceOpenLoop() {
@@ -5003,222 +4640,6 @@ void CommandProcessor::fillFrameBufferDark() {
 }
 
 // ---------------------------------------------------------------------------
-// handleBulkWriteCommand — set-pattern-file (0x85)
-//
-// Returns true only on the one path that hands off to serviceUpload():
-// the caller must leave that command unconsumed so parseIncoming() doesn't
-// mistake the still-arriving raw bytes for a new command. Every other path
-// is rejected, drained, and responded to synchronously right here, so it
-// returns false: the caller must consume the command immediately regardless
-// of ul_active_'s value for an unrelated transfer on the OTHER source (PR
-// #27 review point 1; see the ul_* fields' comment in CommandProcessor.h).
-// ---------------------------------------------------------------------------
-
-bool CommandProcessor::handleBulkWriteCommand(const ParsedCommand &cmd) {
-  endBlockRead();   // an upload may rewrite the file a 0x8C block read left open
-  if (cmd.cmd == SET_FIRMWARE_FILE_CMD) {
-    return handleSetFirmwareFile(cmd);
-  }
-  if (cmd.cmd != SET_PATTERN_FILE_CMD) {
-    drainBulkData(cmd.bulk_payload_len);
-    current_source_->sendResponse(cmd.cmd, 1, "Unknown bulk command");
-    return false;
-  }
-
-  // Header: [0x85, idx_lo, idx_hi, len_b0..b7] (already parsed by transport)
-  uint16_t idx;
-  memcpy(&idx, cmd.data + 1, sizeof(idx));
-  uint32_t total_len = cmd.bulk_payload_len;
-
-  // A 0-byte pattern file isn't a valid pattern (no header, no frames);
-  // reject it outright rather than opening/keeping an empty file around for
-  // something to fail on later (PR #27 review point 7). No drainBulkData()
-  // needed: total_len == 0 means no payload bytes follow the header at all.
-  if (total_len == 0) {
-    current_source_->sendResponse(SET_PATTERN_FILE_CMD, 1, "Empty upload not supported");
-    return false;
-  }
-
-  if (state_ != ArenaState::ALL_OFF) {
-    drainBulkData(total_len);
-    current_source_->sendResponse(SET_PATTERN_FILE_CMD, CE_DISPLAY_ACTIVE,
-                                  "Stop display before writing to SD");
-    return false;
-  }
-
-  if (ul_active_) {
-    drainBulkData(total_len);
-    current_source_->sendResponse(SET_PATTERN_FILE_CMD, 1, "Upload already in progress");
-    return false;
-  }
-
-  // The write below (SD.remove() + reopen for write) would race whichever
-  // OTHER transfer already has this same file open for reading: a
-  // download's dl_file_, or, since an archive can be reading any pattern in
-  // the library at a given moment, any active archive at all (PR #27 review
-  // point 8). Unlike a delete (which only frees clusters a reader degrades
-  // gracefully without), a concurrent write reallocates them, so this one
-  // is refused outright rather than tolerated.
-  if (dl_active_ && dl_idx_ == idx) {
-    drainBulkData(total_len);
-    current_source_->sendResponse(SET_PATTERN_FILE_CMD, 1, "Pattern is being downloaded");
-    return false;
-  }
-
-  if (ar_active_) {
-    drainBulkData(total_len);
-    current_source_->sendResponse(SET_PATTERN_FILE_CMD, 1, "Archive in progress");
-    return false;
-  }
-
-  if (idx > sd_.patternCount()) {
-    drainBulkData(total_len);
-    current_source_->sendResponse(SET_PATTERN_FILE_CMD, 1, "Index out of range");
-    return false;
-  }
-
-  // Build destination path.
-  char path[sizeof(ul_path_)];
-  if (idx == 0) {
-    snprintf(path, sizeof(path), "%s/pattern.temp", AC::constants::pattern_dir);
-  } else {
-    const char *name = sd_.patternName(idx);
-    snprintf(path, sizeof(path), "%s/%s", AC::constants::pattern_dir, name);
-  }
-
-  // Recreate /patterns if a prior purge-memory (0x8F) wiped it; cheap and
-  // idempotent when the directory already exists (mirrors handleSetFirmwareFile).
-  SD.mkdir(AC::constants::pattern_dir);
-
-  // Remove any existing file so we get a clean write. An index that named
-  // these bytes names others from here on (0x8C readers compare the generation).
-  // Also for idx 0: a pattern can have been renamed to the staging name.
-  sd_.bumpGeneration();
-  SD.remove(path);
-  File f = SD.open(path, FILE_WRITE);
-  if (!f) {
-    drainBulkData(total_len);
-    current_source_->sendResponse(SET_PATTERN_FILE_CMD, 1, "SD open failed");
-    return false;
-  }
-
-  // Hand off to serviceUpload() (driven from loop(), like serviceDownload())
-  // to read+write one ~4 KB chunk per loop iteration instead of blocking here
-  // for the whole transfer — see the ul_* fields' comment in
-  // CommandProcessor.h for why this doesn't desync the command parser.
-  snprintf(ul_path_, sizeof(ul_path_), "%s", path);
-  ul_file_      = f;
-  ul_source_    = current_source_;
-  ul_idx_       = idx;
-  ul_remaining_ = total_len;
-  ul_total_     = total_len;
-  ul_start_ms_  = millis();
-  ul_deadline_  = millis() + kUploadIdleTimeoutMs;
-  ul_phase_     = UploadPhase::kWriting;
-  ul_active_    = true;
-  return true;
-}
-
-// ---------------------------------------------------------------------------
-// handleSetFirmwareFile — set-firmware-file (0xE0)
-// ---------------------------------------------------------------------------
-// Streams the uploaded panel firmware image to /firmware/panel.bin (single
-// image, no index) and replies with the uint32 LE CRC-32 of the stored bytes
-// so the host can confirm the upload before issuing g6-program-panel.
-//
-// Still a single blocking call, unlike 0x84/0x85/0x8A, which all stream one
-// chunk per loop() call. While this runs, nothing else in loop() executes,
-// including serviceDownload()/serviceUpload()/serviceArchive() for an
-// unrelated transfer on the OTHER source. That transfer's idle deadline
-// measures wall-clock time since its last successfully drained chunk, not
-// whether its own host stopped sending, so a long firmware flash here could
-// starve it long enough to trip a false timeout and delete its partial
-// file (PR #27 review point 1's follow-on hazard, beyond the redispatch bug
-// the ownership fix targets). Refusing to start while ANY of
-// dl_/ul_/ar_active_ is set avoids that outright, rather than letting this
-// run and silently wreck an unrelated transfer's timing. Always returns
-// false (no async handoff): every path here, success or failure, is fully
-// synchronous by the time it returns.
-
-// FLASHMEM: cold (see the note at handleGetHealth): keeps the RAM1 code below its next 32 KB step.
-FLASHMEM bool CommandProcessor::handleSetFirmwareFile(const ParsedCommand &cmd) {
-  uint32_t total_len = cmd.bulk_payload_len;
-
-  if (state_ != ArenaState::ALL_OFF) {
-    drainBulkData(total_len);
-    current_source_->sendResponse(SET_FIRMWARE_FILE_CMD, CE_DISPLAY_ACTIVE,
-                                  "Stop display before writing to SD");
-    return false;
-  }
-
-  if (dl_active_ || ul_active_ || ar_active_) {
-    drainBulkData(total_len);
-    current_source_->sendResponse(SET_FIRMWARE_FILE_CMD, 1,
-                                  "Bulk transfer already in progress");
-    return false;
-  }
-
-  SD.mkdir(AC::constants::firmware_dir);
-  SD.remove(AC::constants::firmware_path);
-  File f = SD.open(AC::constants::firmware_path, FILE_WRITE);
-  if (!f) {
-    drainBulkData(total_len);
-    current_source_->sendResponse(SET_FIRMWARE_FILE_CMD, 1, "SD open failed");
-    return false;
-  }
-
-  static constexpr size_t CHUNK = 4096;
-  static uint8_t chunk[CHUNK];
-  uint32_t remaining = total_len;
-  uint32_t crc       = 0xFFFFFFFFu;  // CRC-32/ISO-HDLC running state
-  uint32_t t_idle    = millis();
-  uint32_t t_start   = millis();
-  bool ok            = true;
-  const char *fail_msg = "Upload timeout";
-
-  while (remaining > 0) {
-    Health::watchdogKick();  // synchronous upload (30 s idle deadline) in loop() context
-    size_t want = (remaining < CHUNK) ? (size_t)remaining : CHUNK;
-    size_t got  = current_source_->readBulkBytes(chunk, want);
-    if (got) DioPair::hostActivity();    // bytes from the host: PWM host timeout (DioPair.h)
-    if (got > 0) {
-      size_t written = f.write(chunk, got);
-      if (written != got) {
-        fail_msg = "SD write error (card full?)";
-        ok = false;
-        break;
-      }
-      crc = G6::crc32_update(crc, chunk, got);
-      remaining -= (uint32_t)got;
-      t_idle = millis();
-    } else {
-      if ((uint32_t)(millis() - t_idle) > 30000U) { ok = false; break; }
-      yield();
-    }
-  }
-
-  uint32_t elapsed_ms = millis() - t_start;
-  f.close();
-  if (!ok) {
-    SD.remove(AC::constants::firmware_path);
-    // Drain undelivered payload so leftover bytes don't desync the command loop.
-    drainBulkData(remaining);
-    current_source_->sendResponse(SET_FIRMWARE_FILE_CMD, 1, fail_msg);
-    return false;
-  }
-
-  crc ^= 0xFFFFFFFFu;  // CRC-32 final XOR
-  uint32_t kbps = elapsed_ms > 0 ? (uint32_t)(total_len / elapsed_ms) : 0;
-  DBG_PRINTF("[cmd] set-firmware-file wrote %lu bytes in %lu ms (%lu kB/s) crc=0x%08lX\n",
-             (unsigned long)total_len, (unsigned long)elapsed_ms,
-             (unsigned long)kbps, (unsigned long)crc);
-  uint8_t crc_buf[4];
-  memcpy(crc_buf, &crc, sizeof(crc));  // uint32 LE
-  current_source_->sendResponse(SET_FIRMWARE_FILE_CMD, 0, crc_buf, sizeof(crc_buf));
-  return false;
-}
-
-// ---------------------------------------------------------------------------
 // handleGetFirmwareInfo — get-firmware-info (0xE3)
 // ---------------------------------------------------------------------------
 // Replies with the 32-byte footer at the end of /firmware/panel.bin:
@@ -5325,10 +4746,6 @@ FLASHMEM void CommandProcessor::handlePanelInventoryScan(uint8_t action) {
   if (state_ != ArenaState::ALL_OFF) {
     current_source_->sendResponse(PANEL_INVENTORY_SCAN_CMD, CE_DISPLAY_ACTIVE,
                                   "Stop display before rescanning panels");
-    return;
-  }
-  if (dl_active_ || ul_active_ || ar_active_) {
-    current_source_->sendResponse(PANEL_INVENTORY_SCAN_CMD, 1, "SD transfer in progress");
     return;
   }
   inventory_.scanPresence();
@@ -5739,302 +5156,4 @@ FLASHMEM void CommandProcessor::handleSetPanelRecord(uint8_t kCmd, const uint8_t
 
 FLASHMEM void CommandProcessor::handleGetPanelInventory(uint8_t first) {
   sendInventoryPage(GET_PANEL_INVENTORY_CMD, first);
-}
-
-// Reads and discards a rejected/undelivered bulk payload so the host's
-// trailing bytes don't get misparsed as the start of a new command. Two
-// give-up conditions, whichever comes first (PR #27 review point 6):
-//   - idle: no bytes at all for kIdleTimeoutMs
-//   - absolute: kAbsoluteTimeoutMs total, from when draining started,
-//     regardless of how many times the idle deadline got reset
-// The idle-only bound let a sender pacing bytes just under it keep this call
-// "making progress" indefinitely, blocking loop() for minutes over a single
-// rejected upload. This is purely resync after a decision that's already
-// been made (the command was already rejected), nothing is being preserved,
-// so there's no reason to tolerate an unbounded drain the way a real
-// transfer's own idle-reset deadline legitimately does.
-void CommandProcessor::drainBulkData(uint32_t remaining) {
-  static constexpr uint32_t kIdleTimeoutMs     = 5000UL;
-  static constexpr uint32_t kAbsoluteTimeoutMs = 15000UL;
-  uint8_t buf[256];
-  uint32_t start = millis();
-  uint32_t t0 = start;
-  while (remaining > 0) {
-    if ((uint32_t)(millis() - start) > kAbsoluteTimeoutMs) break;
-    Health::watchdogKick();  // up to 15 s of draining in loop() context; deadlines below unchanged
-    size_t want = (remaining < sizeof(buf)) ? (size_t)remaining : sizeof(buf);
-    size_t got = current_source_->readBulkBytes(buf, want);
-    if (got) DioPair::hostActivity();    // bytes from the host: PWM host timeout (DioPair.h)
-    if (got > 0) {
-      remaining -= (uint32_t)got;
-      t0 = millis();
-    } else {
-      if ((uint32_t)(millis() - t0) > kIdleTimeoutMs) break;
-      yield();
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// The archive index lives in RAM2 (DMAMEM): about 44 KB that RAM1 does not
-// have to give up from the stack. Not zeroed at start; see the declaration.
-DMAMEM CommandProcessor::ZipEntry
-    CommandProcessor::ar_entries_[CommandProcessor::kArchiveMaxEntries];
-
-// handleGetSdArchive: 0x8A, arms a full-SD-content ZIP (store mode) stream.
-// Sends a bulk-read response header (8-byte uint64 LE total size) here,
-// synchronously (entry collection only stats files, open+size+close; it
-// never calls sendRaw() and can't stall a transport). The ZIP bytes
-// themselves (headers, file data, data descriptors, central directory,
-// EOCD) are streamed asynchronously afterward by serviceArchive(), one
-// bounded sendRaw() per loop() call; see the ar_* fields' comment in
-// CommandProcessor.h for why (PR #27 review point 2).
-//
-// ZIP uses data descriptors (flags=0x0008) so CRC/sizes are deferred — the
-// total size can be computed before streaming any file data.
-// ---------------------------------------------------------------------------
-
-FLASHMEM void CommandProcessor::handleGetSdArchive() {
-  uint16_t entry_count = 0;
-
-  // --- Collect root manifest files (the same list GET_PATTERN_BLOCK serves) ---
-  static_assert(sizeof(kSdRootFiles) / sizeof(kSdRootFiles[0]) == kBlockRootFileCount,
-                "kBlockRootFileCount must be the length of kSdRootFiles");
-  for (uint8_t i = 0; i < kBlockRootFileCount; ++i) {
-    ZipEntry &e = ar_entries_[entry_count];
-    const char *zip_name = kSdRootFiles[i] + 1;   // the path without its leading '/'
-    e.name_len = (uint8_t)strlen(zip_name);
-    memcpy(e.zip_name, zip_name, e.name_len + 1);
-    snprintf(e.sd_path, sizeof(e.sd_path), "%s", kSdRootFiles[i]);
-    File f = SD.open(e.sd_path, FILE_READ);
-    if (!f) continue;
-    e.file_size = (uint32_t)f.size();
-    f.close();
-    e.crc32 = 0;
-    e.lhf_offset = 0;
-    ++entry_count;
-  }
-
-  // --- Collect pattern files ---
-  uint16_t pc = sd_.patternCount();
-  for (uint16_t i = 1; i <= pc && entry_count < kArchiveMaxEntries; ++i) {
-    const char *name = sd_.patternName(i);
-    if (!name) continue;
-    ZipEntry &e = ar_entries_[entry_count];
-    snprintf(e.zip_name, sizeof(e.zip_name), "patterns/%s", name);
-    e.name_len = (uint8_t)strlen(e.zip_name);
-    snprintf(e.sd_path, sizeof(e.sd_path), "%s/%s", AC::constants::pattern_dir, name);
-    File f = SD.open(e.sd_path, FILE_READ);
-    if (!f) continue;
-    e.file_size = (uint32_t)f.size();
-    f.close();
-    e.crc32 = 0;
-    e.lhf_offset = 0;
-    ++entry_count;
-  }
-
-  // --- Pre-compute total ZIP size and per-entry LFH offsets ---
-  // Each entry: LFH(30+nlen) + data(file_size) + DataDescriptor(16)
-  // Central directory: sum of (46+nlen) per entry
-  // EOCD: 22 bytes
-  uint32_t offset  = 0;
-  uint32_t cd_size = 0;
-  for (uint16_t i = 0; i < entry_count; ++i) {
-    ar_entries_[i].lhf_offset = offset;
-    offset  += 30u + ar_entries_[i].name_len + ar_entries_[i].file_size + 16u;
-    cd_size += 46u + ar_entries_[i].name_len;
-  }
-  uint32_t cd_offset  = offset;
-  uint64_t total_size = (uint64_t)cd_offset + cd_size + 22u;
-
-  // --- Send bulk response header (8-byte uint64 LE size, then raw ZIP) ---
-  uint8_t size_buf[8] = {};
-  memcpy(size_buf, &total_size, sizeof(total_size));
-  current_source_->sendResponse(GET_SD_ARCHIVE_CMD, 0, size_buf, sizeof(size_buf));
-
-  // --- Arm the async stream; serviceArchive() sends the ZIP body from loop() ---
-  ar_entry_count_ = entry_count;
-  ar_entry_idx_    = 0;
-  // Empty library (blank/absent SD): the promised total_size is the 22-byte
-  // EOCD alone. Arm straight into kEocd — kLocalHeader and kCentralDir both
-  // dereference ar_entries_[ar_entry_idx_] before any bound check, so
-  // entering either with entry_count == 0 streams a garbage (or stale, since
-  // ar_entries_ persists across archives) entry against that promise.
-  ar_phase_        = (entry_count == 0) ? ArchivePhase::kEocd
-                                        : ArchivePhase::kLocalHeader;
-  ar_cd_offset_    = cd_offset;
-  ar_cd_size_      = cd_size;
-  ar_source_       = current_source_;
-  ar_deadline_     = millis() + kArchiveIdleTimeoutMs;
-  ar_active_       = true;
-
-  DBG_PRINTF("[cmd] get-sd-archive armed: %u files, %lu bytes\n",
-             (unsigned)entry_count, (unsigned long)total_size);
-}
-
-// ---------------------------------------------------------------------------
-// serviceArchive: one bounded step of the GET_SD_ARCHIVE (0x8A) ZIP stream
-// per loop() call. Mirrors serviceDownload()/serviceUpload() (issue #16):
-// each phase does at most one sendRaw() (file data is additionally chunked
-// to kChunkBytes, same as serviceDownload), checks its return, and aborts
-// the WHOLE transfer on the first short write. It never retries a partial
-// send inline, per MessageSource::sendRaw()'s documented contract.
-// ---------------------------------------------------------------------------
-
-void CommandProcessor::serviceArchive() {
-  if (!ar_active_) return;
-
-  if ((int32_t)(millis() - ar_deadline_) >= 0) {
-    DBG_PRINTF("[cmd] get-sd-archive idle TIMEOUT at entry %u/%u phase=%u\n",
-               (unsigned)ar_entry_idx_, (unsigned)ar_entry_count_,
-               (unsigned)ar_phase_);
-    abortArchive();
-    return;
-  }
-
-  static constexpr size_t kChunkBytes = 4096;
-  static uint8_t chunk[kChunkBytes];
-  static const uint8_t kZeros[kChunkBytes] PROGMEM = {};   // read from flash: 4 KB less of RAM1
-
-  switch (ar_phase_) {
-    case ArchivePhase::kLocalHeader: {
-      ZipEntry &e = ar_entries_[ar_entry_idx_];
-      uint8_t buf[30 + sizeof(e.zip_name)] = {};
-      buf[0]=0x50; buf[1]=0x4B; buf[2]=0x03; buf[3]=0x04;  // PK\x03\x04
-      buf[4]=20;                                              // version needed 2.0
-      buf[6]=0x08;                                            // flags: data descriptor
-      buf[26]=(uint8_t)e.name_len;                            // file name length LE
-      memcpy(buf + 30, e.zip_name, e.name_len);
-      size_t total = 30u + e.name_len;
-      size_t sent = ar_source_->sendRaw(buf, total);
-      if (sent) DioPair::hostActivity();   // bytes the host took: PWM host timeout (DioPair.h)
-      if (sent < total) { abortArchive(); return; }
-
-      // Hand off to kFileData: open (or fail to open) the entry's file now,
-      // once, rather than re-attempting it every tick.
-      ar_crc_           = 0xFFFFFFFFu;
-      ar_file_remaining_ = e.file_size;
-      ar_file_          = SD.open(e.sd_path, FILE_READ);
-      ar_phase_         = ArchivePhase::kFileData;
-      ar_deadline_      = millis() + kArchiveIdleTimeoutMs;
-      break;
-    }
-
-    case ArchivePhase::kFileData: {
-      if (ar_file_remaining_ == 0) {
-        if (ar_file_) ar_file_.close();
-        ar_entries_[ar_entry_idx_].crc32 = ar_crc_ ^ 0xFFFFFFFFu;
-        ar_phase_ = ArchivePhase::kDataDescriptor;
-        break;
-      }
-      size_t want = (ar_file_remaining_ < kChunkBytes) ? (size_t)ar_file_remaining_ : kChunkBytes;
-      if (ar_file_) {
-        // File::read() returns int: -1 on I/O error. Check the sign BEFORE
-        // narrowing to size_t — the same -1→SIZE_MAX overread serviceDownload
-        // guards against (a -1 here would walk crc32_update/sendRaw ~4 GB
-        // past the 4 KB chunk buffer).
-        int rd = ar_file_.read(chunk, want);
-        if (rd > 0) {
-          size_t got = (size_t)rd;
-          ar_crc_ = G6::crc32_update(ar_crc_, chunk, got);
-          size_t sent = ar_source_->sendRaw(chunk, got);
-          if (sent) DioPair::hostActivity();   // bytes the host took: PWM host timeout (DioPair.h)
-          if (sent < got) { abortArchive(); return; }
-          ar_file_remaining_ -= (uint32_t)got;
-          ar_deadline_ = millis() + kArchiveIdleTimeoutMs;
-          break;
-        }
-        // EOF/read-error before ar_file_remaining_ hit 0, so fall back to
-        // zero-padding the rest so the ZIP's promised file_size still holds
-        // (mirrors the old code's short-file/unavailable-file fallback).
-        ar_file_.close();
-      }
-      // No file open (never opened, or just closed above): zero-pad this tick.
-      ar_crc_ = G6::crc32_update(ar_crc_, kZeros, want);
-      size_t sent = ar_source_->sendRaw(kZeros, want);
-      if (sent) DioPair::hostActivity();   // bytes the host took: PWM host timeout (DioPair.h)
-      if (sent < want) { abortArchive(); return; }
-      ar_file_remaining_ -= (uint32_t)want;
-      ar_deadline_ = millis() + kArchiveIdleTimeoutMs;
-      break;
-    }
-
-    case ArchivePhase::kDataDescriptor: {
-      ZipEntry &e = ar_entries_[ar_entry_idx_];
-      uint8_t dd[16];
-      dd[0]=0x50; dd[1]=0x4B; dd[2]=0x07; dd[3]=0x08;
-      dd[4] =(uint8_t)e.crc32;          dd[5] =(uint8_t)(e.crc32>>8);
-      dd[6] =(uint8_t)(e.crc32>>16);    dd[7] =(uint8_t)(e.crc32>>24);
-      dd[8] =(uint8_t)e.file_size;      dd[9] =(uint8_t)(e.file_size>>8);
-      dd[10]=(uint8_t)(e.file_size>>16);dd[11]=(uint8_t)(e.file_size>>24);
-      dd[12]=(uint8_t)e.file_size;      dd[13]=(uint8_t)(e.file_size>>8);
-      dd[14]=(uint8_t)(e.file_size>>16);dd[15]=(uint8_t)(e.file_size>>24);
-      size_t sent = ar_source_->sendRaw(dd, sizeof(dd));
-      if (sent) DioPair::hostActivity();   // bytes the host took: PWM host timeout (DioPair.h)
-      if (sent < sizeof(dd)) { abortArchive(); return; }
-
-      ++ar_entry_idx_;
-      ar_deadline_ = millis() + kArchiveIdleTimeoutMs;
-      if (ar_entry_idx_ < ar_entry_count_) {
-        ar_phase_ = ArchivePhase::kLocalHeader;
-      } else {
-        ar_entry_idx_ = 0;  // reused below as the Central Directory index
-        ar_phase_ = ArchivePhase::kCentralDir;
-      }
-      break;
-    }
-
-    case ArchivePhase::kCentralDir: {
-      ZipEntry &e = ar_entries_[ar_entry_idx_];
-      uint8_t buf[46 + sizeof(e.zip_name)] = {};
-      buf[0]=0x50; buf[1]=0x4B; buf[2]=0x01; buf[3]=0x02;  // PK\x01\x02
-      buf[4]=20;   buf[6]=20;                                // version made by / needed
-      buf[8]=0x08;                                           // flags
-      buf[16]=(uint8_t)e.crc32;           buf[17]=(uint8_t)(e.crc32>>8);
-      buf[18]=(uint8_t)(e.crc32>>16);     buf[19]=(uint8_t)(e.crc32>>24);
-      buf[20]=(uint8_t)e.file_size;       buf[21]=(uint8_t)(e.file_size>>8);
-      buf[22]=(uint8_t)(e.file_size>>16); buf[23]=(uint8_t)(e.file_size>>24);
-      buf[24]=(uint8_t)e.file_size;       buf[25]=(uint8_t)(e.file_size>>8);
-      buf[26]=(uint8_t)(e.file_size>>16); buf[27]=(uint8_t)(e.file_size>>24);
-      buf[28]=(uint8_t)e.name_len;                           // file name length
-      buf[42]=(uint8_t)e.lhf_offset;      buf[43]=(uint8_t)(e.lhf_offset>>8);
-      buf[44]=(uint8_t)(e.lhf_offset>>16);buf[45]=(uint8_t)(e.lhf_offset>>24);
-      memcpy(buf + 46, e.zip_name, e.name_len);
-      size_t total = 46u + e.name_len;
-      size_t sent = ar_source_->sendRaw(buf, total);
-      if (sent) DioPair::hostActivity();   // bytes the host took: PWM host timeout (DioPair.h)
-      if (sent < total) { abortArchive(); return; }
-
-      ++ar_entry_idx_;
-      ar_deadline_ = millis() + kArchiveIdleTimeoutMs;
-      if (ar_entry_idx_ >= ar_entry_count_) ar_phase_ = ArchivePhase::kEocd;
-      break;
-    }
-
-    case ArchivePhase::kEocd: {
-      uint8_t eocd[22] = {};
-      eocd[0]=0x50; eocd[1]=0x4B; eocd[2]=0x05; eocd[3]=0x06;  // PK\x05\x06
-      eocd[8] =(uint8_t)ar_entry_count_;  eocd[9] =(uint8_t)(ar_entry_count_>>8);
-      eocd[10]=(uint8_t)ar_entry_count_;  eocd[11]=(uint8_t)(ar_entry_count_>>8);
-      eocd[12]=(uint8_t)ar_cd_size_;      eocd[13]=(uint8_t)(ar_cd_size_>>8);
-      eocd[14]=(uint8_t)(ar_cd_size_>>16);eocd[15]=(uint8_t)(ar_cd_size_>>24);
-      eocd[16]=(uint8_t)ar_cd_offset_;    eocd[17]=(uint8_t)(ar_cd_offset_>>8);
-      eocd[18]=(uint8_t)(ar_cd_offset_>>16);eocd[19]=(uint8_t)(ar_cd_offset_>>24);
-      size_t sent = ar_source_->sendRaw(eocd, sizeof(eocd));
-      if (sent) DioPair::hostActivity();   // bytes the host took: PWM host timeout (DioPair.h)
-      if (sent < sizeof(eocd)) { abortArchive(); return; }
-
-      DBG_PRINTF("[cmd] get-sd-archive complete: %u files\n", (unsigned)ar_entry_count_);
-      ar_active_ = false;
-      break;
-    }
-  }
-}
-
-// Common teardown for an aborted (stalled or timed-out) archive stream.
-// serviceArchive() calls this instead of retrying a short sendRaw() inline,
-// per MessageSource::sendRaw()'s documented contract.
-void CommandProcessor::abortArchive() {
-  if (ar_file_) ar_file_.close();
-  ar_active_ = false;
 }

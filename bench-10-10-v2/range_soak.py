@@ -194,8 +194,7 @@ def main():
 
     def send(fr):
         sent[0] += 1
-        t._send(bytes([lt.STREAM_FRAME, len(fr) & 0xFF, len(fr) >> 8]) + fr)
-        st, _, payload, _ = lt.parse_response(t._recv_raw(timeout=4.0))
+        st, _, payload, _ = t.exchange(lt.build_frame(lt.STREAM_FRAME, fr), 4.0)
         if st != 0:
             raise Stop(f"STREAM_FRAME refused: {bytes(payload).decode(errors='replace')}")
 
@@ -384,7 +383,7 @@ def main():
         for attempt in (1, 2):
             problems = [p_ for p_ in problems if p_.startswith("AD3")]
             try:
-                t._ser.reset_input_buffer()
+                t.drop_input()
                 rig.all_off()
                 time.sleep(6.0)
                 rig.all_off()

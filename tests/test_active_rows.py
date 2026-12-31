@@ -20,7 +20,7 @@ from .commands import (
     STREAM_FRAME_CMD,
 )
 
-from .transport import parse_response
+from .transport import build_frame
 
 _BLOCK_GS2 = 53
 _BLOCK_GS16 = 203
@@ -49,8 +49,7 @@ def _stream(transport, n_panels, block=_BLOCK_GS2):
         return bytes(b)
     frame = b"FR\x00\x00" + blk() * n_panels
     n = len(frame)
-    transport._send(bytes([STREAM_FRAME_CMD, n & 0xFF, (n >> 8) & 0xFF]) + frame)
-    return parse_response(transport._recv_raw(5.0))[0]
+    return transport.exchange(build_frame(STREAM_FRAME_CMD, frame), 5.0)[0]
 
 
 @pytest.fixture

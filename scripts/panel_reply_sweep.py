@@ -63,7 +63,7 @@ from tests.commands import (  # noqa: E402
 )
 from tests.panel_reply_codec import CLASS_NAMES, SET_FLAG_CHECK, SET_FLAG_CLEAR, parse_summary  # noqa: E402
 from tests.test_health import HEALTH_FMT, Health  # noqa: E402
-from tests.transport import SerialTransport, parse_response  # noqa: E402
+from tests.transport import SerialTransport, build_frame  # noqa: E402
 
 
 SOURCES = ("allon", "stream2", "stream16", "open", "psram")
@@ -109,8 +109,7 @@ class Bench:
 
     def stream(self, frame):
         n = len(frame)
-        self.t._send(bytes([STREAM_FRAME_CMD, n & 0xFF, (n >> 8) & 0xFF]) + frame)
-        return parse_response(self.t._recv_raw(5.0))[0]
+        return self.t.exchange(build_frame(STREAM_FRAME_CMD, frame), 5.0)[0]
 
     def stop(self):
         self.cmd(STOP_DISPLAY_CMD, what="stop the display")
@@ -119,15 +118,13 @@ class Bench:
         """After a command failed or got no reply: get the controller answering again. True if it does.
 
         Sends nothing extra. The firmware drops an incomplete command after 250 ms without
-        input (src/SerialManager.h), so waiting and reading away late replies is enough; a
+        input (src/FrameLink.h), so waiting and reading away late replies is enough; a
         firmware without that timeout stays stuck and the sweep stops.
         """
-        ser = getattr(self.t, "_ser", None)
         time.sleep(1.0)
         for _ in range(3):
             try:
-                if ser is not None:
-                    ser.reset_input_buffer()
+                self.t.drop_input()
                 st, echo, _, _ = self.t.command(GET_HEALTH_CMD, b"", 2.0)
                 if st == 0 and echo == GET_HEALTH_CMD:
                     return True
