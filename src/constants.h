@@ -242,7 +242,7 @@ constexpr uint8_t  analog_samples_max_per_reply    = 26;   // 11 + 26 x 7 = 193 
 
 constexpr uint16_t upload_chunk_byte_count_max = 4096;   // file bytes in one UPLOAD_CHUNK (0x89) and in one block read (0x8C)
 constexpr uint16_t command_byte_count_max       = 1 + frame_buf_byte_count_max;   // a 16-level stream frame of all panels
-constexpr uint8_t  short_command_byte_count_max = 67;    // every command but STREAM_FRAME and UPLOAD_CHUNK: a rename (0x83) with the longest name
+constexpr uint8_t  short_command_byte_count_max = 255;   // every command but STREAM_FRAME and UPLOAD_CHUNK: what the length byte of the handlers' form holds (an Analog Out table of 124 points, an I2C write of 251 bytes)
 constexpr uint16_t reply_payload_byte_count_max = 12 + upload_chunk_byte_count_max;   // behind the status byte: a full block read
 static_assert(1 + 4 + upload_chunk_byte_count_max <= command_byte_count_max, "an upload chunk must fit the receive buffer");
 

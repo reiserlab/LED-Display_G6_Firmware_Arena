@@ -34,10 +34,8 @@ class NoQwiicJack(RuntimeError):
     """The flashed firmware variant has no Qwiic jack (arena_10-10 build)."""
 
 
-# The frame is [4 + wlen, 0xB1, addr, wlen, w..., rlen], and a first byte of 0x32
-# or more is not a plain length: 0x32 starts a stream frame, 0xE0 a firmware
-# upload. So 4 + wlen must stay below 0x32.
-I2C_WRITE_MAX = 45
+# Opcode, addr, wlen, w..., rlen: at most 255 bytes (README.md, "Host link").
+I2C_WRITE_MAX = 251
 
 
 class I2CError(RuntimeError):

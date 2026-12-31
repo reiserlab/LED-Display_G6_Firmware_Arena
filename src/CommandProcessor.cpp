@@ -920,6 +920,10 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
     }
 
     case PURGE_MEMORY_CMD: {
+      if (claimed_len != 1) {
+        current_source_->sendResponse(command_byte, 1, "Expected [01 8F]");
+        break;
+      }
       // Formats the whole SD card (SdManager::purgeMemory() -> SD.format()),
       // so it's guarded like the other SD-writing commands:
       // refuse while the display is running, since a format destroys
@@ -4717,7 +4721,7 @@ FLASHMEM void CommandProcessor::handleGetFirmwareInfo() {
 // Blocks for several seconds while the panel stages → commits → reboots.
 
 void CommandProcessor::handleProgramPanel(const ParsedCommand &cmd) {
-  if (cmd.data_len < 3) {
+  if (cmd.data_len != 3) {
     current_source_->sendResponse(G6_PROGRAM_PANEL_CMD, 1, "Expected [02 C8 panel_number]");
     return;
   }
@@ -4747,7 +4751,7 @@ void CommandProcessor::handleProgramPanel(const ParsedCommand &cmd) {
 // [0x02, 0xC9, panel_number]. Caller (the switch) has already required ALL_OFF.
 // ---------------------------------------------------------------------------
 void CommandProcessor::handleVerifyPanel(const ParsedCommand &cmd) {
-  if (cmd.data_len < 3) {
+  if (cmd.data_len != 3) {
     current_source_->sendResponse(G6_VERIFY_PANEL_CMD, 1, "Expected [02 C9 panel_number]");
     return;
   }

@@ -135,9 +135,9 @@ def test_request_zero_is_not_run(transport):
 
 def test_a_command_longer_than_its_opcode_allows_is_refused(transport):
     before = counters(transport)
-    st, echo, p, _ = transport.command(GET_HEALTH_CMD, bytes(66))      # N = 67 is the most
-    assert echo == GET_HEALTH_CMD
-    for n in (67, 1000, 8124):
+    st, echo, p, _ = transport.command(GET_HEALTH_CMD, bytes(254))     # N = 255 is the most
+    assert (st, echo) == (0, GET_HEALTH_CMD)
+    for n in (255, 1000, 8124):
         st, echo, p, _ = transport.command(GET_HEALTH_CMD, bytes(n))
         assert (st, echo, p) == (1, GET_HEALTH_CMD, b"Command too long"), n
     assert change(transport, before)["refused"] == 3
