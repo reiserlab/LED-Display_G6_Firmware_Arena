@@ -78,3 +78,11 @@ def test_pixi_tasks_point_at_the_builds():
     for cmd in tasks.values():
         for env in re.findall(r"-e\s+(\S+)", cmd):
             assert env in BUILDS, cmd
+
+
+def test_host_check_tasks():
+    tasks = _pixi_tasks()
+    assert tasks["check-commands"] == "python scripts/check_commands.py"
+    # --host-only: tests/conftest.py leaves out every test that needs a controller
+    assert tasks["test-host"] == "pytest tests --host-only -q"
+

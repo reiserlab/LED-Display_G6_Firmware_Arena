@@ -1,5 +1,8 @@
 # Opcode constants mirroring src/commands.h (AC::ArenaCommands enum).
 # Keep in sync with the C source; this is the single Python source of truth.
+# `pixi run check-commands` (scripts/check_commands.py, also in CI and in
+# tests/test_command_table.py) compares every opcode and feature bit here with
+# the firmware's by name and value, in both directions.
 
 ALL_OFF_CMD                 = 0x00
 SYSTEM_RESET_CMD            = 0x01   # software system reset (SCB_AIRCR SYSRESETREQ)
@@ -19,7 +22,9 @@ PSRAM_PLAY_REMOVED_CMD      = 0x3B   # removed (was controller-side auto-advance
 GET_FRAMES_SENT_CMD         = 0x33   # returns uint32 LE
 RESET_FRAMES_SENT_CMD       = 0x34
 SET_FRAME_POSITION_CMD      = 0x70
+SET_POSITION_Y_CMD          = 0x71   # reserved, not implemented: answers as an unknown command
 GET_FRAME_POSITION_CMD      = 0x72   # [01 72] returns cur_frame_index + frame_count, both uint16 LE
+GET_POSITION_Y_CMD          = 0x73   # reserved, not implemented: answers as an unknown command
 GET_FILE_COUNT_CMD          = 0x80   # returns uint16 LE
 GET_PATTERN_FILENAME_CMD    = 0x82
 GET_PATTERN_INFO_CMD        = 0x88   # [03 88 idx_lo idx_hi] 1-based; framed reply (13 B): header metadata + frame-0 range byte + flags (bit 0 = old file)
@@ -80,7 +85,12 @@ GET_PANEL_IDENTITY_CMD      = 0xDE   # [01 DE] sweep summary; [02 DE panel] [sta
 SET_PANEL_TRIG_WINDOWS_CMD  = 0xDF   # [0C DF first last action 4 x u16 ns] Triggered table of panels first..last; reply as 0xDD
 SET_PANEL_BANK_WINDOWS_CMD  = 0xDD   # [0D DD first last action mode 4 x u16 ns] set the table of panels first..last; reply [first, last, ok count, result per panel]; display stopped
 GET_PANEL_DIAG_CMD          = 0xD6   # [02 D6 panel] diagnostics record of ONE panel (1-based): [panel status, 20 payload bytes]; display stopped; only for panel firmware with the query (feature bit 6)
+PANEL_RAW_CMD               = 0xD7   # [n D7 panel read_len msg...] one raw message to ONE panel (1-based), then read_len bytes read back; display stopped (feature bit 19)
+GET_LED_SCAN_CMD            = 0xDA   # [01 DA] LED scan status record (36 B); [03 DA panel row] one pixel row, 20 x int16 in 0.01 mA (feature bit 18)
+LED_SCAN_CMD                = 0xDB   # [02 DB 00] stop | [04..08 DB mode first last [hold_10ms lit_ms dark_ms settle_ms]] start; a running scan ends at any command that is not one of the status reads the dispatcher lets through (src/CommandProcessor.cpp, "A running LED scan owns the panels"; 0xC2 is not one of them) (feature bit 18)
 SET_SD_DIAG_CMD             = 0xCE   # [02 CE flags] bench A/B: bit0 legacy seek (next open), bit1 no same-index skip; echoes flags; readback 0xCD byte 29
+G6_PANEL_STORAGE_MODE_CMD   = 0xC7   # reserved, not implemented: answers as an unknown command
+G6_PROGRAM_PANEL_CMD        = 0xC8   # [02 C8 panel_number] REFLASHES one panel from /firmware/panel.bin (1-based); never send it in a test without being asked
 G6_VERIFY_PANEL_CMD         = 0xC9   # [02 C9 panel_number] CRC running app vs /firmware/panel.bin
 PANEL_INVENTORY_SCAN_CMD    = 0xD0   # [02 D0 action] 0 presence (keeps fingerprints), 1 presence + fresh fingerprints, 2 presence + identity sweep (feature bit 11); replies with page 0 (src/PanelInventory.h)
 GET_PANEL_INVENTORY_CMD     = 0xD1   # [01 D1] | [02 D1 first] presence + fingerprint pages (src/PanelInventory.h)

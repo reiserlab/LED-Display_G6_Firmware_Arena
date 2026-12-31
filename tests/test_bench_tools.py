@@ -1231,7 +1231,9 @@ def test_suite_runs_the_formatting_files_last_and_knows_its_files():
     files, _ = o.choose_files("all", {"test_health.py"})
     assert "test_health.py" not in files
     assert o.choose_files("test_health.py", {"test_health.py"})[0] is None      # nothing left to run
+    assert "test_build_matrix.py" in o.OFFLINE and "test_command_table.py" in o.OFFLINE     # host tests that name the fixture in text
     for name in o.OFFLINE + o.LEAVE_OUT:
+        assert (Path("tests") / name).is_file(), name
         assert name not in files
         assert o.choose_files(name, set(), everything)[0] is None      # not a hardware test file
 
