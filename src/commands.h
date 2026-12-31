@@ -85,7 +85,7 @@ enum ArenaCommands : uint8_t {
   GET_ANALOG_SAMPLES_CMD      = 0x97,  // [06 97 first u32 max u8] → [ver=1, flags, next u32, first u32, count, count x (ai1_mv i16, ai2_mv i16, supply_ma u16, flags)]: the stored 1 ms samples from number `first` (0xFFFFFFFF = the latest), at most 26
   // Power input of the arena_10-10 v2 (src/PowerInput.h, LAB-365). Set even / get odd, as the rest of the 0x90 block; 0x98 / 0x99 are left unused (the bench builds before 2026-12-19 had get 0x98 / set 0x99). Not in g6_03 yet.
   SET_POWER_INPUT_CMD         = 0x9A,  // [02 9A 00] PD off ([03 9A 00 A5] forces it in a PD session) | [02 9A 01] or [04 9A 01 ma u16] PD on, ask for up to ma | [05 9A 02 pos ma u16] request one object | [03 9A 03 A5] hard reset (restarts the arena on USB-C power); reply: the status record of [01 9B], echoed as 0x9A
-  GET_POWER_INPUT_CMD         = 0x9B,  // [01 9B] status record (PG, IMON, USB-C PD state, source objects); [02 9B 01] raw FUSB302 registers (bench); [02 9B 02] IMON window average since the last such query
+  GET_POWER_INPUT_CMD         = 0x9B,  // [01 9B] status record (PG, IMON, USB-C PD state, source objects); [02 9B 01] raw FUSB302 registers (bench); [02 9B 02] IMON window average since the last such query; [02 9B 03] trace since the last PD start (entries: src/PowerInput.cpp)
   GET_LINK_COUNTERS_CMD       = 0x9C,  // [9C] host link since the start: ver u8 = 2, then u32: commands run, bad frames, frames cut short by the next one, commands refused before they ran, bytes dropped (in no good frame), replies sent, replies dropped (29 B); feature bit 20
   SET_ETHERNET_IP_ADDRESS_CMD = 0xC0,  // reserved — not yet implemented
   GET_ETHERNET_IP_ADDRESS_CMD = 0xC1,

@@ -2,6 +2,8 @@
 
   pixi run python bench-10-10-v2/power_input.py <port> status
   ... regs                     raw FUSB302 registers (clears its interrupt flags)
+  ... trace                    what happened since the last PD start: its time, the CC lines,
+                               messages, states (0x9B form 3)
   ... pd-on [max_mA]           start PD, ask for up to max_mA (default 5000)
   ... pd-off [force]           back to the power-up state; force = also in a PD session
   ... request <position> <mA>  request one source object (fixed 5 V only)
@@ -63,6 +65,35 @@ def show(s):
         print(f"  source object {i}: {decode_pdo(pdo)}")
 
 
+TRACE_KINDS = {1: "I2C error", 2: "interrupts", 3: "received", 4: "sent", 5: "state", 6: "PD start", 7: "CC lines"}
+
+
+def trace_lines(d):
+    """The trace of 0x9B form 3 as text, one line per entry (time since the PD start)."""
+    out = []
+    for i in range(d[0]):
+        lo, hi, kind, a, b, c = d[1 + 6 * i: 7 + 6 * i]
+        ms = lo | hi << 8
+        if kind == 1:
+            txt = f"reg 0x{a:02X} {'write' if b else 'read'}"
+        elif kind == 2:
+            txt = f"INTERRUPTA 0x{a:02X} INTERRUPTB 0x{b:02X} INTERRUPT 0x{c:02X}"
+        elif kind == 3:
+            hdr = a | b << 8
+            txt = f"hdr 0x{hdr:04X} type {hdr & 31} objs {(hdr >> 12) & 7} id {(hdr >> 9) & 7} in state {STATES[c]}"
+        elif kind == 4:
+            txt = f"type {a} objs {b} id {c}"
+        elif kind == 6:
+            up = a | b << 8 | c << 16
+            txt = f"{'at least ' if up == 0xFFFFFF else ''}{up / 1000:.3f} s after the controller started"
+        elif kind == 7:
+            txt = f"CC1 {TYPEC[a & 3]}, CC2 {TYPEC[b & 3]}, input voltage {'yes' if c else 'no'}"
+        else:
+            txt = STATES[a] if a < len(STATES) else str(a)
+        out.append(f"{'>=' if ms == 0xFFFF else '  '}{ms:6d} ms  {TRACE_KINDS.get(kind, str(kind)):10s} {txt}")
+    return out
+
+
 def cmd(t, op, payload=b""):
     st, echo, data, _ = t.command(op, payload)
     if st != 0:
@@ -99,23 +130,7 @@ def main():
             cmd(t, SET, b"\x03\xA5")
             print("hard reset sent")
         elif what == "trace":
-            d = bytes(cmd(t, GET, b"\x03"))
-            kinds = {1: "I2C error", 2: "interrupts", 3: "received", 4: "sent", 5: "state"}
-            for i in range(d[0]):
-                lo, hi, kind, a, b, c = d[1 + 6 * i: 7 + 6 * i]
-                ms = lo | hi << 8
-                if kind == 1:
-                    txt = f"reg 0x{a:02X} {'write' if b else 'read'}"
-                elif kind == 2:
-                    txt = f"INTERRUPTA 0x{a:02X} INTERRUPTB 0x{b:02X} INTERRUPT 0x{c:02X}"
-                elif kind == 3:
-                    hdr = a | b << 8
-                    txt = f"hdr 0x{hdr:04X} type {hdr & 31} objs {(hdr >> 12) & 7} id {(hdr >> 9) & 7} in state {STATES[c]}"
-                elif kind == 4:
-                    txt = f"type {a} objs {b} id {c}"
-                else:
-                    txt = STATES[a] if a < len(STATES) else str(a)
-                print(f"{ms:6d} ms  {kinds.get(kind, kind):10s} {txt}")
+            print("\n".join(trace_lines(bytes(cmd(t, GET, b"\x03")))))
         elif what == "watch":
             total = float(args[0]) if args else 60
             period = float(args[1]) if len(args) > 1 else 1.0

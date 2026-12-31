@@ -89,6 +89,13 @@ board; USB-C PD at start-up has two unsolved power faults (`platformio.ini` name
 identity sweep at start-up needs panel firmware with the v3 query (an older panel shows the
 PE04 glyph).
 
+When the arena_10-10 v2 has no USB-C PD contract, read the trace of the last PD start:
+`pixi run python bench-10-10-v2/power_input.py <port> trace` (`0x9B` form 3, up to 30 entries;
+the entry kinds are listed in `src/PowerInput.cpp`). Its first two entries say when PD was
+started and what the two CC lines read. "none" on both means that no USB-C source showed
+itself: PD is then not started, and the arena runs on what the input gives without it. Read
+the trace before you turn PD on or off by hand: a new start clears it.
+
 Retired on 2026-12-30 (the environments and tasks only; the source behind their flags is
 still there): the blocking builds, the `DEBUG_SERIAL` builds, arena_12-18, G6_2x10, and the
 other 10-10 v2 variants. For the debug prints (`DBG_PRINTF` output) add the flag for one
