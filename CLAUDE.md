@@ -18,19 +18,21 @@ subsystem that board has. The board is selected at **build time** by an
 |---|---|---|---|
 | arena_10-10 v2 (v2.1.2: USB-C power input with a FUSB302 PD controller, eFuse power-good and current monitor, Qwiic jack) | `arena-10-10-v2` | `ARENA_HW_10_10`, `ARENA_10_10_V2`, `PERF_ASYNC_FRAME`, `POWER_INPUT_PD_AT_BOOT`, `BENCH_PANEL_RAW`, `PANEL_IDENTITY_AT_BOOT` | USB-C PD at start-up, power input 0x9A / 0x9B (`src/PowerInput.*`), Qwiic bridge, LED scan 0xDA / 0xDB, raw panel message 0xD7, panel identity read after start-up |
 | arena_10-14 (same grid and CS map as the 10-10; Qwiic jack; no PD controller, no current monitor) | `arena-10-14` | `ARENA_HW_10_14`, `PERF_ASYNC_FRAME`, `BENCH_PANEL_RAW`, `PANEL_IDENTITY_AT_BOOT` | as above without the power input, PD and LED scan. This build has not yet run on a 10-14 board |
-| arena_10-10 v1.1.7 | `arena-10-10-v1` | `ARENA_HW_10_10`, `PERF_ASYNC_FRAME` | kept, not developed, not a target of the bring-up test |
 
-All three have 4 rows x 10 columns (40 panel positions; per-board config in
-`src/hw/ArenaConfig_10_10.h` / `_10_14.h`) and extend `env:teensy41-base`. The
-first two are the builds the bring-up test runs against, on the way to a
-release candidate. They read the panels' identity after start-up: a panel
+Both have 4 rows x 10 columns (40 panel positions; per-board config in
+`src/hw/ArenaConfig_10_10.h` / `_10_14.h`) and extend `env:teensy41-base`. They
+are the builds the bring-up test runs against, on the way to a release
+candidate, and read the panels' identity after start-up: a panel
 whose firmware lacks the v3 query shows the PE04 glyph when asked. Never flash
-the v2 build on a v1.1.7 board.
+the v2 build on a v1.1.7 board. The arena_10-10 v1.1.7 has no build here: its
+last one is `arena-10-10-v1` at the tag `last-10-10-v1-build` (`e66fa08`), with
+the host link of that time.
 
 **Which build is on a controller.** The firmware cannot detect the board it
 runs on; it reports what it was built for. `GET_FIRMWARE_VERSION` (0xCB) gives
 the commit and the dirty flag, `GET_CONTROLLER_INFO` (0xC2) the feature bits
-(16 power input, 18 LED scan, 19 raw panel message; `src/constants.h`), and
+(16 power input, 18 LED scan, 19 raw panel message, 20 framed host link;
+`src/constants.h`), and
 byte 15 of the operating-mode record (0x1E) the board id: 1 = 10-10 v1.1.7,
 2 = 10-10 v2, 3 = 10-14 (a build from `main` has no such record). If a board
 behaves unexpectedly, read these first (the snapshot under "Flashing"; not
@@ -38,6 +40,13 @@ while an LED scan runs, which it would end) rather than assuming a code bug. An 
 build lacks ends a running display and lights the error glyph on the arena (in
 2P imaging mode the arena goes dark instead), so check the bit and never probe
 with a command.
+
+**The host link is in frames** (version 2, since 2026-12-31; README.md, "Host
+link"). A build with it does not answer the tools of an older build, nor the
+other way around: use the tools of the checkout the controller was built from.
+While a file upload is open only Stop, the upload commands and the reads run;
+any other command gets status 15. An upload left open ends after 30 s, or with
+`0x8D`. When commands seem to get lost, read `GET_LINK_COUNTERS` (`0x9C`) first.
 
 Every build is non-blocking (`-DPERF_ASYNC_FRAME`): one timer, the metronome
 (`src/Metronome.h`, 8 kHz, one build constant), paces the spread send of the
@@ -74,10 +83,6 @@ pixi run monitor-10-10-v2   # USB serial monitor, logs to log/ (-- --port X to o
 pixi run build-10-14        # arena-10-14
 pixi run deploy-10-14
 pixi run monitor-10-14
-
-pixi run build-10-10-v1     # arena-10-10-v1
-pixi run deploy-10-10-v1
-pixi run monitor-10-10-v1
 ```
 
 ### Flashing
@@ -93,7 +98,7 @@ pixi run monitor-10-10-v1
   `pixi run python -u bench-10-10-v2/controller_snapshot.py <port>`. Check the
   commit and the flags (`build record`: bit 0 set = built from a modified
   tree, bit 1 set = `DEBUG_SERIAL` build; 0xFC = clean, no debug), the
-  board id (`OperatingMode(... board_id=...)`) and the feature bits; the three
+  board id (`OperatingMode(... board_id=...)`) and the feature bits; the two
   builds of one commit differ only in the last two. The snapshot sends
   commands: it ends a running LED scan.
 - **The upload can only soft-reboot a board whose firmware is still servicing
@@ -122,9 +127,10 @@ pixi run monitor-10-10-v1
 There is no `DEBUG_SERIAL` environment. For the `DBG_PRINTF` output (the macro
 is in `constants.h`) add the flag for one build:
 `PLATFORMIO_BUILD_FLAGS=-DDEBUG_SERIAL pixi run build-10-10-v2` (compiles for
-all three builds; not run on a board; the v2 build then has 57 KB for the
-stack instead of 97 KB). The prints are muted until a host turns them on
-(`SET_DIAG_OUTPUT`, 0xC3, argument 1; off after every start).
+both builds; not run on a board; the v2 build then has 165 KB for the stack
+instead of 173 KB). The prints are muted until a host turns them on
+(`SET_DIAG_OUTPUT`, 0xC3, argument 1; off after every start) and come as
+frames with request number 0.
 
 The `[spi] CIPO` rows of displayed frames come from the blocking frame
 transfer only (`SpiManager.cpp`'s `transferFrame`, which a non-blocking build
@@ -151,42 +157,31 @@ Read these before running a test against a controller:
 - **The pytest suite opens a serial port by itself.** Any test that takes the
   `transport` fixture makes `tests/conftest.py` find an attached arena and
   open it, even when you only wanted the offline tests of a mixed file. To run
-  without touching a controller, name only files that have no hardware tests
-  (`tests/test_stage1_host.py`, `tests/test_metronome_codec.py`,
-  `tests/test_panel_tail_codec.py`, `tests/test_panel_reply_codec.py`,
-  `tests/test_pattern_rows_codec.py`, `tests/test_telemetry_codec.py`,
-  `tests/test_bench_tools.py`, `tests/test_build_matrix.py`), or pass
-  `--transport=tcp` with no `--ip` (the hardware tests then fail before any
-  port is opened).
+  without touching a controller, use `pixi run test-host`: it runs every test
+  that needs none, and opens no port.
 - **A test run that is interrupted can leave a stored setting changed.** Read
   a snapshot afterward (active rows, modes), and the calibration with
   `pixi run python scripts/analog_cal.py PORT status` (the snapshot does not
   read it).
 - **TCP is not actively supported or tested; it worked in earlier firmware
-  versions.** In the builds here the network start is commented out in
-  `src/main.cpp` (`net.begin()` hung a board without an Ethernet link), so the
-  `*-tcp` tasks and `--transport=tcp` get no answer from a controller. `--ip`
-  alone does not select TCP: the suite then runs over serial on the attached
-  arena. Eleven tests of the serial suite also open a TCP connection to the
-  controller (`tests/test_gh16_bulk_download.py` and three
-  `tests/test_pr27_*.py` files) and fail on these builds, some after they
-  have changed the SD card.
+  versions.** The builds here have no network service (the Ethernet library
+  only supplies the MAC address); its code is in the history, last at `e66fa08`.
 - `tests/test_arena_12_18_column_sweep_visual.py` is skipped (no build with 12
   columns).
 
 ```
+pixi run check-commands             # opcodes and feature bits: firmware against tests/commands.py
+pixi run test-host                  # every test that needs no controller
 pixi run test                       # = test-serial (default automated suite)
 pixi run test-serial                # HIL pytest suite over USB-CDC, excludes visual
 pixi run test-serial-visual         # guided visual tests; needs a human at the arena
-pixi run test-tcp -- --ip 10.0.0.x  # the suite over TCP (not actively supported, see above)
-pixi run test-tcp-visual -- --ip 10.0.0.x
 pixi run -e debugad3 test-serial-ad3   # AD3-instrumented tests (needs Digilent WaveForms)
-pixi run webserial                  # serve the Arena Console web UI + open a browser
 pixi run all-on-serial -- --port /dev/ttyACM0   # USB-CDC CIPO bench tool
 pixi run multi-capture              # dual-port CIPO + panel SPI_DIAG capture
 ```
 
-These talk to whatever is plugged in and flashed.
+All but the first two talk to whatever is plugged in and flashed. CI
+(`.github/workflows/ci.yml`) runs those two and both builds.
 
 ## Adding a new board
 
@@ -224,8 +219,8 @@ hardware). Only 10-column designs are supported.
   in the Teensy's EEPROM across uploads). Any host software that streams
   frames (webDisplayTools, maDisplayTools, the pytest suite's frame builders)
   must match. What a host sees otherwise: a wrong length gets status 1 "Bad
-  stream-frame size" and **the display goes dark**; a frame longer than the
-  receive buffer is dropped before the command is read (a timeout); a frame
+  stream-frame size" and **the display goes dark**; a frame above the
+  largest length (N 8125) is dropped before the command is read (a timeout); a frame
   with a range byte above 6 gets status 1 and the display stays as it was.
 - **SCK on bus B0 shares a pin with `LED_BUILTIN`** (Teensy D13) on every
   board. The boot blink in `main.cpp` runs before the SPI bus starts; after
