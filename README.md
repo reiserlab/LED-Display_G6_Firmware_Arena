@@ -236,6 +236,75 @@ shows it (the tool writes the card's staging file; read its notes first).
 - An upload to an existing index removes the old file first, so an upload that ends in any
   way but the first leaves that pattern missing.
 
+**Known fault, not fixed: a command left unfinished takes the next bytes.** A short command
+is `[length, opcode, arguments]`, with no start marker and no check sum. When fewer bytes
+arrive than the length byte announced, the controller waits for the rest. Whatever the host
+writes next is that rest, also when it is a new command. Over USB serial the controller
+drops an unfinished command, with no reply, once more than 250 ms have passed since it last
+read a byte, and then discards input until it has seen 20 ms with no byte.
+
+| The host wrote | and then, before the part is dropped | The controller runs |
+|---|---|---|
+| `02 FF` (all on, the range byte missing) | `01 30` (Stop) | `02 FF 01`: **all on at range 1**, half of full light. The `30` is left over as the length byte of a command of 48 bytes |
+| `02` (a length byte alone) | `01 30` (Stop) | `02 01 30`: opcode 0x01, **the controller restarts** |
+| `01` (a Stop cut after its first byte) | `01 30` (Stop) | `01 01`: a whole restart command, **the controller restarts** |
+
+So a Stop that a host sends to clean up after a write it gave up can light the arena, and
+it stops nothing. Every command without arguments starts with the byte `01`: as the missing
+argument of an all on it is range 1, as an opcode it is the restart, and in a file index it
+is the high byte: an unfinished delete of the staging file, `03 86 00`, becomes a delete of
+pattern 256, which a full card has. The restart command does not check its length. What
+follows the first row:
+
+- The range 1 stays as the all-on range in memory: a later all on without a range byte
+  uses it.
+- As long as the host keeps writing within 250 ms of its last byte, its commands are the
+  payload of the left-over `30` and get no reply. A host that repeats Stop every 100 ms
+  gets no reply 23 times; the 24th Stop completes 49 bytes with opcode 0x01, and the
+  controller restarts.
+
+**No wait of the host is a protection in every case.** The 250 ms run from the main-loop
+pass that read the last byte to a later pass that finds no new byte. They start again when
+the command before the part is released, which a file transfer can delay by seconds. While
+the main loop is held up, a Stop written seconds after the part is read together with it.
+The loop is held up, a step at a time, by the panel scan and the sweeps after a restart
+(they end about 13 s after it on the bench arena with 20 of 40 panels) and by a panel scan
+or sweep the host asked for; one step can take about 3.4 s, and steps follow each other.
+The discarding after a drop also ends only when the loop has seen the 20 ms: a Stop
+written before that is lost without a reply.
+
+How it is known: `tests/test_serial_framing_host.py` compiles `src/SerialManager.cpp` on
+the host and shows each case above at the framing, with a model of a held-up loop. What
+the command code then does (the reply "All-On Received", a mode record with a display
+running at range 1, the reply "rebooting") was run on 2026-12-31 on the simulated
+controller, the firmware's command code built for the host (branch
+`claude/one-simulator-trial`, firmware source of `4e66698`). It was not tried on a
+controller.
+
+What a host can do today lowers the chance; it does not exclude the fault, and no reply
+proves what ran. This is for short commands. When a pattern upload may have been left open,
+send nothing and follow the 40 s rule above: a Stop sent into an open upload is file data.
+
+- Write every command whole, in one write, and do not give one up in the middle.
+- After a short command that was cut short, send nothing for 0.35 s (G6 Studio's hardware
+  bridge does this), and for longer when the controller may be busy with its panels. Then
+  send Stop.
+- Read the reply to that Stop. Status 0 with echo `30`: a Stop ran. Status 1 with echo
+  `30`: the display is stopped and Analog Out did not answer, so its voltage is not known.
+  A reply that echoes another opcode is not the answer to the Stop; it may belong to the
+  command that ran in its place (echo `FF` with status 0: an all on) or to an earlier
+  command. No reply: the Stop was lost, or swallowed, or it ran and its reply was lost.
+  In the last two cases what ran is not known: wait 0.35 s and send Stop again; commands
+  repeated faster feed the left-over byte.
+- Then read the state before going on: the mode record (`0x1E`) for a running display and
+  the all-on range in memory, and the file list before a delete. The mode record does not
+  show what the panels show or what the outputs give.
+
+A real fix needs a command frame that marks its start and checks its content. That changes
+the wire format and waits for a decision. A restart command that checked its length would
+remove the restarts of the second row and of the repeated Stops, not the third row and not
+the all on.
+
 ### PSRAM replay (`DISPLAY_PSRAM_INDEX` 0x3A) — test command
 
 Show a frame that the panels hold in their own PSRAM. This is a **test

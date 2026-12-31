@@ -51,13 +51,20 @@ class SerialManager : public MessageSource {
   uint8_t resp_buf_[RESP_BUF_SIZE];
   size_t  resp_len_ = 0;
 
-  // Receive recovery. A command still incomplete partial_cmd_timeout_ms
-  // after its last byte arrived is dropped. After that, and after any byte
+  // Receive recovery. A command still incomplete more than
+  // partial_cmd_timeout_ms after its last byte was read (or after the command
+  // before it was released) is dropped. After that, and after any byte
   // sequence the parser cannot frame, input is discarded until the host has
   // been quiet for resync_quiet_ms; a host that keeps sending stays
   // discarded until it pauses. No reply is sent for dropped input. Each event
   // is counted and, when telemetry is on, leaves a record (STATE telemetry,
   // code 0xED, arg = first byte of the dropped data).
+  // KNOWN FAULT, not fixed (README.md, "A command left unfinished takes the
+  // next bytes"; tests/test_serial_framing_host.py): until the timeout, the
+  // next bytes the host writes complete the unfinished command, also when
+  // they are a new command. `02 FF` then Stop `01 30` runs all on at range 1.
+  // The timeout runs between two passes of serviceUsb(), not between two
+  // arrivals: a held-up main loop reads a late Stop together with the part.
   static constexpr uint32_t partial_cmd_timeout_ms = 250;
   static constexpr uint32_t resync_quiet_ms        = 20;
   uint32_t last_rx_ms_   = 0;      // millis() when bytes were last read
