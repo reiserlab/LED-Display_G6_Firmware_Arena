@@ -21,6 +21,19 @@ spi            # frames went to the panels
 step 1000
 spi            # the pattern's frames went to the panels
 01 30
+# the host is held up: replies wait, and after 1 s they are dropped
+set host-pause 1500
+09 8C 01 00 00 00 00 00 D0 07
+09 8C 01 00 00 00 00 00 D0 07
+09 8C 01 00 00 00 00 00 D0 07
+09 8C 01 00 00 00 00 00 D0 07
+09 8C 01 00 00 00 00 00 D0 07
+09 8C 01 00 00 00 00 00 D0 07
+01 30
+step 1000
+step 500
+01 17
+01 9C
 01 8F          # SD format while stopped
 01 80          # the card is empty
 01 95          # metronome counters

@@ -13,6 +13,8 @@
  * refused Stop come from behind the firmware's own parser (sim_log(), `stop-fault`); the faults of
  * a reply are made here, on the reply.
  * A page that does not read never stops this controller: the page's stream takes every reply.
+ * `ctl.setting('host-pause 1500')` stops the taking for 1500 ms; after 1 s the controller drops replies, and the
+ * page gets the start of a cut one, as over USB.
  * As over USB, a reply that is still to come goes to whoever is connected then.
  * `handle()` takes and gives one request and reply in the layout before the frame
  * ([length, opcode, arguments] and [length, status, opcode, payload]), as the older
@@ -148,14 +150,15 @@
             m._sim_step(us); // a pass of the main loop may end a little later
         }
         // The page may write from inside its onData: the replies go out in their order, after the
-        // bookkeeping of all of them.
+        // bookkeeping of all of them. What such a write brings comes with the next run(), so that a
+        // page that answers every reply with a command does not hold up its own event loop.
         const outbox = [];
         let sending = false;
         const send = (bytes) => { if (bytes.length) outbox.push(bytes); };
         function deliver() {
             if (sending) return;
             sending = true;
-            try { while (outbox.length) { const b = outbox.shift(); if (ctl.onData) ctl.onData(b); } } finally { sending = false; }
+            try { for (let n = outbox.length; n > 0; n--) { const b = outbox.shift(); if (ctl.onData) ctl.onData(b); } } finally { sending = false; }
         }
         function read(from) {
             const parts = [];
@@ -164,35 +167,45 @@
             parts.reduce((at, p) => { all.set(p, at); return at + p.length; }, 0);
             return all;
         }
-        // The commands the firmware accepted, then what it sent. It sends whole frames, one reply
-        // at a time, in the order of the commands.
-        function take() {
+        // The commands the firmware accepted, then what it sent: one reply at a time, in the order of
+        // the commands, whole or (dropped after 1 s) cut.
+        function collect() {
             const log = read(m._sim_log), out = Uint8Array.from([...part, ...read(m._sim_read)]);
             part = new Uint8Array(0);
             for (let at = 0; at < log.length; at += 4 + le16(log, at + 2)) {
+                if (!log[at]) { pending.pop(); continue; } // the reply to the command before was dropped
                 const c = { number: log[at], cmd: log[at + 1], body: log.slice(at + 4, at + 4 + le16(log, at + 2)) };
                 seen.log.push(c.cmd);
                 pending.push(c);
             }
             for (let at = 0, f; at < out.length; at = f.end) {
                 f = frameAt(out, at);
-                if (f === false) throw new Error('the controller sent bytes that are no frame');
+                if (f === false) {
+                    const next = out.indexOf(MARKER, at + 1); // a dropped reply ends where the next one starts
+                    if (next < 0 || frameAt(out.subarray(at, next), 0) !== null) throw new Error('the controller sent bytes that are no frame');
+                    send(out.slice(at, next));
+                    f = { end: next };
+                    continue;
+                }
                 if (!f) { part = out.slice(at); break; }
                 const i = pending.findIndex((c) => c.number === f.number && c.cmd === f.cmd);
                 if (i < 0) { send(out.slice(at, f.end)); continue; }
                 const [request] = pending.splice(0, i + 1).slice(-1); // the ones before it got no reply
                 wireOut(f, request);
             }
-            if (m._sim_quiet() === 3) { pending = []; part = new Uint8Array(0); } // a reset: no more replies
-            deliver();
+            const quiet = m._sim_quiet();
+            if (quiet === 3) pending = []; // a reset: no more replies
+            if (quiet) { send(part); part = new Uint8Array(0); } // no rest comes: the reply was dropped
         }
+        function take() { collect(); deliver(); }
         // Virtual time follows real time; at most 200 ms at once after a pause.
-        function run() {
+        function catchUp() {
             let behind = now() - start - (m._sim_us() - from) / 1000;
             if (behind > 200) { start += behind - 200; behind = 200; }
             if (behind > 0) step(behind * 1000);
-            take();
+            collect();
         }
+        function run() { catchUp(); deliver(); }
         function write(bytes) {
             const at = put(bytes);
             m._sim_write(at, bytes.length);
@@ -264,11 +277,12 @@
             if (!delay) { send(out); return; }
             const to = ctl.onData; // a connection opened in between does not get it
             late++;
-            setTimeout(() => { late--; if (to && to === ctl.onData) to(out); }, delay);
+            setTimeout(() => { late--; if (to && to === ctl.onData) { send(out); deliver(); } }, delay);
         }
         let late = 0; // replies that a fault holds back
         ctl.write = (data) => {
-            run(); // first the time that has passed: the command arrives now, not earlier
+            catchUp(); // first the time that has passed: the command arrives now, not earlier; the page gets no reply
+                       // before its command is in, else a write from its onData would overtake this one
             write(Uint8Array.from(data));
             step(100);
             take();
@@ -309,7 +323,7 @@
         ctl.supplyLevelMa = () => world().supply_ma;
         ctl.handle = handle;
         ctl.run = run;
-        ctl.setting = setting;
+        ctl.setting = (line) => { run(); setting(line); }; // from now on, not from the last run()
 
         // A command of the start-up: the options are not met when the firmware refuses it.
         function must(request) {

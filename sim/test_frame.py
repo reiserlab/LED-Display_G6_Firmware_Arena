@@ -248,7 +248,7 @@ def test_a_reply_nobody_takes_is_dropped_after_1_s(arena):
 
 
 def test_the_1_s_of_a_reply():
-    """Four large replies are more than the USB buffers hold, so one waits within a few ms. Dropped
+    """Six large replies are more than the USB buffers hold, so the third waits at once. Dropped
     after 1 s, it is a cut frame for the host, and the replies behind it are whole."""
     def run(ms):
         a, r = Arena(PATTERN), Reader(LARGEST_REPLY)
@@ -264,9 +264,37 @@ def test_the_1_s_of_a_reply():
         a.close()
         assert r.core is None and r.bad == 0 and (r.dropped > 0) == (r.unfinished > 0)
         return got, lost, r.unfinished
-    assert run(990) == ([1, 2, 3, 4, 5, 6, 7, 8], 0, 0)
-    got, lost, cut = run(1040)
-    assert (len(got), cut, got[-1]) == (8 - lost, 1, 8) and lost > 0 and got == sorted(got)
+    assert run(999) == ([1, 2, 3, 4, 5, 6, 7, 8], 0, 0)      # the exact edge
+    assert run(1000) == ([1, 2, 8], 5, 1)
+
+
+@pytest.mark.parametrize('ms, whole, cut', [(500, [1, 2, 3, 4, 5, 6, 7], 0), (1500, [1, 2], 1)])
+def test_host_pause_over_the_port(ms, whole, cut):
+    """The setting `host-pause`: a host program meets the dropped replies without a trick of its own."""
+    sim = SimPort('--rows', 2, PATTERN)
+    with sim as port:
+        fd, r = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK), Reader(LARGEST_REPLY)
+
+        def read(s):
+            raw, end = b'', time.monotonic() + s
+            while time.monotonic() < end:
+                try:
+                    raw += os.read(fd, 65536)
+                except BlockingIOError:
+                    time.sleep(0.002)
+            return raw
+
+        def numbers(raw):
+            return [f[0] for f in r.read(raw)]
+        try:
+            sim.set(f'host-pause {ms}')
+            os.write(fd, b''.join(frame(n, BLOCK, u16(1) + u32(0) + u16(2000)) for n in range(1, 7)) + frame(7, STOP))
+            assert read(ms / 1000 - .2) == b''                   # nothing comes during the pause
+            assert numbers(read(1)) == whole
+            os.write(fd, frame(8, GET_RATE))
+            assert numbers(read(.3)) == [8] and (r.unfinished, r.bad) == (cut, 0)
+        finally:
+            os.close(fd)
 
 
 def test_after_a_dropped_reply_the_next_ones_come(arena):
@@ -408,37 +436,48 @@ def test_a_host_that_reads_late_loses_no_reply():
     assert [f[:2] for f in got] == [(i % 255 + 1, STOP if i % 2 else GET_RATE) for i in range(3000)]
 
 
-def test_a_host_that_never_reads_still_stops_the_display():
-    """Section 5, over the pseudo-terminal: the replies fill every buffer, and the Stop at the end runs."""
+@pytest.mark.parametrize('pause', [False, True])
+def test_a_host_that_never_reads_still_stops_the_display(pause):
+    """Section 5, over the pseudo-terminal: the replies fill every buffer (the computer's too without
+    the `pause`), and the Stop at the end runs."""
     sim = SimPort('--rows', 2, '--world', HERE / 'world.txt')
     with sim as port:
-        fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-        data = frame(1, ALL_ON, b'\3') + b''.join(frame(i % 255 + 1, GET_RATE) for i in range(3000))
-        lit = False
-        for part in (data, frame(9, STOP)):
-            end = time.monotonic() + 15
-            while part and time.monotonic() < end:
+        fd, r = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK), Reader(LARGEST_REPLY)
+
+        def left():
+            """Reads until nothing has come for 0.3 s."""
+            raw, quiet = b'', time.monotonic()
+            while time.monotonic() - quiet < .3:
                 try:
-                    part = part[os.write(fd, part[:700]):]
+                    raw, quiet = raw + os.read(fd, 65536), time.monotonic()
                 except BlockingIOError:
                     time.sleep(0.01)
-            assert not part, 'the controller takes no more bytes'
-            lit = lit or sim.state()['panels'][0]['light'] > 0
-        time.sleep(1.5)
-        assert sim.state()['panels'][0]['light'] == 0            # nobody has read a byte yet
-        r, got = Reader(LARGEST_REPLY), []
-        end = time.monotonic() + 1
-        while time.monotonic() < end:                            # take what is left, then look
-            try:
-                got += r.read(os.read(fd, 65536))
-            except BlockingIOError:
-                time.sleep(0.01)
-        assert lit and 0 < len(got) < 3000
-        os.write(fd, frame(77, 0x1E))
-        time.sleep(0.2)
-        mode = r.read(os.read(fd, 65536))
-        assert [f[:2] for f in mode] == [(77, 0x1E)] and not mode[0][2][8] & 1
-        os.close(fd)
+            return r.read(raw)
+
+        def light():
+            return sim.state()['panels'][0]['light']
+        try:
+            if pause:
+                sim.set('host-pause 600000')                     # no byte leaves the controller
+            data = b''.join(frame(i % 255 + 1, GET_RATE) for i in range(3000))
+            for part, lit in ((frame(1, ALL_ON, b'\3'), True), (data + frame(9, STOP), False)):
+                end = time.monotonic() + 15
+                while part:
+                    assert time.monotonic() < end, 'the controller takes no more bytes'
+                    try:
+                        part = part[os.write(fd, part[:700]):]
+                    except BlockingIOError:
+                        time.sleep(0.01)
+                while (light() > 0) != lit:                      # nobody has read a byte yet
+                    assert time.monotonic() < end, 'the display does not follow'
+                    time.sleep(0.01)
+            sim.set('host-pause 0')
+            assert 0 < len(left()) < 3000                        # first read, then ask: until USB has room, replies are dropped
+            os.write(fd, frame(77, 0x1E))
+            mode = left()
+            assert [f[:2] for f in mode] == [(77, 0x1E)] and not mode[0][2][8] & 1
+        finally:
+            os.close(fd)
 
 
 # ---- files --------------------------------------------------------------------------
@@ -565,9 +604,14 @@ def test_a_commit_whose_reply_was_dropped(arena):
     for ms in (1500, 500):                                       # nobody reads for 1.5 s
         arena._line(f'step {ms}')
         assert (2, COMMIT) not in [f[:2] for f in r.read(bytes.fromhex(arena.p.stdout.readline()[1:]))]
+    def generation():
+        return arena.ask(BLOCK, u16(1) + u32(0) + u16(1))[1][8:10]
+    done = generation()
     assert arena.download(1) == data                             # it was done
     assert arena.ask(COMMIT) == (0, u32(zlib.crc32(data)))
-    assert arena.download(1) == data
+    assert arena.download(1) == data and generation() == done    # not a second time
+    arena.upload(data, 1)
+    assert generation() != done                                  # which would show
 
 
 def test_only_stop_the_upload_and_reads_run_during_an_upload(arena):

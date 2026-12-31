@@ -196,7 +196,8 @@ const tests = {
     async 'idle waits for the rest of a frame'() {
         const c = await start(), stop = encodeFrame(7, 0x30, []);
         c.write(stop.subarray(0, 4)); c.wait(2000);
-        assert.strictEqual(c.idle(), false);
+        clock += 1;
+        assert.deepStrictEqual([c.idle(), c.idle(true)], [false, true]);
         c.write(stop.subarray(4)); c.wait(20);
         clock += 1;
         assert.deepStrictEqual([c.frames().map((f) => f.number), c.idle()], [[7], true]);
@@ -210,12 +211,68 @@ const tests = {
         assert(Buffer.from(c.say(0x8c, index, 0, 0, 0, 0, 0, 0, 16).slice(13)).equals(data));
         assert(c.got.length > 6144); // more than the USB buffers take at once
     },
+    async 'a page that is held up for more than 1 s meets a cut reply and lost ones'() {
+        for (const [ms, whole] of [[900, [1, 2, 3, 4, 5, 6, 7]], [1500, [1, 2]]]) {
+            const c = await start();
+            c.setting(`host-pause ${ms}`);
+            c.write([...[1, 2, 3, 4, 5, 6].flatMap((n) => [...encodeFrame(n, 0x8c, [1, 0, 0, 0, 0, 0, ...le(2000, 2)])]), ...encodeFrame(7, 0x30, [])]);
+            c.wait(ms - 50);
+            assert.deepStrictEqual([c.got.length, c.idle()], [0, false]);
+            c.wait(200);
+            clock += 1;
+            assert(c.idle());
+            assert.deepStrictEqual(c.frames().map((f) => f.number), whole);
+            const end = c.frames().at(-1).end, cut = c.got.length - end; // the start of reply 3
+            assert.strictEqual(cut > 0, ms > 1000);
+            c.write(encodeFrame(8, 0x17, [])); c.wait(20);
+            assert.strictEqual(frameAt(c.got, end + cut).number, 8);
+        }
+    },
+    async 'after dropped replies a fault still meets the request it is for'() {
+        const c = await start();
+        c.state.inject.windowSilent = [1];
+        c.setting('host-pause 1050');
+        for (let n = 1; n <= 6; n++) c.write(encodeFrame(n, 0x8c, [1, 0, 0, 0, 0, 0, ...le(2000, 2)]));
+        c.write(encodeFrame(9, 0xdc, [1])); // dropped behind the blocks
+        c.wait(1100);
+        c.got = Buffer.alloc(0);
+        c.write(encodeFrame(9, 0xdc, [2])); // the same number and opcode, another panel
+        c.wait(20);
+        clock += 1;
+        assert.deepStrictEqual([c.frames().map((f) => f.number), c.idle()], [[9], true]);
+    },
+    async 'a pause counts from now, also when the page did nothing for a while'() {
+        const c = await start();
+        clock += 150;
+        c.setting('host-pause 100');
+        c.write(encodeFrame(1, 0x17, [])); c.wait(80);
+        assert.strictEqual(c.got.length, 0);
+        c.wait(40);
+        assert.strictEqual(c.frames().length, 1);
+    },
+    async 'handle() takes a command of 133 or 224 bytes'() {
+        const c = await start();
+        for (const n of [0x85, 0xe0]) assert.notStrictEqual(c.handle([n, 0x17, ...new Array(n - 1).fill(0)])[1], undefined);
+    },
+    async 'a cut reply with the next ones right behind it'() {
+        const c = await start();
+        c.setting('host-pause 1050');
+        for (let n = 1; n <= 6; n++) c.write(encodeFrame(n, 0x8c, [1, 0, 0, 0, 0, 0, ...le(2000, 2)]));
+        c.write(new Array(3000).fill([...encodeFrame(9, 0x17, [])]).flat()); // still at work when the pause ends
+        c.wait(1500);
+        assert.deepStrictEqual(c.frames().map((f) => f.number), [1, 2]);
+        const end = c.frames().at(-1).end, next = c.got.indexOf(0xf5, end + 1);
+        assert.strictEqual(frameAt(c.got.subarray(end, next), 0), null); // the start of reply 3
+        let n = 0;
+        for (let at = next; at < c.got.length; n++) { const f = frameAt(c.got, at); assert.strictEqual(f.number, 9); at = f.end; }
+        assert(n > 100 && n < 3000, String(n));
+    },
     async 'handle() meets an open upload as the line does'() {
         const c = await start();
         assert.strictEqual(c.say(0x87, 0, 0, ...le(5, 4), ...le(1, 4))[0], 0);
         assert.deepStrictEqual([c.handle([2, 0xff, 3])[1], c.say(0xff, 3)[0], c.handle([1, 0x17])[1], c.handle([1, 0x8d])[1], c.handle([2, 0xff, 3])[1]], [15, 15, 0, 0, 0]);
     },
-    'frames as the vectors of the spec have them'() {
+    'frames as the vectors of the spec have them (encodeFrame and frameAt alone)'() {
         const v = JSON.parse(fs.readFileSync(path.join(__dirname, '../tests/data/host_link_vectors.json'))), hex = (b) => Buffer.from(b).toString('hex');
         for (const f of v.frames) {
             assert.strictEqual(hex(encodeFrame(f.request, f.opcode, Buffer.from(f.body, 'hex'))), f.frame);
@@ -238,6 +295,35 @@ const tests = {
         c.write([...encodeFrame(1, 0x17, []), ...encodeFrame(2, 0x8c, [index, 0, 0, 0, 0, 0, 0, 16])]);
         c.wait(50);
         assert.deepStrictEqual(c.frames().map((f) => f.number), [1, 2, 3]);
+    },
+    async 'a write from inside the callback does not overtake the one under way'() {
+        const c = await start();
+        c.wait(100);
+        c.onData = () => { c.onData = null; c.write(encodeFrame(3, 0x30, [])); };
+        c.setting('host-pause 1'); // the reply to 1 is ready when 2 is written
+        c.write(encodeFrame(1, 0x17, []));
+        clock += 5;
+        c.write(encodeFrame(2, 0xff, [3]));
+        assert.deepStrictEqual(c.state.log, [0x17, 0xff, 0x30]);
+        assert.strictEqual(c.state.displayActive, false);
+    },
+    async 'a page that answers every reply with a command returns to its event loop'() {
+        const c = await start();
+        let n = 0;
+        c.onData = () => { n++; c.write(encodeFrame(1, 0x17, [])); };
+        c.write(encodeFrame(1, 0x17, []));
+        c.wait(50);
+        assert(n > 5 && n < 20, String(n));
+    },
+    async 'a late reply does not come in the middle of another'() {
+        const c = await start(), seen = [];
+        c.state.inject.windowLate = { panel: 1, ms: 5 };
+        c.onData = (b) => { const { number } = frameAt(b, 0); seen.push('from ' + number); if (number === 1) c.write(encodeFrame(2, 0x17, [])); seen.push('to ' + number); };
+        c.write(encodeFrame(1, 0xdc, [1]));
+        c.wait(20);
+        await new Promise((r) => setTimeout(r, 30));
+        c.wait(5);
+        assert.deepStrictEqual(seen, ['from 1', 'to 1', 'from 2', 'to 2']);
     },
     async 'a refused command is a sign of life too'() {
         for (const by of [(c) => c.handle([2, 0xff, 3])[1], (c) => c.say(0xff, 3)[0]]) {

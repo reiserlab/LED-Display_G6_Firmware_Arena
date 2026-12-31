@@ -75,6 +75,8 @@ Without a settings file nothing is connected: no panel answers, and the inputs s
   The numbers in `world.txt` are examples, not measurements. The Qwiic bus is empty.
 - **The web page does not read `world.txt`.** `arena-sim-page.js` turns the older simulator's options into the same lines.
 - **A web page that does not read** never stops the controller: its stream takes every reply. With `--port` it does stop, as USB would, and drops a reply after 1 s.
+  The setting `host-pause MS` (while it runs) makes any host, a page too, take nothing for that long: the controller then drops replies, and
+  the host gets the start of a cut one.
 - **SD and SPI take no time.** The simulator cannot prove timing.
 - **USB-C power** always reports a 5 V, 5 A contract. **CPU load and watchdog** are not modeled. The feature list (0xC2) still names them.
 - **After a reset (0x01) the controller stays silent.** `tests/test_panel_inventory.py` restarts it and cannot run.
@@ -88,15 +90,15 @@ Without a settings file nothing is connected: no panel answers, and the inputs s
 does the second, for recordings from before the command frame. Its card files come from the recording, so file blocks
 agreed by construction; 0x8C has other arguments since the frame.
 
-## Results on the command frame, version 2 (2026-12-31, firmware `c4102ae`)
+## Results on the command frame, version 2 (2026-12-31, firmware `7b4ba96`)
 
 All on the simulator, none on a controller.
 
 | Check | Result |
 |---|---|
-| `pytest sim` (parser, vectors, files, panels, cables), with `FRAME_SEEDS=50` | 201 passed |
-| of these, broken traffic (cut, split, damaged frames, noise): firmware against `frame.py`, commands run and link counters | 2,000 sequences, none differs |
-| `node sim/test-page.js` | 28 passed (one needs `WEB_DISPLAY_TOOLS`) |
+| `pytest sim` (parser, vectors, files, panels, cables), with `FRAME_SEEDS=50` | 204 passed |
+| of these, broken traffic (cut, split, damaged frames, noise): firmware against `frame.py`: request number and opcode of the commands answered, and the link counters (not what a command did) | 2,000 sequences, none differs |
+| `node sim/test-page.js` | 36 passed (one needs `WEB_DISPLAY_TOOLS`) |
 | Native, WebAssembly and memory-checked builds on five command lists, without and with `world.txt` | same bytes, no memory error |
 | The firmware's own controller tests, unchanged, with `world.txt` and the switches below | 507 passed, 6 failed, 28 skipped (56 files) |
 
@@ -106,9 +108,10 @@ computer a test of a PWM frequency can fail too (970 instead of 1000 Hz, one run
 simulator's clock stands still when the computer holds it up.
 
 **The simulator does not show:** a restart (a commit sent again after one), a reply that comes later from the Qwiic bus, debug text
-(the build has none), and the exact edge of the 1 s and the 30 s (tested some ms on either side).
+(the build has none), and the exact edge of the 30 s of an upload (tested 20 ms on either side). The 1 s of a reply is shown to
+the millisecond of the simulator's clock: a host that reads after 999 ms loses nothing, after 1000 ms it does.
 
-A page that writes a new command from inside each `onData`, without end, blocks its own event loop.
+A page's stream has no limit, as in the browser: a page that never reads keeps every reply in memory.
 
 ## Results before the command frame (2026-12-31, `6fafa9e`)
 

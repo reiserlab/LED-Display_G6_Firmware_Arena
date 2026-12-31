@@ -412,6 +412,7 @@ REACH(RunBinary, void (CommandProcessor::*type)(const ParsedCommand &), &Command
 REACH(RunStream, void (CommandProcessor::*type)(const ParsedCommand &), &CommandProcessor::handleStreamCommand)
 REACH(RunChunk, void (CommandProcessor::*type)(const ParsedCommand &), &CommandProcessor::handleUploadChunk)
 REACH(StopScan, void (CommandProcessor::*type)(const ParsedCommand &), &CommandProcessor::stopLedScanFor)
+REACH(I2cPending, bool CommandProcessor::*type, &CommandProcessor::i2c_pending_)
 REACH(Upload, FileUpload CommandProcessor::*type, &CommandProcessor::upload_)
 REACH(Frames, FrameLink::Parser SerialManager::*type, &SerialManager::frames_)
 REACH(UsbLen, size_t SerialManager::*type, &SerialManager::usb_len_)
@@ -422,8 +423,11 @@ bool runsDuringUpload(uint8_t cmd);          // of CommandProcessor.cpp; build.p
 // Behind the firmware's own parser: a log of the commands it accepted (sim_log()), and a Stop
 // that is refused on request (`stop-fault SKIP REFUSE`).
 static bool log_on = false;
-static std::deque<uint8_t> log_;             // each: request number, opcode, body length u16, body
+static std::deque<uint8_t> log_;             // each: request number, opcode, body length u16, body; four zeros: the
+                                             // reply to the command before was dropped (no command has number 0)
 static int stop_skip = 0, stop_refuse = 0;
+static uint64_t paused_until = 0;            // `host-pause MS`: until then the host takes no byte
+static bool hostTakes() { return now_us >= paused_until; }
 static bool settled = false;                 // the last pass found no input, no whole frame and no waiting reply
 static bool refuseStop(uint8_t opcode) {
   if (opcode != AC::STOP_DISPLAY_CMD) return false;
@@ -436,7 +440,8 @@ static void takeCommand() {                  // serviceUsb(), processCommand()
   SerialManager &usb = arena->serial;
   const size_t had = Serial.rx.size();
   usb.serviceUsb();
-  settled = had == 0 && !usb.hasCommand() && usb.lastResponseStatus() == 0xFF && usb.*reach(UsbAt()) == usb.*reach(UsbLen());
+  settled = had == 0 && !usb.hasCommand() && usb.lastResponseStatus() == 0xFF && usb.*reach(UsbAt()) == usb.*reach(UsbLen())
+      && !(arena->cmd.*reach(I2cPending()));   // its reply is still to come
   if (!usb.hasCommand()) return;
   const ParsedCommand c = usb.command();
   const std::vector<uint8_t> body(c.body, c.body + (log_on ? c.body_len : 0));
@@ -477,7 +482,9 @@ static void loopOnce() {
   arena->cmd.serviceLedScan();
   arena->cmd.serviceInventory();
   arena->cmd.serviceIdentity();
-  arena->serial.flushResponses();
+  const uint32_t dropped = arena->serial.repliesDropped();
+  arena->serial.flushResponses();            // one reply at a time: a dropped one is of the last command
+  if (log_on && arena->serial.repliesDropped() != dropped) log_.insert(log_.end(), 4, 0);
 }
 
 // Put a pattern on the card. Before sim_begin().
@@ -511,6 +518,11 @@ API const char *sim_setting(const char *line) {
     const bool ok = is >> skip >> refuse && skip >= 0 && refuse >= 0 && !(is >> rest);
     err = ok ? "" : "stop-fault: two numbers are needed";
     if (ok) { stop_skip = skip; stop_refuse = refuse; }
+  } else if (word == "host-pause") {
+    std::string rest;
+    const bool ok = is >> n && n >= 0 && !(is >> rest);
+    err = !arena ? "host-pause: only while the controller runs" : ok ? "" : "host-pause: a number of ms is needed";
+    if (err.empty()) paused_until = now_us + n * 1000ull;
   } else {
     err = World::set(line);
     if (arena && err.empty()) digitalEdges();
@@ -550,7 +562,7 @@ static uint32_t drain(std::deque<uint8_t> &q, uint8_t *out, uint32_t max) {
   return n;
 }
 API uint32_t sim_read(uint8_t *out, uint32_t max) {
-  return drain(Serial.tx, out, max);
+  return hostTakes() ? drain(Serial.tx, out, max) : 0;
 }
 API uint32_t sim_pending() { return (uint32_t)Serial.tx.size(); }
 API uint32_t sim_spi_kib() { return (uint32_t)(spi_bytes >> 10); }
@@ -621,6 +633,7 @@ static bool hexBytes(std::istringstream &is, std::vector<uint8_t> &out) {
   return true;
 }
 static void readInto(std::vector<uint8_t> &b) {
+  if (!hostTakes()) return;
   b.insert(b.end(), Serial.tx.begin(), Serial.tx.end());
   Serial.tx.clear();
 }
@@ -725,7 +738,7 @@ static int pty = -1;
 constexpr size_t kUsbAhead = 4096;           // bytes that the USB buffers take while the firmware reads none
 static void usbFlush() {
   uint8_t b[1024];
-  while (!Serial.tx.empty()) {
+  while (hostTakes() && !Serial.tx.empty()) {
     const size_t n = std::min(sizeof b, Serial.tx.size());
     std::copy_n(Serial.tx.begin(), n, b);
     const ssize_t w = ::write(pty, b, n);
@@ -770,7 +783,7 @@ static int servePort() {
     fd_set in;
     FD_ZERO(&in); if (Serial.rx.size() < kUsbAhead) FD_SET(pty, &in); FD_SET(0, &in);
     fd_set out;                              // replies that the host has not taken yet
-    FD_ZERO(&out); if (!Serial.tx.empty()) FD_SET(pty, &out);
+    FD_ZERO(&out); if (hostTakes() && !Serial.tx.empty()) FD_SET(pty, &out);
     const bool waits = Serial.rx.empty() || arena->serial.lastResponseStatus() != 0xFF;   // for input, or for the host to read
     timeval wait = {0, waits && realUs() < now_us + 100 ? 50 : 0};   // us
     // The standard input takes settings while the controller runs, one a line, and "state".
