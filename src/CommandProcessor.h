@@ -350,6 +350,7 @@ class CommandProcessor {
   uint32_t late_boot_due_ms_        = AC::constants::panel_late_boot_blank_ms;
  private:
   bool outputsOff();   // Stop: Analog Out 0 V, Digital IO 1-4 low, PWM off; false = Analog Out write failed
+  bool outputsOffBefore(uint8_t command);   // the same before a long operation; false = answered with an error, do not begin
   bool enterAllOn();
   bool enterStreamingFrame(uint16_t block_byte_count);
   bool enterPatternMode(ArenaState mode, uint16_t pattern_id,

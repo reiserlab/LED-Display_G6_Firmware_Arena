@@ -16,13 +16,16 @@ import pytest
 
 from .commands import (
     ALL_OFF_CMD,
-    PURGE_MEMORY_CMD,
     DELETE_PATTERN_FILE_CMD,
+    GET_AO_VOLTAGE_CMD,
     GET_FILE_COUNT_CMD,
     GET_PATTERN_BLOCK_CMD,
     GET_PATTERN_FILENAME_CMD,
-    UPLOAD_COMMIT_CMD,
+    PURGE_MEMORY_CMD,
+    SET_AO_VOLTAGE_CMD,
     SET_PATTERN_FILENAME_CMD,
+    STOP_DISPLAY_CMD,
+    UPLOAD_COMMIT_CMD,
 )
 
 # Small synthetic payload. A block read gives the bytes without parsing them,
@@ -49,11 +52,24 @@ def clean_sd(transport):
 
 # ── Basic SD state ──────────────────────────────────────────────────────────
 
+def _ao_mv(transport):
+    st, _, p, _ = transport.command(GET_AO_VOLTAGE_CMD)
+    assert st == 0, bytes(p)
+    return struct.unpack_from("<H", bytes(p))[0]
+
+
 def test_purge_memory_acks(transport):
-    st, echo, _, _ = transport.command(PURGE_MEMORY_CMD, timeout=30.0)
-    assert st == 0
-    assert echo == PURGE_MEMORY_CMD
-    assert _file_count(transport) == 0
+    """It also turns the outputs off (the other long operations: test_io_roles.py)."""
+    try:
+        assert transport.command(SET_AO_VOLTAGE_CMD, struct.pack("<H", 1000))[0] == 0
+        assert _ao_mv(transport) > 900
+        st, echo, _, _ = transport.command(PURGE_MEMORY_CMD, timeout=30.0)
+        assert st == 0
+        assert echo == PURGE_MEMORY_CMD
+        assert _file_count(transport) == 0
+        assert _ao_mv(transport) == 0
+    finally:
+        transport.command(STOP_DISPLAY_CMD)
 
 
 # ── Upload (0x87, 0x89, 0x8B; more in test_file_upload.py) ──────────────────

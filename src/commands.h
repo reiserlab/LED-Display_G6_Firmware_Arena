@@ -46,7 +46,7 @@ enum ArenaCommands : uint8_t {
   // RETIRED with the framed link: 0x84 (raw download), 0x85 (raw pattern upload), 0x8A (raw ZIP of the card), 0xE0 (raw firmware upload). Do not reuse the values: old hosts may still send them.
   SET_PATTERN_FILENAME_CMD    = 0x83,  // [83 index u16, name length u8, chars] rename (index 0 = the staging file); returns the new index u16
   DELETE_PATTERN_FILE_CMD     = 0x86,  // [03 86 idx_lo idx_hi] delete pattern file; idx=0 deletes pattern.temp
-  PURGE_MEMORY_CMD            = 0x8F,  // [01 8F] format the SD card (wipes everything: patterns, firmware image, manifests)
+  PURGE_MEMORY_CMD            = 0x8F,  // [01 8F] format the SD card (wipes everything: patterns, firmware image, manifests); 8F, C8, C9 and D0 turn every output off first, as Stop does
   SET_AO_VOLTAGE_CMD          = 0xA0,  // [03 A0 mv_lo mv_hi] set the "Analog Out" BNC (MCP4725 DAC) 0-5000 mV
   GET_AO_VOLTAGE_CMD          = 0xA1,  // [01 A1] returns [mv u16 LE (DAC register), boot status, EEPROM default mv u16 LE, power-down bits]
   SET_AO_LUT_CMD              = 0xA2,  // [len A2 mode step_hz_lo step_hz_hi count_lo count_hi mv...] upload+start AO LUT

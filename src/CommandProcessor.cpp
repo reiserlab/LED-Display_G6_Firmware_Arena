@@ -931,6 +931,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
                                       "Stop display first");
         break;
       }
+      if (!outputsOffBefore(command_byte)) break;
       uint8_t err = sd_.purgeMemory();
       if (err != CE_NONE) {
         current_source_->sendResponse(command_byte, err, "Purge-memory failed");
@@ -4164,6 +4165,16 @@ bool CommandProcessor::outputsOff() {
   return ok;
 }
 
+// Before each long operation an operator starts (format 0x8F, panel install
+// 0xC8 and verify 0xC9, rescan 0xD0), after its last check of the request: a
+// Stop sent meanwhile runs only after it, and must find nothing left on.
+// False: Analog Out may still be on. The command is answered, do not begin.
+bool CommandProcessor::outputsOffBefore(uint8_t command) {
+  if (outputsOff()) return true;
+  current_source_->sendResponse(command, 1, "Not started: Analog Out did not answer (I2C)");
+  return false;
+}
+
 // False: the refresh could not start (the display is dark, ALL_OFF).
 bool CommandProcessor::enterAllOn() {
   endTrial();                    // this display is not that trial
@@ -4714,10 +4725,11 @@ void CommandProcessor::handleProgramPanel(const ParsedCommand &cmd) {
   // config is 0-based (panel_index = row*panel_count_per_frame_col + col), so
   // convert here.
   uint8_t panel_number = cmd.data[2];
-  if (panel_number < 1) {
+  if (panel_number < 1 || panel_number > ArenaRows::panels()) {
     current_source_->sendResponse(G6_PROGRAM_PANEL_CMD, 1, "panel numbers are 1-based (1..N)");
     return;
   }
+  if (!outputsOffBefore(G6_PROGRAM_PANEL_CMD)) return;
   identity_.forget(panel_number, panel_number);   // new firmware: its stored identity is void
   uint8_t panel_index = (uint8_t)(panel_number - 1);
   DBG_PRINTF("[cmd] g6-program-panel panel=%u (idx=%u) — starting ISP\n",
@@ -4741,10 +4753,11 @@ void CommandProcessor::handleVerifyPanel(const ParsedCommand &cmd) {
   }
   // 1-based panel number (matches the panel-map) → 0-based arena index.
   uint8_t panel_number = cmd.data[2];
-  if (panel_number < 1) {
+  if (panel_number < 1 || panel_number > ArenaRows::panels()) {
     current_source_->sendResponse(G6_VERIFY_PANEL_CMD, 1, "panel numbers are 1-based (1..N)");
     return;
   }
+  if (!outputsOffBefore(G6_VERIFY_PANEL_CMD)) return;
   uint8_t panel_index = (uint8_t)(panel_number - 1);
   char msg[160];
   bool ok = isp_.verifyPanel(panel_index, msg, sizeof(msg));
@@ -4778,6 +4791,7 @@ FLASHMEM void CommandProcessor::handlePanelInventoryScan(uint8_t action) {
                                   "Stop display before rescanning panels");
     return;
   }
+  if (!outputsOffBefore(PANEL_INVENTORY_SCAN_CMD)) return;
   inventory_.scanPresence();
   if (action == 1) inventory_.startFingerprints(/*log_when_done=*/false);
   // Action 2: read every answering panel's identity and tables (0xDE), one

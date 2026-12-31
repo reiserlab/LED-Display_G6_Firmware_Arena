@@ -16,19 +16,28 @@ Run:
     ... -- --pat .../g6_2x10/patterns/004_frame2_h_ccw_200f.pat # + AO ramp
 """
 
+import os
 import struct
 
 import pytest
 
 from .commands import (
+    G6_PROGRAM_PANEL_CMD,
+    G6_VERIFY_PANEL_CMD,
     GET_ANALOG_IN_CMD,
     GET_AO_VOLTAGE_CMD,
+    GET_DIO34_CMD,
+    GET_DIO34_PWM_CMD,
     GET_DIO_ROLE_CMD,
+    GET_FIRMWARE_INFO_CMD,
     GET_PATTERN_INFO_CMD,
+    PANEL_INVENTORY_SCAN_CMD,
     SET_AO_LUT_CMD,
     SET_AO_MODE_CMD,
     SET_AO_VOLTAGE_CMD,
     SET_DIGITAL_OUT_CMD,
+    SET_DIO34_CMD,
+    SET_DIO34_PWM_CMD,
     SET_DIO_ROLE_CMD,
     SET_FRAME_POSITION_CMD,
     STOP_DISPLAY_CMD,
@@ -217,3 +226,50 @@ def test_get_analog_in_repeatable(transport, io_restore):
     for ch in (0, 1):
         vals = [r[ch] for r in reads]
         assert max(vals) - min(vals) <= 60, f"Analog In {ch + 1} noisy: {vals} mV"
+
+
+# ── Outputs off before a long operation (format 0x8F: tests/test_sd_files.py) ─
+
+@pytest.fixture
+def outputs_on(transport, io_restore):
+    """1 V on Analog Out, Digital IO 1 HIGH, PWM on Digital IO 3. Yields a function that reads all three."""
+    def read():
+        duty = struct.unpack_from("<H", bytes(transport.command(GET_DIO34_PWM_CMD)[2]), 2)[0]
+        return _get_ao_mv(transport), _dio_roles(transport)[1], duty
+
+    transport.command(STOP_DISPLAY_CMD)
+    _, _, pair, _ = transport.command(GET_DIO34_CMD)
+    try:
+        assert _set_role(transport, 1, ROLE_OUT_PROGRAMMABLE)[0] == 0
+        assert transport.command(SET_DIO34_CMD, bytes([1, 0]))[0] == 0
+        assert transport.command(SET_AO_VOLTAGE_CMD, struct.pack("<H", 1000))[0] == 0
+        assert transport.command(SET_DIGITAL_OUT_CMD, bytes([1, 1]))[0] == 0
+        assert transport.command(SET_DIO34_PWM_CMD, struct.pack("<BH", 3, 500))[0] == 0
+        mv, level, duty = read()
+        assert abs(mv - 1000) <= _AO_TOLERANCE_MV and (level, duty) == (1, 500)
+        yield read
+    finally:
+        transport.command(STOP_DISPLAY_CMD)
+        transport.command(SET_DIO34_CMD, bytes([pair[1], pair[2]]))
+
+
+@pytest.mark.parametrize("cmd, arg", [
+    (PANEL_INVENTORY_SCAN_CMD, 0), (G6_VERIFY_PANEL_CMD, 1),
+    # With an image on the card this reflashes panel 1: for the simulated controller only.
+    pytest.param(G6_PROGRAM_PANEL_CMD, 1, marks=pytest.mark.skipif(
+        os.environ.get("G6_INSTALL_TEST") != "1", reason="opt-in, reflashes panel 1: set G6_INSTALL_TEST=1")),
+], ids=["rescan", "verify", "install"])
+def test_a_long_operation_turns_the_outputs_off(transport, outputs_on, cmd, arg):
+    """A Stop sent during one runs only after it. That they go off before it begins is not seen here:
+    a reply comes only at its end. Verify and install fail when there is no image or no panel."""
+    transport.command(cmd, bytes([arg]), timeout=120.0)
+    assert outputs_on() == (0, 0, 0)
+
+
+@pytest.mark.parametrize("cmd, arg", [(PANEL_INVENTORY_SCAN_CMD, 3), (G6_PROGRAM_PANEL_CMD, 0), (G6_PROGRAM_PANEL_CMD, 255),
+                                      (G6_VERIFY_PANEL_CMD, 0), (G6_VERIFY_PANEL_CMD, 255)])
+def test_a_refused_operation_leaves_the_outputs(transport, outputs_on, cmd, arg):
+    """No such action, no such panel."""
+    before = outputs_on()
+    assert transport.command(cmd, bytes([arg]))[0] == 1
+    assert outputs_on() == before
