@@ -1,5 +1,5 @@
 // The command-line program of arena_sim.cpp, run on the WebAssembly build (Node).
-// Same input, same output: node sim/run-web.js [pattern files] < commands
+// Same input, same output: node sim/run-web.js [--world FILE] [pattern files] < commands
 const fs = require('fs');
 const path = require('path');
 require('./build/arena-sim-wasm.js')().then((m) => {
@@ -8,13 +8,30 @@ require('./build/arena-sim-wasm.js')().then((m) => {
         m.HEAPU8.set(bytes, p);
         return p;
     };
-    for (const f of process.argv.slice(2)) {
+    const setting = (line) => {
+        const p = m.stringToNewUTF8(line);
+        const err = m.UTF8ToString(m._sim_setting(p));
+        m._free(p);
+        return err;
+    };
+    const card = (f) => {
         const b = fs.readFileSync(f);
         const p = put(b);
         const n = m.stringToNewUTF8(path.basename(f));
         m._sim_card_file(n, p, b.length);
         m._free(p);
         m._free(n);
+    };
+    const args = process.argv.slice(2);
+    while (args.length) {
+        const f = args.shift();
+        if (f !== '--world') { card(f); continue; }
+        const world = args.shift();
+        for (const line of fs.readFileSync(world, 'utf8').split('\n')) {
+            const [word, file] = line.split('#')[0].trim().split(/\s+/);
+            const err = word === 'card' && file && file !== 'none' ? (card(path.resolve(path.dirname(world), file)), '') : setting(line);
+            if (err) { console.error(`${world}: ${err}`); process.exit(1); }
+        }
     }
     m._sim_begin();
     const buf = m._malloc(4096);
@@ -27,6 +44,8 @@ require('./build/arena-sim-wasm.js')().then((m) => {
             out.push(`spi ${m._sim_spi_kib()} KiB ${hex(m._sim_spi_hash(), 8)} at ${m._sim_millis()} ms`);
             continue;
         }
+        if (w[0] === 'set') { out.push(setting(line.trim().slice(3)) || 'ok'); continue; }
+        if (w[0] === 'state') { out.push(m.UTF8ToString(m._sim_state())); continue; }
         if (w[0] === 'step') m._sim_step(Number(w[1]) * 1000);
         else {
             const p = put(Uint8Array.from(w, (x) => parseInt(x, 16)));

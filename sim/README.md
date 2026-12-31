@@ -25,24 +25,52 @@ clock stands still for that time. Without `--port`, time is virtual: the same in
     sim/build/arena-sim $P < sim/commands.txt
     node sim/run-web.js $P < sim/commands.txt   # same output
 
+## What is connected: one settings file
+
+`world.txt` says which panels answer, which cables are plugged in, what the inputs read, how much current the arena
+draws and what is on the card. The same lines work in Python, in the tests and in a web page:
+
+    python3 sim/sim_port.py --world sim/world.txt $P -- pytest tests/test_commands.py --transport=serial --port {port} --pat $P
+
+From Python a line can also be sent while the simulator runs, and the panels can be read:
+
+    sim = SimPort('--world', 'sim/world.txt')
+    with sim as port:
+        sim.set('panel 7 absent')
+        sim.state()['panels'][0]['light']
+
+A setting that is refused changes nothing. A second cable on a port adds to the first: "cable dio1 dio2" joins two lines. To move a plug, `unplug` it first.
+
+    node sim/run-web.js --world sim/world.txt $P < sim/commands.txt    # the same settings on the web build
+
+Without a settings file nothing is connected: no panel answers, and the inputs stand still.
+
 | File | What it is |
 |---|---|
 | `arena_sim.cpp` | The stand-ins, the start-up and main loop, the software serial port, the functions both builds offer |
+| `world.txt`, `world.cpp`, `world.h` | The settings file with every setting explained; the panel model, cables and supply behind it |
 | `stub/` | Headers in place of the Teensy core, SD, SPI, Wire, EEPROM and Ethernet libraries |
 | `build.py` | The builds. Copies of two files get five expressions replaced: fixed Teensy addresses, and the reset loop |
 | `sim_port.py` | Starts the program and gives its port to a command, or to a Python `with` block |
-| `test_sim.py` | Tests of the simulator itself, with expected replies: `pytest sim/test_sim.py` |
+| `test_sim.py`, `test_world.py` | Tests of the simulator itself, with expected replies: `pytest sim/test_sim.py sim/test_world.py` |
+| `test-page.js` | Tests of `arena-sim-page.js` on the web build: files byte for byte, faults, state: `node sim/test-page.js` |
 | `run-web.js` | The command-line program on the WebAssembly build |
-| `arena-sim-page.js` | Puts the simulator behind `navigator.serial` for G6 Studio (`?sim=1`) |
+| `arena-sim-page.js` | The names of the older JavaScript simulator (`createController`, its options, its `state`) on this one, for G6 Studio (`?sim=1`) |
+| `old-names-server.js` | The same for the bring-up script, in the place of its `sim_server.js` |
+| `gap-list-2026-12-31.md` | What fails when the older simulator's tests run on this one, and why |
 | `replay_recording.py` | Sends a recorded session with a real controller to the simulator and compares the replies |
 | `commands.txt`, `random_commands.py` | Input to compare the builds |
 
 ## What it cannot do
 
-- **Panels:** none is found, so nothing about panel replies, firmware or light can be tested.
-- **Analog inputs** stand at mid-scale, digital inputs at 0, and the supply current reads 0. The Qwiic bus is empty.
+- **Panels** answer, hold their tables and show frames, but the model is written by hand from the message formats: it
+  is not the panel's firmware. A panel firmware update, frames stored in the panel, and trigger or gate signals are
+  missing. The light is a sum over pixels and range, with no color and no timing.
+- **Supply current** is computed from that light, and with a fixed number of mA for an LED held on in an LED scan.
+  The numbers in `world.txt` are examples, not measurements. The Qwiic bus is empty.
+- **The web page does not read `world.txt`.** `arena-sim-page.js` turns the older simulator's options into the same lines.
 - **SD and SPI take no time.** The simulator cannot prove timing.
-- **USB-C power, CPU load, watchdog and Ethernet** are not modeled. The feature list (0xC2) still names them.
+- **USB-C power** always reports a 5 V, 5 A contract. **CPU load, watchdog and Ethernet** are not modeled. The feature list (0xC2) still names them.
 - **After a reset (0x01) the controller stays silent.** `tests/test_panel_inventory.py` restarts it and cannot run.
 - **Firmware image uploads from the web page** wait inside one call for the rest of the bytes. In the browser nothing
   can arrive while it waits. Pattern uploads in pieces work.
@@ -59,23 +87,34 @@ does the second; its card files come from the recording, so file blocks agree by
 
 | Check | Result |
 |---|---|
-| The firmware's own controller tests, unchanged, through `--port` | 341 passed, 17 failed, 54 skipped (48 files) |
-| `arena-interface` hardware tests (`0cebdae`), unchanged | 18 passed, 3 skipped |
+| The firmware's own controller tests, unchanged, with `world.txt` and the switches for panels and cables on | 360 passed, 15 failed, 37 skipped (48 files) |
+| `arena-interface` hardware tests (`254b8a4`), unchanged, with `world.txt` | 15 passed, 4 skipped |
+| The older simulator's tests: G6 Studio browser check, bring-up | see `gap-list-2026-12-31.md` |
 | G6 Studio in Chrome on the WebAssembly build: connect, play, stop | 7 of 7 |
-| Native, WebAssembly and memory-checked builds on seven command lists | same bytes, no memory error |
-| Replay of four recorded sessions with the real 10-10 (about 25,400 commands) | status differs only for the Qwiic sensor (0xB1) and a panel query (0xDC) |
+| Native, WebAssembly and memory-checked builds on seven command lists, and four with `world.txt` | same bytes, no memory error |
+| Replay of four recorded sessions with the real 10-10 (about 25,400 commands); at `1ffeb9b`, not repeated | status differs only for the Qwiic sensor (0xB1) and a panel query (0xDC) |
 
-The 17 failures: 11 need Ethernet, 3 the CPU load or the watchdog, 2 a panel that answers, 1 a card read that takes
+The switches: `G6_BANK_PANEL=1 G6_BANK_STORE=1 G6_BANK_RANGE=1-10 G6_DIAG_PANEL=1 G6_ID_PANEL=1 G6_ID_ALL=1
+G6_ID_STORE=1 DIO34_LOOPBACK=1`. The 15 failures: 11 need Ethernet, 3 the CPU load or the watchdog, 1 a card read that takes
 time. Not run: `test_panel_inventory.py` (it restarts the controller), `test_bench_tools.py`, `test_arena_port.py`,
 `test_usb_input_soak.py` and the visual tests. In the replay many replies have other contents: counters, times,
 samples, panel and supply data.
 
 What the simulator shows of the firmware itself: when a host stops in the middle of a pattern upload (0x85) and
 another connects within 30 s, the next command is taken as file data. When a host sends many commands without reading,
-replies are lost. Both follow from the firmware's code; neither was tried on a board.
+replies are lost. The firmware session confirmed both on the 10-10 v2 bench controller on 2026-12-31 (its commit `a3edfcb`). The
+number of lost replies differs there: the board loses a few of 100 to 2000, the simulator all that do not fit.
 
 ## Before anything uses it
 
+- Give faults and the controller's state a place in `arena_sim.cpp`. `arena-sim-page.js` reads the serial framing a second
+  time by hand to make faults, and copies the whole memory for each look at the state. It was made to measure the gap to
+  the older simulator, and the reviews showed that it can be wrong when transfers overlap.
+- Take the supply readings from the firmware's own sampling (`src/PowerInput.cpp`). Here they are taken every 1 ms or 40 us,
+  not weighted as in the firmware, and an LED scan does not take the converter from the metronome.
+- Show it when two outputs drive one cable. Now the high one wins.
 - Take the start-up and main-loop order from the firmware, not from a copy.
-- A restart (0x01), and panels that answer, from one settings file.
+- A restart (0x01).
+- Compile the panel's own table and reply code (`bank_store_logic.h`, `diag_logic.h` of the panel repo need no
+  Arduino) in the place of the hand-written model.
 - Correct the feature list (0xC2) for what is not modeled.

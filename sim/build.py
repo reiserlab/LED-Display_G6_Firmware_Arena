@@ -57,7 +57,7 @@ def version_flags():
 
 WEB = ['-sMODULARIZE=1', '-sEXPORT_NAME=createArenaSim', '-sSINGLE_FILE=1', '-sENVIRONMENT=web,node',
        '-sALLOW_MEMORY_GROWTH=1', '-sSTACK_SIZE=1MB', '-sEXPORTED_FUNCTIONS=_malloc,_free',
-       '-sEXPORTED_RUNTIME_METHODS=HEAPU8,stringToNewUTF8']
+       '-sEXPORTED_RUNTIME_METHODS=HEAPU8,stringToNewUTF8,UTF8ToString']
 
 
 def main():
@@ -67,7 +67,7 @@ def main():
     a = ap.parse_args()
     obj = OUT / a.target
     obj.mkdir(parents=True, exist_ok=True)
-    src = [ROOT / 'src' / f'{f}.cpp' for f in FILES] + [ROOT / 'sim/arena_sim.cpp']
+    src = [ROOT / 'src' / f'{f}.cpp' for f in FILES] + [ROOT / 'sim/arena_sim.cpp', ROOT / 'sim/world.cpp']
     for i, p in enumerate(src):
         if p.stem in PATCHES:
             text = p.read_text()

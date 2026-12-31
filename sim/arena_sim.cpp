@@ -10,9 +10,12 @@
 // each clock read, so that the firmware's wait loops end. The same input gives
 // the same bytes in both builds. With --port it follows the computer's clock.
 //
-// Not modeled: panel replies (no panel is found), signals on the analog and digital
-// inputs, supply current, Qwiic devices, CPU load, watchdog, restart, Ethernet, and
-// how long SPI and SD take.
+// What is connected (panels, cables, input levels, supply current, card) comes from one
+// settings file: world.txt shows it, world.cpp reads it. Without one, nothing is.
+//
+// Not modeled: a panel firmware update, a trigger or gate signal at the panels, USB-C
+// power negotiation, Qwiic devices, CPU load, watchdog, restart, Ethernet, and how long
+// SPI and SD take.
 #include "CommandProcessor.h"
 #include "ArenaRows.h"
 #include "DioPair.h"
@@ -21,7 +24,9 @@
 #include "PanelReply.h"
 #include "PowerInput.h"
 #include "QwiicBus.h"
+#include <sstream>
 #include "Telemetry.h"
+#include "world.h"
 #include <EEPROM.h>
 #include <Wire.h>
 #undef volatile   // the inline-assembly macro of stub/Arduino.h ends here
@@ -66,10 +71,20 @@ static uint64_t gptNext() {
 uint32_t simGptCount() { return (uint32_t)((now_us - gpt_start_us) * 24 % (GPT1_OCR1.v + 1)); }
 void attachInterruptVector(IRQ_NUMBER_t irq, void (*f)()) { if (irq == IRQ_GPT1) gpt_isr = f; }
 
-// A conversion ends at once. Both analog inputs stand at mid-scale; the supply
-// current (channel 15) reads 0.
+// A conversion ends at once. An analog input with nothing connected stands at mid-scale.
 volatile uint32_t ADC1_CFG, ADC2_CFG, ADC1_HC0, ADC2_HC0, ADC1_HS = ADC_HS_COCO0, ADC2_HS = ADC_HS_COCO0, ADC1_R0, ADC2_R0;
-static void convert() { ADC1_R0 = 2048; ADC2_R0 = ADC2_HC0 == 15 ? 0 : 2048; }
+static float imonCounts() { return std::min(4095.f, World::supplyMa() / 1000 * 0.492f / 3.3f * 4095); }   // PowerInput.h
+static uint32_t adc(uint32_t channel) {
+  float c = 2048;
+  if (channel == 15) c = imonCounts();
+  else if (channel == 7 || channel == 8) {   // Analog In 1 (D14), Analog In 2 (D15)
+    if (!World::analogSet(channel - 7)) return 2048;
+    c = AC::constants::ai_cal_nominal_zero_counts + World::analogMv(channel - 7) / AC::constants::ai_cal_nominal_mv_per_count;
+  }
+  return (uint32_t)std::max(0.f, std::min(4095.f, c + 0.5f));
+}
+static void convert() { ADC1_R0 = adc(ADC1_HC0 & 0x1F); ADC2_R0 = adc(ADC2_HC0 & 0x1F); }
+uint64_t simNowUs() { return now_us; }
 
 static void finishSpi() {
   while (!spi_done.empty()) {
@@ -152,6 +167,11 @@ void yield() {}
 
 static uint64_t spi_bytes = 0;
 static uint32_t spi_hash = 2166136261u;      // FNV-1a of every byte sent to the panels
+static uint8_t chip_select = 0xFF;           // the panel pair that listens
+void SimSpi::transfer(const SPIClass *bus, const void *tx, void *rx, size_t n) {
+  if (chip_select != 0xFF) World::transfer(bus == &SPI ? 0 : 1, chip_select, (const uint8_t *)tx, (uint8_t *)rx, n);
+  else if (rx) memset(rx, 0, n);
+}
 void SimSpi::sent(const void *data, size_t n) {
   const uint8_t *b = (const uint8_t *)data;
   for (size_t i = 0; i < n; ++i) spi_hash = (spi_hash ^ b[i]) * 16777619u;
@@ -178,21 +198,57 @@ uint32_t simCycles() { return micros() * 600u; }
 uint32_t F_CPU_ACTUAL = 600000000;
 volatile bool g_dbg_on = false;
 
-// An output reads the level last written to it. Nothing drives the inputs: they read 0.
+// An output reads the level last written to it; a Digital IO input what arrives at its
+// connector (world.cpp); every other input 0.
 static uint8_t pin_level[64], pin_mode[64];
-void pinMode(uint8_t p, uint8_t m) { if (p < 64) pin_mode[p] = m; }
-void digitalWrite(uint8_t p, uint8_t v) { if (p < 64) pin_level[p] = v; }
+static const uint8_t kDio[4] = {AC::constants::do1_data_pin, AC::constants::do2_data_pin, AC::dio3_data_pin, AC::dio4_data_pin};
+static const uint8_t kDioDir[4] = {AC::constants::do1_dir_pin, AC::constants::do2_dir_pin, AC::dio34_dir_pin, AC::dio34_dir_pin};
+static struct { void (*fn)() = nullptr; int mode = 0; } edge[4];
+int simDriven(int p) { return pin_mode[kDio[p]] == OUTPUT && pin_level[kDioDir[p]] ? pin_level[kDio[p]] : -1; }
+static int arrives(int p) { return pin_mode[kDio[p]] == OUTPUT || pin_level[kDioDir[p]] ? pin_level[kDio[p]] : World::digitalLevel(p); }
+// Runs the interrupt of each Digital IO input whose level changed.
+static void digitalEdges() {
+  static int last[4] = {0, 0, 0, 0};
+  static bool busy = false;
+  if (busy) return;
+  busy = true;
+  for (int p = 0; p < 4; ++p) {
+    const int v = arrives(p), was = last[p];
+    last[p] = v;
+    if (v == was || !edge[p].fn || pin_mode[kDio[p]] == OUTPUT) continue;
+    if (edge[p].mode == CHANGE || edge[p].mode == (v ? RISING : FALLING)) {
+      const bool outer = in_interrupt;
+      in_interrupt = true;
+      edge[p].fn();
+      in_interrupt = outer;
+    }
+  }
+  busy = false;
+}
+void simDacSet() { digitalEdges(); }
+static bool isDio(uint8_t pin) { for (int p = 0; p < 4; ++p) if (pin == kDio[p] || pin == kDioDir[p]) return true; return false; }
+void pinMode(uint8_t p, uint8_t m) { if (p < 64 && pin_mode[p] != m) { pin_mode[p] = m; if (isDio(p)) digitalEdges(); } }
+void digitalWrite(uint8_t p, uint8_t v) {
+  if (p >= 64 || pin_level[p] == v) return;
+  pin_level[p] = v;
+  if (isDio(p)) { digitalEdges(); return; }
+  for (const auto &set : AC::panel_sets) if (set.cs_pin == p) chip_select = v ? 0xFF : p;
+}
 void digitalWriteFast(uint8_t p, uint8_t v) { digitalWrite(p, v); }
-uint8_t digitalReadFast(uint8_t p) { return p < 64 && pin_mode[p] == OUTPUT ? pin_level[p] : 0; }
+uint8_t digitalReadFast(uint8_t pin) {
+  for (int p = 0; p < 4; ++p) if (pin == kDio[p]) return (uint8_t)arrives(p);
+  return pin < 64 && pin_mode[pin] == OUTPUT ? pin_level[pin] : 0;
+}
 uint8_t digitalRead(uint8_t p) { return digitalReadFast(p); }
-int analogRead(uint8_t) { return 2048; }
+int analogRead(uint8_t p) { return p == 14 || p == 15 ? (int)adc(p - 7) : 2048; }
+float simAnalogOutMv() { return (Wire.code_hi << 8 | Wire.code_lo) * 5000.f / 4095; }
 void analogReadResolution(unsigned) {}
 void analogReadAveraging(unsigned) {}
 void analogWrite(uint8_t, int) {}
 void analogWriteFrequency(uint8_t, float) {}
 void analogWriteResolution(unsigned) {}
-void attachInterrupt(uint8_t, void (*)(), int) {}
-void detachInterrupt(uint8_t) {}
+void attachInterrupt(uint8_t pin, void (*f)(), int mode) { for (int p = 0; p < 4; ++p) if (pin == kDio[p]) { edge[p].fn = f; edge[p].mode = mode; } }
+void detachInterrupt(uint8_t pin) { for (int p = 0; p < 4; ++p) if (pin == kDio[p]) edge[p].fn = nullptr; }
 void arm_dcache_flush(void *, uint32_t) {}
 void arm_dcache_delete(void *, uint32_t) {}
 void arm_dcache_flush_delete(void *, uint32_t) {}
@@ -210,6 +266,7 @@ File SDClass::open(const char *p, int mode) {
   const std::string s = path(p);
   File r;
   r.n = s.substr(s.rfind('/') + 1);
+  if (none) return r;
   if (s == "/" || d.count(s)) {
     r.open_ = r.dir_ = true;
     const std::string pre = s == "/" ? "/" : s + "/";
@@ -229,8 +286,8 @@ File SDClass::open(const char *p, int mode) {
 }
 File File::openNextFile(int) { return k < kids.size() ? SD.open(kids[k++].c_str()) : File(); }
 File SdFs::open(const char *p, int m) { return SD.open(p, m & (O_CREAT | O_WRITE | O_RDWR) ? FILE_WRITE : FILE_READ); }
-bool SDClass::exists(const char *p) { return d.count(path(p)) || f.count(path(p)); }
-bool SDClass::mkdir(const char *p) { d[path(p)] = true; return true; }
+bool SDClass::exists(const char *p) { return !none && (d.count(path(p)) || f.count(path(p))); }
+bool SDClass::mkdir(const char *p) { if (!none) d[path(p)] = true; return !none; }
 bool SDClass::remove(const char *p) { return f.erase(path(p)); }
 bool SDClass::rmdir(const char *p) { return d.erase(path(p)); }
 bool SDClass::rename(const char *a, const char *b) {
@@ -276,14 +333,61 @@ void poll() {} bool done() { return busy_; } uint8_t status() { return status_; 
 const uint8_t *data() { return data_; } uint8_t dataLen() { return 0; } void release() { busy_ = false; }
 }
 
+// The current monitor reads the supply current of world.cpp. The USB-C power controller
+// answers as in a 5 V, 5 A contract; its commands do nothing.
 namespace PowerInput {
+static float slow_ma_ = -1; static uint64_t slow_us_ = 0;
 bool compiledIn() { return true; } bool present() { return true; }
-void imonFast(bool) {} void imonFastService() {} void imonFastTake(uint32_t &n, uint32_t &s) { n = s = 0; }
-float imonCountsToMa(float c) { return c; } void service() {}
+float imonCountsToMa(float c) { return c * 3.3f / 4095 / 0.492f * 1000; }
+// The readings since the last call: one every `period` us while it is on.
+struct Readings {
+  bool on = false; uint64_t last = 0; uint32_t n = 0; double sum = 0; uint16_t low = 0xFFFF, high = 0;
+  void start() { on = true; last = now_us; n = 0; sum = 0; low = 0xFFFF; high = 0; }
+  void take(uint32_t period) {
+    const uint32_t k = on ? (uint32_t)((now_us - last) / period) : 0;
+    if (!k) return;
+    const uint16_t c = (uint16_t)(imonCounts() + 0.5f);
+    last += (uint64_t)k * period; n += k; sum += (double)k * imonCounts();   // the mean is finer than a count
+    low = std::min(low, c); high = std::max(high, c);
+  }
+};
+static Readings fast_, window_;
+static uint64_t window_us_ = 0;                        // the last window() call
+void imonFast(bool on) { fast_.start(); fast_.on = on; }
+void imonFastService() { fast_.take(40); }             // about 25 kHz
+void imonFastTake(uint32_t &n, uint32_t &sum) { fast_.take(40); n = fast_.n; sum = (uint32_t)(fast_.sum + 0.5); fast_.n = 0; fast_.sum = 0; }
+uint8_t window(uint8_t *o) {                           // 1 kHz for 2 s after a call
+  window_.take(1000);
+  if (!window_.on) window_.start();
+  const uint32_t n = window_.n, sum = (uint32_t)(window_.sum + 0.5);
+  const uint16_t low = n ? window_.low : 0, high = window_.high;
+  memcpy(o, &n, 4); memcpy(o + 4, &sum, 4); memcpy(o + 8, &low, 2); memcpy(o + 10, &high, 2);
+  window_.n = 0; window_.sum = 0; window_.low = 0xFFFF; window_.high = 0;
+  window_us_ = now_us;
+  return 12;
+}
+void service() {                                       // a reading every 100 ms, filtered 1/4
+  window_.take(1000);
+  if (now_us - window_us_ >= 2000000) window_.on = false;
+  if (slow_ma_ >= 0 && now_us - slow_us_ < 100000) return;
+  slow_us_ = now_us;
+  slow_ma_ = slow_ma_ < 0 ? World::supplyMa() : slow_ma_ + (World::supplyMa() - slow_ma_) / 4;
+}
 const char *pdStart(uint16_t) { return nullptr; } const char *pdStop(bool) { return nullptr; }
 const char *pdRequest(uint8_t, uint16_t) { return nullptr; } const char *pdHardReset() { return nullptr; }
-uint8_t status(uint8_t *o) { memset(o, 0, 24); o[0] = kStatusVersion; return 24; }
-uint8_t window(uint8_t *) { return 0; } uint8_t registers(uint8_t *) { return 0; } uint8_t traceDump(uint8_t *) { return 0; }
+uint8_t status(uint8_t *o) {
+  memset(o, 0, 28);
+  if (slow_ma_ < 0) service();
+  const float ma = std::min(slow_ma_, 6000.f);         // the range of the current monitor
+  auto u16 = [o](int at, uint32_t v) { o[at] = (uint8_t)v; o[at + 1] = (uint8_t)(v >> 8); };
+  o[0] = kStatusVersion; o[1] = kFlagChip | kFlagPg | kFlagImon | kFlagVbusOk | kFlagContract | kFlagPdOn | kFlagCaps;
+  o[2] = kPdContract; o[3] = 1; o[4] = 3; o[5] = 0x91;
+  u16(6, (uint32_t)(ma / 1000 * 0.492f / 3.3f * 4095 * 16)); u16(8, (uint32_t)(ma + 0.5f));
+  u16(10, 5000); u16(12, 5000); o[14] = o[15] = 1; o[16] = 12; o[23] = 0x61;
+  const uint32_t offer = 0x000191F4; memcpy(o + 24, &offer, 4);   // 5 V, 5 A
+  return 28;
+}
+uint8_t registers(uint8_t *) { return 0; } uint8_t traceDump(uint8_t *) { return 0; }
 }
 
 // ---- the controller, started and looped as in src/main.cpp ----------------------
@@ -310,6 +414,7 @@ static void loopOnce() {
   arena->serial.serviceUsb();
   arena->cmd.processCommand();
   arena->cmd.serviceDisplay();
+  PowerInput::service();
   arena->cmd.serviceAnalogIn();
   DioPair::service();
   PanelReply::service();
@@ -330,6 +435,35 @@ API void sim_card_file(const char *name, const uint8_t *bytes, uint32_t n) {
   SD.d["/patterns"] = true;
   SD.f["/patterns/" + std::string(name)] = std::make_shared<Blob>(bytes, bytes + n);
 }
+void simCardWrite(const char *name, const std::string &b) {
+  const std::string s = path(name);
+  SD.d[s.substr(0, s.rfind('/'))] = true;
+  SD.f[s] = std::make_shared<Blob>(b.begin(), b.end());
+}
+// One line of a settings file (world.txt). Returns "" or what is wrong. `rows` and the
+// files of the card belong before sim_begin(); the rest also works later.
+API const char *sim_setting(const char *line) {
+  static std::string err;
+  std::istringstream is(std::string(line).substr(0, std::string(line).find('#')));
+  std::string word; int n = 0;
+  is >> word;
+  if (word == "rows") {
+    std::string rest;
+    const bool ok = is >> n && n > 0 && n < 256 && !(is >> rest);
+    const char *e = arena ? "set it before the start" : ok ? ArenaRows::store((uint8_t)n) : "one number is needed";
+    err = e ? std::string("rows: ") + e : "";
+  } else if (word == "card") {               // `card FILE` is read by settingsFile()
+    std::string what, rest;
+    err = arena ? "card: set it before the start" : is >> what && what == "none" && !(is >> rest) ? "" : "card: only \"none\" here";
+    if (err.empty()) SD.none = true;
+  } else {
+    err = World::set(line);
+    if (arena && err.empty()) digitalEdges();
+  }
+  return err.c_str();
+}
+// The panels and connections as they are now, as JSON.
+API const char *sim_state() { static std::string s; s = World::json(); return s.c_str(); }
 API void sim_begin() {
   if (arena) return;
   for (auto &p : digital_pin_to_info_PGM) p.pad = &pad_;
@@ -363,6 +497,7 @@ API uint32_t sim_pending() { return (uint32_t)Serial.tx.size(); }
 API uint32_t sim_spi_kib() { return (uint32_t)(spi_bytes >> 10); }
 API uint32_t sim_spi_hash() { return spi_hash; }
 API uint32_t sim_millis() { return (uint32_t)(now_us / 1000); }
+API double sim_us() { return (double)now_us; }
 
 #ifdef __EMSCRIPTEN__
 void simUsbPoll() {}
@@ -372,7 +507,6 @@ int simUsbRoom() { return 4096; }
 #include <fstream>
 #include <iostream>
 #include <iterator>
-#include <sstream>
 #include <sys/select.h>
 #include <termios.h>
 #include <unistd.h>
@@ -429,31 +563,62 @@ static int servePort() {
     fd_set out;                              // replies that the host has not taken yet
     FD_ZERO(&out); if (!Serial.tx.empty()) FD_SET(pty, &out);
     timeval wait = {0, Serial.rx.empty() && realUs() < now_us + 100 ? 50 : 0};   // us
-    char c;
-    if (::select(pty + 1, &in, &out, nullptr, &wait) > 0 && FD_ISSET(0, &in) && ::read(0, &c, 1) <= 0) {
+    // The standard input takes settings while the controller runs, one a line, and "state".
+    static std::string line;
+    char c = 0;
+    const bool ready = ::select(pty + 1, &in, &out, nullptr, &wait) > 0 && FD_ISSET(0, &in);
+    const bool ended = ready && ::read(0, &c, 1) <= 0;
+    if (ready && !ended && c != '\n') line += c;
+    else if (ready && !ended) {
+      const std::string e = line == "state" ? sim_state() : sim_setting(line.c_str());
+      std::printf("%s\n", e.empty() ? "ok" : e.c_str());
+      std::fflush(stdout);
+      line.clear();
+    }
+    if (ended) {
       if (dropped_us > 100000) std::fprintf(stderr, "arena-sim: held up by the computer, its clock stood still for %u ms in all\n", (unsigned)(dropped_us / 1000));
       return 0;
     }
   }
 }
 
-// arena-sim [--port] [--rows N] [pattern files for the card]
-// Without --port, each line of the standard input: hex bytes, or "step <ms>", or
-// "spi"; "#" starts a comment.
+static bool cardFile(const std::string &p) {
+  std::ifstream f(p, std::ios::binary);
+  if (!f) { std::fprintf(stderr, "cannot read %s\n", p.c_str()); return false; }
+  std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)), {});
+  sim_card_file(p.substr(p.rfind('/') + 1).c_str(), b.data(), (uint32_t)b.size());
+  return true;
+}
+static bool setting(const std::string &line, const std::string &from) {
+  const char *e = sim_setting(line.c_str());
+  if (*e) std::fprintf(stderr, "%s: %s\n", from.c_str(), e);
+  return !*e;
+}
+// A settings file. `card FILE` puts a pattern on the card; the path is relative to this file.
+static bool settingsFile(const std::string &p) {
+  std::ifstream f(p);
+  if (!f) { std::fprintf(stderr, "cannot read %s\n", p.c_str()); return false; }
+  const std::string dir = p.find('/') == std::string::npos ? "" : p.substr(0, p.rfind('/') + 1);
+  for (std::string line; std::getline(f, line);) {
+    std::istringstream is(line.substr(0, line.find('#')));
+    std::string word, file;
+    if (is >> word && word == "card" && is >> file && file != "none") { if (!cardFile(file[0] == '/' ? file : dir + file)) return false; }
+    else if (!setting(line, p)) return false;
+  }
+  return true;
+}
+
+// arena-sim [--port] [--world FILE] [--rows N] [pattern files for the card]
+// Without --port, each line of the standard input: hex bytes, or "step <ms>", "spi",
+// "state", or "set <setting>"; "#" starts a comment.
 int main(int argc, char **argv) {
   bool port = false;
   for (int i = 1; i < argc; ++i) {
     const std::string p = argv[i];
-    if (p == "--port") { port = true; continue; }
-    if (p == "--rows" && i + 1 < argc) {   // the stored setting of 0xD3
-      if (const char *e = ArenaRows::store(std::strlen(argv[i + 1]) != 1 ? 0 : (uint8_t)(argv[i + 1][0] - '0'))) { std::fprintf(stderr, "--rows: %s\n", e); return 1; }
-      ++i;
-      continue;
-    }
-    std::ifstream f(p, std::ios::binary);
-    if (!f) { std::fprintf(stderr, "cannot read %s\n", p.c_str()); return 1; }
-    std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)), {});
-    sim_card_file(p.substr(p.rfind('/') + 1).c_str(), b.data(), (uint32_t)b.size());
+    if (p == "--port") port = true;
+    else if (p == "--world" && i + 1 < argc) { if (!settingsFile(argv[++i])) return 1; }
+    else if (p == "--rows" && i + 1 < argc) { if (!setting(std::string("rows ") + argv[++i], "--rows")) return 1; }
+    else if (!cardFile(p)) return 1;
   }
   if (port) return servePort();
   sim_begin();
@@ -462,6 +627,8 @@ int main(int argc, char **argv) {
     std::istringstream is(line.substr(0, line.find('#')));
     std::string w;
     if (!(is >> w)) continue;
+    if (w == "set") { std::getline(is, w); const char *e = sim_setting(w.c_str()); std::printf("%s\n", *e ? e : "ok"); std::fflush(stdout); continue; }
+    if (w == "state") { std::printf("%s\n", sim_state()); std::fflush(stdout); continue; }
     if (w == "step") { uint32_t ms = 0; is >> ms; sim_step(ms * 1000); }
     else if (w == "spi") { std::printf("spi %u KiB %08x at %u ms\n", sim_spi_kib(), sim_spi_hash(), sim_millis()); continue; }
     else {
