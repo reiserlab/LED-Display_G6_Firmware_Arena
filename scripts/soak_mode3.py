@@ -326,7 +326,8 @@ class SerialLink:
         if ser is None:
             raise OSError("port not open")
         t0 = time.monotonic()
-        message = host_link.build_frame(cmd, params)
+        number = host_link.next_request()
+        message = host_link.encode_frame(number, cmd, params)
         ser.write(message)
         ser.flush()
         stale = 0
@@ -336,7 +337,7 @@ class SerialLink:
             for request, echo, body in frames:
                 if request == 0:
                     diag.append(body.decode("ascii", "replace").strip())
-                elif request == message[3] and echo == cmd and body:
+                elif request == number and echo == cmd and body:
                     return Reply(body[0], echo, body[1:], (time.monotonic() - t0) * 1000.0, stale, diag)
                 else:
                     stale += 1

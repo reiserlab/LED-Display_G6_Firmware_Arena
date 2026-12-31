@@ -102,6 +102,19 @@ int main() {
     disk.files["/patterns/b.pat.upload-old"] = disk.files["/patterns/b.pat"]; disk.files.erase("/patterns/b.pat");
     CHECK(send(c.up, 2, kNew) == 0 && holds("/patterns/b.pat", kNew) && !leftovers());
   }
+  context = "a commit sent again, and a repeated chunk with other bytes";
+  {
+    fresh_card(); Controller c; uint32_t crc = 0;
+    CHECK(c.up.commit(crc) == CE_NO_UPLOAD);
+    CHECK(send(c.up, 2, kNew) == 0 && c.up.commit(crc) == 0 && crc == crc_of(kNew) && holds("/patterns/b.pat", kNew));
+    CHECK(c.up.chunk(0, kNew.data(), 10) == CE_NO_UPLOAD);
+    c.up.cancel(); CHECK(c.up.commit(crc) == CE_NO_UPLOAD);
+    CHECK(send(c.up, 2, kOld) == 0 && c.up.begin(2, 300, crc_of(kOther)) == 0);
+    CHECK(c.up.chunk(0, kOther.data(), 300) == 0 && c.up.chunk(0, kOld.data(), 300) == 0 && c.up.nextOffset() == 300);
+    CHECK(c.up.commit(crc) == 0 && holds("/patterns/b.pat", kOther));
+    CHECK(c.up.begin(2, 300, crc_of(kNew)) == 0 && c.up.commit(crc) == CE_FRAME_CRC && c.up.commit(crc) == CE_NO_UPLOAD);
+    CHECK(c.up.begin(9, 300, 0) == 1 && c.up.commit(crc) == CE_NO_UPLOAD);
+  }
   context = "a file of the user's with a similar name stays";
   { fresh_card(); put("/patterns/b.pat.old", kOther); Controller c; CHECK(holds("/patterns/b.pat.old", kOther)); }
   if (failures == 0) std::printf("ok %d cuts %d faults\n", cuts, faults);

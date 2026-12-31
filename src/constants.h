@@ -698,7 +698,8 @@ enum ControllerError : uint8_t {
   CE_OLD_PATTERN          = 12,  // a frame holds a range byte above G6::range_max: a pattern file written
                                  // for the retired duty byte (rewrite it, or start the trial with a range)
   CE_NO_UPLOAD            = 13,  // 0x89 / 0x8B: no upload is open (begin again)
-  CE_LIST_CHANGED         = 14,  // 0x8B: the pattern list changed since the upload began, the target index may name another file
+                                 // 14 is not used (a state of the link of 2026-12-31 had it)
+  CE_UPLOAD_OPEN          = 15,  // refused, nothing changed: while an upload is open only Stop, 0x87-0x8D and reads run
 };
 
 // -----------------------------------------------------------------------------

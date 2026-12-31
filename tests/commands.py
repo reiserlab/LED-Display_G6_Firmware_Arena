@@ -58,7 +58,7 @@ SET_DIO34_PWM_CMD           = 0x92   # [04 92 ch duty16] / [05 92 period_us32] /
 GET_DIO34_CMD               = 0xAF   # [01 AF] returns [flags (bit0 present, bit1 edges being recorded), mode, edges, level3, level4, overflow_episodes u16 LE]
 SET_POWER_INPUT_CMD         = 0x9A   # PROVISIONAL: [02 9A 00] PD off | [02 9A 01] / [04 9A 01 ma] PD on | [05 9A 02 pos ma] request | [03 9A 03 A5] hard reset
 GET_POWER_INPUT_CMD         = 0x9B   # PROVISIONAL (LAB-365, src/PowerInput.h): [01 9B] power-input status record; [02 9B 01] raw FUSB302 registers
-GET_LINK_COUNTERS_CMD       = 0x9C   # reply: version 1 and six u32 counters of the host link (tests/test_host_link.py)
+GET_LINK_COUNTERS_CMD       = 0x9C   # reply: version 2 and seven u32 counters of the host link (tests/test_host_link.py)
 SET_DIO_ROLE_CMD            = 0xAC   # [03 AC port role] 0=off 1=in_trigger 2=out_programmable 3=out_debug_framescan
 GET_DIO_ROLE_CMD            = 0xAD   # [01 AD] returns [role1, level1, role2, level2]
 GET_I2C_SCAN_CMD            = 0xB0   # [01 B0] Qwiic (Wire1) bus scan; returns [count, addr...] 7-bit addresses that ACKed

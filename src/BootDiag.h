@@ -7,13 +7,17 @@
 // Debug text (DEBUG_SERIAL builds). It shares the USB port with the replies,
 // so each line is a frame of its own: request number 0, kind kKindDebugText
 // (FrameLink.h). Nothing here ever waits: a line that the USB buffers cannot
-// take whole is dropped.
+// take whole is dropped, and so is one that comes while a reply is sent in part.
 #ifdef DEBUG_SERIAL
+inline bool debug_text_hold = false;   // set by SerialManager::flushResponses()
+
 inline void debugTextFrame(uint8_t *frame, size_t text_len) {
   while (text_len > 0 && (frame[FrameLink::kBodyAt + text_len - 1] == '\n' ||
                           frame[FrameLink::kBodyAt + text_len - 1] == '\r')) --text_len;
-  const size_t n = FrameLink::seal(frame, 0, FrameLink::kKindDebugText, text_len);
-  if (Serial.availableForWrite() >= (int)n) Serial.write(frame, n);
+  uint8_t out[2 * (1 + AC::constants::debug_text_byte_count_max + FrameLink::kOverhead)];
+  size_t at = 0;
+  const size_t n = FrameLink::escape(frame, FrameLink::seal(frame, 0, FrameLink::kKindDebugText, text_len), at, out, sizeof(out));
+  if (!debug_text_hold && Serial.availableForWrite() >= (int)n) Serial.write(out, n);
 }
 
 // DebugLines: the Print of the start-up report and of the panel tables, one

@@ -23,9 +23,9 @@ struct ParsedCommand {
 // "Host link") on the Teensy's USB Serial port.
 //
 // One command and one reply at a time. The next command is handed over only
-// when the reply before it has been written to USB: no reply is ever lost to
-// the next one, and a host that writes without reading is stopped, its Stop
-// included.
+// when the reply before it has been written to USB, so no reply overwrites
+// another. A reply that USB has not taken whole after reply_wait_ms is
+// dropped: a host that writes without reading still gets its Stop.
 class SerialManager : public MessageSource {
  public:
   void begin();
@@ -60,20 +60,25 @@ class SerialManager : public MessageSource {
   uint32_t framesRun() const   { return frames_run_; }
   uint32_t refused() const     { return refused_; }
   uint32_t repliesSent() const { return replies_sent_; }
+  uint32_t repliesDropped() const { return replies_dropped_; }
   const FrameLink::Counters &rxCounters() const { return frames_.counters; }
 
  private:
   // The 23 and 14 bytes in front put the data of an upload chunk (frame + 9)
   // and of a block read (frame + 18) on a 32-byte boundary: SdFat copies
   // sector by sector when the address is not word-aligned.
-  static constexpr size_t RX_BUF_SIZE   = AC::constants::command_byte_count_max + FrameLink::kOverhead;   // and one more, see FrameLink::Parser
+  static constexpr size_t RX_BUF_SIZE   = AC::constants::command_byte_count_max + FrameLink::kOverhead;
   static constexpr size_t RESP_BUF_SIZE = AC::constants::reply_payload_byte_count_max + 2 + FrameLink::kOverhead;
-  alignas(32) uint8_t rx_mem_[23 + RX_BUF_SIZE + 1];
+  alignas(32) uint8_t rx_mem_[23 + RX_BUF_SIZE];
   alignas(32) uint8_t resp_mem_[14 + RESP_BUF_SIZE];
   uint8_t *const resp_buf_ = resp_mem_ + 14;
-  size_t         resp_len_ = 0;
+  size_t         resp_len_ = 0;   // 0 = no reply waits
+  size_t         resp_at_  = 0;   // how much of it USB has
 
-  FrameLink::Parser frames_{rx_mem_ + 23, RX_BUF_SIZE, AC::constants::command_byte_count_max};
+  FrameLink::Parser frames_{rx_mem_ + 23, AC::constants::command_byte_count_max};
+  uint8_t  usb_in_[1024];         // received, not yet parsed: usb_in_[usb_at_ ... usb_len_)
+  size_t   usb_len_       = 0;
+  size_t   usb_at_        = 0;
   ParsedCommand parsed_cmd_ = {};
   bool     cmd_ready_     = false;
   uint8_t  cmd_request_   = 0;
@@ -81,6 +86,11 @@ class SerialManager : public MessageSource {
   uint32_t frames_run_    = 0;
   uint32_t refused_       = 0;
   uint32_t replies_sent_  = 0;
+  uint32_t replies_dropped_ = 0;
+
+  static constexpr uint32_t reply_wait_ms = 1000;
+  uint32_t resp_ms_       = 0;       // when the reply was made
+  bool     usb_full_      = false;   // a reply was dropped and USB has taken nothing since: the next one does not wait
 
   // Input that was no frame leaves a telemetry record (STATE telemetry, code
   // 0xED, arg = bytes dropped, up to 65535), at most one per interval.
@@ -88,5 +98,5 @@ class SerialManager : public MessageSource {
   uint32_t dropped_recorded_ = 0;
   uint32_t drop_record_ms_   = 0;
 
-  bool accept(const FrameLink::Frame &f);
+  bool acceptFrame();
 };
