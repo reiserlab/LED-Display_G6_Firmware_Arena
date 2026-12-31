@@ -2,15 +2,17 @@
 // stand-ins for the hardware. TRIAL (LAB-399), not a finished simulator.
 //
 // One source, two builds (sim/build.py):
-//   native  a program: hex commands on stdin, replies on stdout
+//   native  a program: hex commands on stdin, replies on stdout; with --port, a
+//           software serial port (pseudo-terminal) for Python programs
 //   web     a WebAssembly module with the functions at the end of this file
 //
 // Time is virtual. It moves only when the host calls sim_step(), plus 1 us for
 // each clock read, so that the firmware's wait loops end. The same input gives
-// the same bytes in both builds.
+// the same bytes in both builds. With --port it follows the computer's clock.
 //
-// Not modeled: panel replies (no panel is found), analog and digital inputs,
-// supply current, Qwiic, watchdog, Ethernet, and how long SPI and SD take.
+// Not modeled: panel replies (no panel is found), signals on the analog and digital
+// inputs, supply current, Qwiic devices, CPU load, watchdog, restart, Ethernet, and
+// how long SPI and SD take.
 #include "CommandProcessor.h"
 #include "ArenaRows.h"
 #include "DioPair.h"
@@ -34,11 +36,40 @@
 // ---- virtual clock, metronome tick, SPI completion ----------------------------
 
 static uint64_t now_us = 0;
-static uint64_t next_tick_us = 0;
-static uint32_t ticks = 0;
-static bool     metronome_on = false;
 static bool     in_interrupt = false;
 static std::vector<EventResponder *> spi_done;
+static std::vector<IntervalTimer *> timers;
+
+bool IntervalTimer::begin(void (*f)(), double us) {
+  if (std::find(timers.begin(), timers.end(), this) == timers.end()) timers.push_back(this);
+  fn = f; period_us = us; next_us = now_us + us;
+  return true;
+}
+
+// The PWM timer (GPT1): 24 counts per microsecond, restarts after GPT1_OCR1.
+GptStatus GPT1_SR; GptCompare GPT1_OCR1;
+volatile uint32_t GPT1_CR, GPT1_IR, GPT1_PR, GPT1_OCR2, GPT1_OCR3, CCM_CCGR1;
+static uint64_t gpt_start_us = 0, gpt_last_us = 0;   // the count's start, the last interrupt
+static void (*gpt_isr)() = nullptr;
+void GptCompare::operator=(uint32_t x) { v = x; gpt_start_us = gpt_last_us = now_us; }
+static uint64_t gptPeriod() { return (GPT1_OCR1.v + 1) / 24; }   // the firmware sets whole microseconds
+// Time of the first interrupt after the last one: a restart, or a compare that is switched on.
+static uint64_t gptNext() {
+  const uint64_t period = gptPeriod(), base = gpt_start_us + (gpt_last_us - gpt_start_us) / period * period;
+  uint64_t best = base + period;
+  for (uint32_t c : {GPT1_IR & GPT_IR_OF2IE ? GPT1_OCR2 : 0u, GPT1_IR & GPT_IR_OF3IE ? GPT1_OCR3 : 0u}) {
+    const uint64_t t = base + (c + 23) / 24;
+    if (c && t > gpt_last_us) best = std::min(best, t);
+  }
+  return best;
+}
+uint32_t simGptCount() { return (uint32_t)((now_us - gpt_start_us) * 24 % (GPT1_OCR1.v + 1)); }
+void attachInterruptVector(IRQ_NUMBER_t irq, void (*f)()) { if (irq == IRQ_GPT1) gpt_isr = f; }
+
+// A conversion ends at once. Both analog inputs stand at mid-scale; the supply
+// current (channel 15) reads 0.
+volatile uint32_t ADC1_CFG, ADC2_CFG, ADC1_HC0, ADC2_HC0, ADC1_HS = ADC_HS_COCO0, ADC2_HS = ADC_HS_COCO0, ADC1_R0, ADC2_R0;
+static void convert() { ADC1_R0 = 2048; ADC2_R0 = ADC2_HC0 == 15 ? 0 : 2048; }
 
 static void finishSpi() {
   while (!spi_done.empty()) {
@@ -52,27 +83,70 @@ static void advance(uint64_t us) {
   const uint64_t end = now_us + us;
   if (in_interrupt) { return; }              // time stands still inside an interrupt
   in_interrupt = true;
+  convert();
   finishSpi();
-  constexpr uint64_t period = 1000000u / Metronome::kHz;
-  while (metronome_on && next_tick_us <= end) {
-    now_us = next_tick_us;
-    next_tick_us += period;
-    ++ticks;
-    SpiManager::metroTick();
+  for (;;) {
+    // The next interrupt that is due: one of the timers, or the PWM timer.
+    IntervalTimer *t = nullptr;
+    for (IntervalTimer *x : timers) if (x->fn && x->next_us <= end && (!t || x->next_us < t->next_us)) t = x;
+    const bool pwm_on = gpt_isr && (GPT1_CR & GPT_CR_EN);
+    const uint64_t pwm_us = pwm_on ? gptNext() : 0;
+    const bool pwm = pwm_on && pwm_us <= end && (!t || pwm_us <= t->next_us);
+    if (pwm) {
+      now_us = std::max(now_us, pwm_us);
+      gpt_last_us = pwm_us;
+      if ((pwm_us - gpt_start_us) % gptPeriod() == 0) GPT1_SR.v |= GPT_SR_OF1;
+      gpt_isr();
+    } else if (t) {
+      now_us = std::max(now_us, (uint64_t)t->next_us);
+      t->next_us += t->period_us;
+      convert();
+      t->fn();
+    } else break;
     finishSpi();                             // a transfer takes no time
   }
   now_us = end;
   in_interrupt = false;
 }
 
+#ifdef __EMSCRIPTEN__
+static uint64_t sinceRead() { return 1; }
+static void keepPace() {}
+#else
+#include <chrono>
+#include <thread>
+static bool live = false;                    // --port
+static uint64_t dropped_us = 0;
+static uint64_t realUs() {                   // the computer's clock, counted from the controller's
+  static const auto t0 = std::chrono::steady_clock::now();
+  static const uint64_t us0 = now_us;
+  return us0 + std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count() - dropped_us;
+}
+static uint64_t sinceRead() {
+  if (!live) return 1;
+  // At most 20 us at a time: after a short hold-up of this program, the main loop and the
+  // interrupts catch up together. A longer one (over 5 ms behind) is dropped: the
+  // controller's clock then stood still. It must not race, or a timed trial ends early.
+  const uint64_t t = realUs();
+  if (t > now_us + 5000) dropped_us += t - now_us - 5000;
+  return t > now_us ? std::min<uint64_t>(t - now_us, 20) : 0;
+}
+// After a delay of the firmware: wait until the computer's clock is there too.
+static void keepPace() {
+  if (!live || in_interrupt) return;
+  const uint64_t t = realUs();
+  if (now_us > t + 200) std::this_thread::sleep_for(std::chrono::microseconds(now_us - t));
+}
+#endif
+
 extern "C" {
-uint32_t micros() { advance(1); return (uint32_t)now_us; }
-uint32_t millis() { advance(1); return (uint32_t)(now_us / 1000); }
+uint32_t micros() { advance(sinceRead()); return (uint32_t)now_us; }
+uint32_t millis() { advance(sinceRead()); return (uint32_t)(now_us / 1000); }
 char *__brkval = nullptr;
 int usb_serial_read(void *b, uint32_t n) { return (int)Serial.readBytes((char *)b, n); }
 }
-void delay(uint32_t ms) { advance(ms * 1000ull); }
-void delayMicroseconds(uint32_t us) { advance(us); }
+void delay(uint32_t ms) { advance(ms * 1000ull); keepPace(); }
+void delayMicroseconds(uint32_t us) { advance(us); keepPace(); }
 void delayNanoseconds(uint32_t) {}
 void yield() {}
 
@@ -89,7 +163,7 @@ void SimSpi::complete(EventResponder *e) {
   if (in_interrupt) spi_done.push_back(e); else e->triggerEvent();
 }
 
-// ---- pins, ADC, EEPROM, buses: present, and do nothing --------------------------
+// ---- pins, ADC, EEPROM, buses ----------------------------------------------------
 
 EEPROMClass EEPROM;
 SDClass SD;
@@ -98,15 +172,19 @@ TwoWire Wire, Wire1, Wire2;
 SPIClass SPI, SPI1, SPI2;
 static volatile uint32_t pad_;
 PinInfo digital_pin_to_info_PGM[64];
-volatile uint32_t SCB_AIRCR, ARM_DWT_CYCCNT;
+volatile uint32_t SCB_AIRCR;
+extern "C" const uint8_t pin_to_channel[42] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 8};   // D14, D15
+uint32_t simCycles() { return micros() * 600u; }
 uint32_t F_CPU_ACTUAL = 600000000;
 volatile bool g_dbg_on = false;
 
-void pinMode(uint8_t, uint8_t) {}
-void digitalWrite(uint8_t, uint8_t) {}
-uint8_t digitalRead(uint8_t) { return 0; }
-void digitalWriteFast(uint8_t, uint8_t) {}
-uint8_t digitalReadFast(uint8_t) { return 0; }
+// An output reads the level last written to it. Nothing drives the inputs: they read 0.
+static uint8_t pin_level[64], pin_mode[64];
+void pinMode(uint8_t p, uint8_t m) { if (p < 64) pin_mode[p] = m; }
+void digitalWrite(uint8_t p, uint8_t v) { if (p < 64) pin_level[p] = v; }
+void digitalWriteFast(uint8_t p, uint8_t v) { digitalWrite(p, v); }
+uint8_t digitalReadFast(uint8_t p) { return p < 64 && pin_mode[p] == OUTPUT ? pin_level[p] : 0; }
+uint8_t digitalRead(uint8_t p) { return digitalReadFast(p); }
 int analogRead(uint8_t) { return 2048; }
 void analogReadResolution(unsigned) {}
 void analogReadAveraging(unsigned) {}
@@ -168,11 +246,11 @@ bool SDClass::rename(const char *a, const char *b) {
 
 namespace Health {
 Stats stats; Load load;
-void mark(uint8_t, uint8_t) {} void clear() {}
+void mark(uint8_t, uint8_t) {} void clear() {} void wrapPitVector() {}
 uint8_t isrEnter(uint8_t) { return 0; } void isrExit(uint8_t) {}
 uint8_t slowOp() { return 0; } uint32_t slowUs() { return 0; }
 uint8_t isrLast() { return 0; } uint32_t isrCount() { return 0; }
-void watchdogKick() {} bool watchdogSetEnabled(bool) { return true; }
+void watchdogKick() { DioPair::checkHostTimeout(); } bool watchdogSetEnabled(bool) { return true; }
 bool watchdogSuspend() { return true; } bool watchdogResume() { return true; } void watchdogStarve(bool) {}
 uint8_t watchdogFlags() { return 0; } uint32_t watchdogCsAtBoot() { return 0; } uint32_t watchdogCsNow() { return 0; }
 uint32_t watchdogTickHz() { return 128; } uint32_t watchdogTovalNow() { return 0; } uint8_t watchdogVerify() { return 0; }
@@ -180,40 +258,22 @@ uint16_t watchdogCntBeforeMax() { return 0; } uint16_t watchdogCntAfterMin() { r
 uint16_t watchdogCntAfterMax() { return 0; } uint16_t watchdogCntNow() { return 0; }
 }
 
-namespace Metronome {
-bool begin() { metronome_on = true; next_tick_us = now_us; return true; }
-bool running() { return metronome_on; }
-void pairDone() {} void busBusy(bool) {}
-static bool paused_ = false;
-void adcPause() { paused_ = true; } void adcResume() { paused_ = false; } bool adcPaused() { return paused_; }
-bool readInputDirect(uint8_t, uint16_t &c) { c = 2048; return true; }
-bool supplySampled() { return false; } void supplyHold(bool) {}
-bool latestSupply(uint16_t &, uint32_t *, uint8_t *) { return false; }
-Stats stats() { Stats s{}; s.ticks = ticks; return s; }
-uint32_t tickCount() { return ticks; }
-void clearCounters() {}
-uint32_t readSamples(uint32_t &first, uint32_t, MsAvg::Sample *, uint32_t &next) { first = next = 0; return 0; }
-}
-
-namespace DioPair {
-static uint8_t mode_ = 0, edges_ = 0;
-bool present() { return true; } void begin() {}
-const char *configure(uint8_t m, uint8_t e) { mode_ = m; edges_ = e; return nullptr; }
-uint8_t mode() { return mode_; } uint8_t edges() { return edges_; } uint8_t level(uint8_t) { return 0; }
-uint16_t overflowEpisodes() { return 0; }
-const char *setOutput(uint8_t, bool) { return nullptr; }
-PwmState pwm() { return PwmState{1000, {0, 0}, false, 0, 10, false, 0}; }
-void outputsOff() {} const char *setPwm(bool, uint8_t, uint16_t, bool, uint32_t) { return nullptr; }
-void setPwmTimeout(uint8_t) {} void hostActivity() {}
-}
-
+// An empty Qwiic bus: a scan finds nothing, and no address answers.
 namespace QwiicBus {
-static uint8_t data_[4];
-void begin(uint32_t) {} bool busy() { return false; }
-bool startTransfer(uint8_t, const uint8_t *, uint8_t, uint8_t) { return true; }
-bool startScan(uint8_t, uint8_t, uint32_t) { return true; }
-void poll() {} bool done() { return true; } uint8_t status() { return 0; }
-const uint8_t *data() { return data_; } uint8_t dataLen() { return 0; } void release() {}
+static bool busy_ = false; static uint8_t status_ = 0, data_[1];
+void begin(uint32_t) {} bool busy() { return busy_; }
+bool startTransfer(uint8_t addr, const uint8_t *, uint8_t wlen, uint8_t rlen) {
+  if (busy_ || addr > 0x7F || wlen > kWriteMax || rlen > kReadMax) return false;
+  status_ = kNack;
+  return busy_ = true;
+}
+bool startScan(uint8_t lo, uint8_t hi, uint32_t) {
+  if (busy_ || lo > hi || hi > 0x7F || hi - lo + 1 > kReadMax) return false;
+  status_ = kOk;
+  return busy_ = true;
+}
+void poll() {} bool done() { return busy_; } uint8_t status() { return status_; }
+const uint8_t *data() { return data_; } uint8_t dataLen() { return 0; } void release() { busy_ = false; }
 }
 
 namespace PowerInput {
@@ -237,12 +297,21 @@ static Controller *arena = nullptr;
 bool sim_was_reset = false;
 
 static void loopOnce() {
-  if (sim_was_reset) return;
+  if (sim_was_reset) { Serial.available(); Serial.rx.clear(); return; }   // what the host sends is lost
+  static uint32_t last_us = micros(), win_us = last_us, win_max = 0;   // as Health::loopTick()
+  const uint32_t t = micros(), gap = t - last_us;
+  last_us = t;
+  ++Health::stats.loop_count;
+  Health::stats.loop_max_us = std::max(Health::stats.loop_max_us, gap);
+  win_max = std::max(win_max, gap);
+  Health::watchdogKick();
+  if (t - win_us >= 1000000u) { Health::stats.loop_max_1s_us = win_max; win_max = 0; win_us = t; }
   arena->cmd.serviceDisconnects();
   arena->serial.serviceUsb();
   arena->cmd.processCommand();
   arena->cmd.serviceDisplay();
   arena->cmd.serviceAnalogIn();
+  DioPair::service();
   PanelReply::service();
   Telemetry::service();
   arena->cmd.serviceDownload();
@@ -266,8 +335,10 @@ API void sim_begin() {
   for (auto &p : digital_pin_to_info_PGM) p.pad = &pad_;
   SD.d["/patterns"] = true;
   arena = new Controller;
+  Health::stats.reset_cause = 1;             // power-on
   Telemetry::begin();
   ArenaRows::begin();
+  arena->cmd.initAnalogOut();
   arena->serial.begin();
   arena->cmd.begin();
   arena->spi.begin();
@@ -293,21 +364,98 @@ API uint32_t sim_spi_kib() { return (uint32_t)(spi_bytes >> 10); }
 API uint32_t sim_spi_hash() { return spi_hash; }
 API uint32_t sim_millis() { return (uint32_t)(now_us / 1000); }
 
-#ifndef __EMSCRIPTEN__
-// Each line: hex bytes, or "step <ms>", or "spi"; "#" starts a comment.
-// Arguments: pattern files for the card.
+#ifdef __EMSCRIPTEN__
+void simUsbPoll() {}
+int simUsbRoom() { return 4096; }
+#else
+#include <fcntl.h>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <sstream>
+#include <sys/select.h>
+#include <termios.h>
+#include <unistd.h>
+
+// ---- live mode: a pseudo-terminal -----------------------------------------------
+
+static int pty = -1;
+static void usbFlush() {
+  uint8_t b[1024];
+  while (!Serial.tx.empty()) {
+    const size_t n = std::min(sizeof b, Serial.tx.size());
+    std::copy_n(Serial.tx.begin(), n, b);
+    const ssize_t w = ::write(pty, b, n);
+    if (w <= 0) return;                      // the host is not reading: try again later
+    Serial.tx.erase(Serial.tx.begin(), Serial.tx.begin() + w);
+  }
+}
+void simUsbPoll() {
+  if (!live) return;
+  uint8_t b[4096];
+  const ssize_t n = ::read(pty, b, sizeof b);
+  if (n > 0) Serial.rx.insert(Serial.rx.end(), b, b + n);
+}
+int simUsbRoom() {
+  if (!live) return 4096;
+  usbFlush();
+  return Serial.tx.size() < 4096 ? (int)(4096 - Serial.tx.size()) : 0;
+}
+
+static int servePort() {
+  pty = posix_openpt(O_RDWR | O_NOCTTY);
+  if (pty < 0 || grantpt(pty) || unlockpt(pty)) { std::perror("pseudo-terminal"); return 1; }
+  const char *found = ptsname(pty);
+  const std::string name = found ? found : "";
+  const int keep = ::open(name.c_str(), O_RDWR | O_NOCTTY);   // stays open: a host may come and go
+  termios t;
+  if (name.empty() || keep < 0 || tcgetattr(keep, &t)) { std::perror(name.c_str()); return 1; }
+  cfmakeraw(&t);
+  if (tcsetattr(keep, TCSANOW, &t) || fcntl(pty, F_SETFL, O_NONBLOCK) < 0) { std::perror(name.c_str()); return 1; }
+  sim_begin();
+  // Past the two late panel checks (serviceLateBootBlank()): each stops the main loop for
+  // about a second when no panel answers.
+  sim_step(15000000);
+  live = true;
+  std::printf("%s\n", name.c_str());
+  std::fflush(stdout);
+  // Ends when its standard input closes, so it does not outlive the program that started it.
+  for (;;) {
+    loopOnce();
+    millis();
+    usbFlush();
+    fd_set in;
+    FD_ZERO(&in); FD_SET(pty, &in); FD_SET(0, &in);
+    fd_set out;                              // replies that the host has not taken yet
+    FD_ZERO(&out); if (!Serial.tx.empty()) FD_SET(pty, &out);
+    timeval wait = {0, Serial.rx.empty() && realUs() < now_us + 100 ? 50 : 0};   // us
+    char c;
+    if (::select(pty + 1, &in, &out, nullptr, &wait) > 0 && FD_ISSET(0, &in) && ::read(0, &c, 1) <= 0) {
+      if (dropped_us > 100000) std::fprintf(stderr, "arena-sim: held up by the computer, its clock stood still for %u ms in all\n", (unsigned)(dropped_us / 1000));
+      return 0;
+    }
+  }
+}
+
+// arena-sim [--port] [--rows N] [pattern files for the card]
+// Without --port, each line of the standard input: hex bytes, or "step <ms>", or
+// "spi"; "#" starts a comment.
 int main(int argc, char **argv) {
+  bool port = false;
   for (int i = 1; i < argc; ++i) {
-    std::ifstream f(argv[i], std::ios::binary);
-    if (!f) { std::fprintf(stderr, "cannot read %s\n", argv[i]); return 1; }
-    std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)), {});
     const std::string p = argv[i];
+    if (p == "--port") { port = true; continue; }
+    if (p == "--rows" && i + 1 < argc) {   // the stored setting of 0xD3
+      if (const char *e = ArenaRows::store(std::strlen(argv[i + 1]) != 1 ? 0 : (uint8_t)(argv[i + 1][0] - '0'))) { std::fprintf(stderr, "--rows: %s\n", e); return 1; }
+      ++i;
+      continue;
+    }
+    std::ifstream f(p, std::ios::binary);
+    if (!f) { std::fprintf(stderr, "cannot read %s\n", p.c_str()); return 1; }
+    std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)), {});
     sim_card_file(p.substr(p.rfind('/') + 1).c_str(), b.data(), (uint32_t)b.size());
   }
+  if (port) return servePort();
   sim_begin();
   std::string line;
   while (std::getline(std::cin, line)) {

@@ -10,14 +10,14 @@ No firmware file is edited. Two files use fixed addresses of the Teensy's memory
 build compiles copies of them with five expressions replaced (PATCHES), and stops if one
 of the expressions is no longer there.
 """
-import argparse, os, subprocess, sys
+import argparse, contextlib, io, os, runpy, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'sim' / 'build'
 FILES = ('CommandProcessor SdManager Telemetry ArenaRows ErrorGlyph SerialManager NetworkManager PanelReply '
-         'PanelInventory PanelIdentity SpiManager IspController AinSampler LedScan').split()
+         'PanelInventory PanelIdentity SpiManager IspController AinSampler LedScan DioPair Metronome').split()
 # The build flags of env:arena-10-10-v2 (platformio.ini).
 FLAGS = ('-std=gnu++17 -O2 -w -DARDUINO_TEENSY41 -D__IMXRT1062__ -DARENA_HW_10_10 -DARENA_10_10_V2 '
          '-DPERF_ASYNC_FRAME -DPOWER_INPUT_PD_AT_BOOT -DBENCH_PANEL_RAW -DPANEL_IDENTITY_AT_BOOT').split()
@@ -40,6 +40,21 @@ PATCHES = {
          '{ extern bool sim_was_reset; sim_was_reset = true; return; }'),
     ],
 }
+
+
+def version_flags():
+    """The build name from scripts/build_version.py, as a real build gets it, with "sim-" before the branch."""
+    class Env:
+        def subst(self, _): return str(ROOT)
+        def StringifyMacro(self, s): return f'"{s}"'
+        def Append(self, CPPDEFINES): self.defines = dict(CPPDEFINES)
+    env = Env()
+    with contextlib.redirect_stdout(io.StringIO()):
+        runpy.run_path(str(ROOT / 'scripts/build_version.py'), {'Import': lambda _: None, 'env': env})
+    env.defines['FW_GIT_BRANCH'] = '"sim-' + env.defines['FW_GIT_BRANCH'][1:]
+    return [f'-D{k}={v}' for k, v in env.defines.items()]
+
+
 WEB = ['-sMODULARIZE=1', '-sEXPORT_NAME=createArenaSim', '-sSINGLE_FILE=1', '-sENVIRONMENT=web,node',
        '-sALLOW_MEMORY_GROWTH=1', '-sSTACK_SIZE=1MB', '-sEXPORTED_FUNCTIONS=_malloc,_free',
        '-sEXPORTED_RUNTIME_METHODS=HEAPU8,stringToNewUTF8']
@@ -64,6 +79,7 @@ def main():
             src[i].write_text(text)
     cxx = a.emcc if a.target == 'web' else 'clang++'
     extra = ['-g', '-fsanitize=address,undefined'] if a.target == 'asan' else []
+    FLAGS.extend(version_flags())
     inc = [f'-I{ROOT}/sim/stub', f'-I{ROOT}/src']
 
     def cc(p):

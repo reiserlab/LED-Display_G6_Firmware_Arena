@@ -1,49 +1,81 @@
 # Simulated controller, built from the firmware (trial, LAB-399)
 
-The firmware's own command code (14 files of `src/`, build `arena-10-10-v2`), with stand-ins for the hardware.
+The firmware's own command code (16 files of `src/`, build `arena-10-10-v2`), with stand-ins for the hardware.
 No firmware file is edited. One source, two builds: a program for Python and the firmware tests, and a WebAssembly
 file for the web page. **This is a trial. Nothing uses it yet.**
 
     python3 sim/build.py native             # Mac: needs clang++
     python3 sim/build.py web --emcc PATH    # needs Emscripten (tried with 7.0.5)
     python3 sim/build.py asan               # finds memory errors
-    sim/build/arena-sim tests/data/G6_2x10_grating_rotation_20px_range6.pat < sim/commands.txt
-    node sim/run-web.js tests/data/G6_2x10_grating_rotation_20px_range6.pat < sim/commands.txt   # same output
+
+## Use it from Python
+
+`--port` gives the program a software serial port (`/dev/ttysNNN`). Whatever takes a port name can use it:
+
+    P=tests/data/G6_2x10_grating_rotation_20px_range6.pat
+    python3 sim/sim_port.py --rows 2 $P -- pytest tests/test_commands.py --transport=serial --port {port} --pat $P
+    python3 sim/sim_port.py --rows 2 $P -- env ARENA_PORT={port} pytest -m hardware tests/test_hardware.py   # arena-interface
+
+The firmware tests and `arena-interface` look for a controller by themselves when they get no port, and would then
+open a real one. `sim_port.py` therefore refuses a command without `{port}`.
+
+With `--port` the simulator follows the computer's clock. When the computer holds it up for more than 5 ms, its
+clock stands still for that time. Without `--port`, time is virtual: the same input gives the same bytes in both builds.
+
+    sim/build/arena-sim $P < sim/commands.txt
+    node sim/run-web.js $P < sim/commands.txt   # same output
 
 | File | What it is |
 |---|---|
-| `arena_sim.cpp` | The stand-ins, the start-up and main loop, the functions both builds offer |
+| `arena_sim.cpp` | The stand-ins, the start-up and main loop, the software serial port, the functions both builds offer |
 | `stub/` | Headers in place of the Teensy core, SD, SPI, Wire, EEPROM and Ethernet libraries |
 | `build.py` | The builds. Copies of two files get five expressions replaced: fixed Teensy addresses, and the reset loop |
+| `sim_port.py` | Starts the program and gives its port to a command, or to a Python `with` block |
+| `test_sim.py` | Tests of the simulator itself, with expected replies: `pytest sim/test_sim.py` |
 | `run-web.js` | The command-line program on the WebAssembly build |
 | `arena-sim-page.js` | Puts the simulator behind `navigator.serial` for G6 Studio (`?sim=1`) |
 | `replay_recording.py` | Sends a recorded session with a real controller to the simulator and compares the replies |
 | `commands.txt`, `random_commands.py` | Input to compare the builds |
 
-Time is virtual: the same input gives the same bytes in both builds.
+## What it cannot do
 
-**Not modeled:** panels (none is found), analog and digital inputs, supply current, Qwiic, USB-C power, watchdog,
-Ethernet, and how long SPI and SD take. After a reset (0x01) the controller stays silent. It cannot prove timing or light. `loopOnce()` and
-`sim_begin()` in `arena_sim.cpp` repeat the order of `src/main.cpp` by hand: a change there must be made here too.
-
-**Known gap: uploads.** The firmware's file upload (0x85) waits inside one call for the rest of the bytes. In the
-browser nothing can arrive while it waits, so an upload that the page sends in pieces ends in a timeout.
+- **Panels:** none is found, so nothing about panel replies, firmware or light can be tested.
+- **Analog inputs** stand at mid-scale, digital inputs at 0, and the supply current reads 0. The Qwiic bus is empty.
+- **SD and SPI take no time.** The simulator cannot prove timing.
+- **USB-C power, CPU load, watchdog and Ethernet** are not modeled. The feature list (0xC2) still names them.
+- **After a reset (0x01) the controller stays silent.** `tests/test_panel_inventory.py` restarts it and cannot run.
+- **Firmware image uploads from the web page** wait inside one call for the rest of the bytes. In the browser nothing
+  can arrive while it waits. Pattern uploads in pieces work.
+- **Fault paths of the hardware** never run: the DAC always answers, the card is never full, interrupt masks and
+  priorities do nothing.
+- With `--port` the controller has already run for 15 s: the panel checks after power-on are over.
+- `loopOnce()` and `sim_begin()` in `arena_sim.cpp` repeat the order of `src/main.cpp` by hand: a change there must
+  be made here too.
 
 **Comparing two builds shows that they agree with each other, not with a real controller.** `replay_recording.py`
 does the second; its card files come from the recording, so file blocks agree by construction.
 
-## Trial result (2026-12-31)
+## Results (2026-12-31)
 
-The browser build works. The program and the WebAssembly file gave the same bytes for six random lists (about 8,300
-replies, 89 commands). G6 Studio, in a scratch copy, connected, listed the card, played a pattern and stopped; with
-its STOP call removed, the check failed, as it should.
+| Check | Result |
+|---|---|
+| The firmware's own controller tests, unchanged, through `--port` | 341 passed, 17 failed, 54 skipped (48 files) |
+| `arena-interface` hardware tests (`0cebdae`), unchanged | 18 passed, 3 skipped |
+| G6 Studio in Chrome on the WebAssembly build: connect, play, stop | 7 of 7 |
+| Native, WebAssembly and memory-checked builds on seven command lists | same bytes, no memory error |
+| Replay of four recorded sessions with the real 10-10 (about 25,400 commands) | status differs only for the Qwiic sensor (0xB1) and a panel query (0xDC) |
 
-Before anything uses it:
+The 17 failures: 11 need Ethernet, 3 the CPU load or the watchdog, 2 a panel that answers, 1 a card read that takes
+time. Not run: `test_panel_inventory.py` (it restarts the controller), `test_bench_tools.py`, `test_arena_port.py`,
+`test_usb_input_soak.py` and the visual tests. In the replay many replies have other contents: counters, times,
+samples, panel and supply data.
 
-- Some stand-ins accept what the firmware refuses, for example a wrong Digital IO 3/4 mode (0xAE). Keep the
-  firmware's own checks and replace only the pins, or answer "not modeled".
-- The feature list (0xC2) still names features that are not modeled.
-- Uploads in pieces (above), and an upload that is cut off by closing the port.
-- Tests with expected replies. The start-up and main-loop order should come from the firmware, not from a copy.
-- The build number is "unknown" (`src/Version.h` gets it from a PlatformIO script).
-- Panels, analog inputs and supply current, from one settings file.
+What the simulator shows of the firmware itself: when a host stops in the middle of a pattern upload (0x85) and
+another connects within 30 s, the next command is taken as file data. When a host sends many commands without reading,
+replies are lost. Both follow from the firmware's code; neither was tried on a board.
+
+## Before anything uses it
+
+- Take the start-up and main-loop order from the firmware, not from a copy.
+- A restart (0x01), and panels that answer, from one settings file.
+- Correct the feature list (0xC2) for what is not modeled.
