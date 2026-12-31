@@ -90,6 +90,7 @@ constexpr uint16_t HDR_REV_2 = 0x0040;  // sink, UFP, revision 2.0
 constexpr uint32_t kBusyPollUs      = 1000;   // during a negotiation
 constexpr uint32_t kIdlePollMs      = 10;     // contract in force, or listening
 constexpr uint32_t kCcMeasureMs     = 250;    // PD off: alternate the measured CC line
+constexpr uint32_t kCcRetryMs       = 20;     // PD start: no further try of a CC line after this (a stuck bus)
 constexpr uint32_t kImonPeriodMs    = 100;
 constexpr uint32_t kImonFreshMs     = 500;
 constexpr uint32_t kAskCapsMs       = 200;    // no Source_Capabilities yet: ask once (see service())
@@ -102,6 +103,8 @@ constexpr uint8_t  kBusErrorLimit   = 5;
 bool     chip_ = false;
 uint8_t  device_id_ = 0;
 uint8_t  state_ = kPdOff;
+bool     off_owed_ = false;   // PD was turned off, but the chip did not take it (state bus error): service() tries again
+uint32_t off_try_ms_ = 0, off_wait_ms_ = 0;   // end of the last try, and the pause after it
 uint32_t state_ms_ = 0;
 bool     asked_caps_ = false;   // no (further) opener will be sent in this wait
 uint8_t  ask_step_ = 0;         // openers sent so far: 0 none, 1 Get_Source_Cap, 2 Soft_Reset
@@ -235,7 +238,8 @@ void serviceWindow(uint32_t now) {
 //                    in time, later by a command)
 //   6 PD start       a, b, c = time since the controller started, ms (24 bits, low byte
 //                    first; 0xFFFFFF = that or longer). Also written by a start that is
-//                    then refused for want of a source: only a state 0 can follow it.
+//                    then refused for want of a source: only the states 0 and 7 (bus
+//                    error: the chip did not take the PD off yet) can follow it.
 //   7 CC lines       a = level on CC1, b = level on CC2 (0 none, 1 default, 2 1.5 A, 3 3 A),
 //                    c = input voltage present; 0xFF in any of them = not read (I2C error).
 //                    At a PD start both lines. With PD off one line, when its level came or
@@ -321,13 +325,15 @@ void chooseCc() {
 
 // Measure both CC lines (blocking, about 1 ms; a transfer on a stuck bus ends
 // after at most 50 ms). Rd stays on both. A line that could not be selected or
-// read in three tries counts as level 0 and is marked in cc_ok_: a PD start
-// must not go by a level from before.
+// read in three tries (fewer when they take long) counts as level 0 and is
+// marked in cc_ok_: a PD start must not go by a level from before.
 void measureCcBlocking() {
   uint8_t st0 = 0;
   for (uint8_t line = 0; line < 2; ++line) {
+    const uint32_t t0 = millis();
     cc_ok_[line] = false;
     for (uint8_t attempt = 0; attempt < 3 && !cc_ok_[line]; ++attempt) {
+      if (attempt && millis() - t0 >= kCcRetryMs) break;
       cc_sel_ok_ = wr(REG_SWITCHES0, SW0_PDWN | (line == 0 ? SW0_MEAS_CC1 : SW0_MEAS_CC2));
       if (!cc_sel_ok_) continue;
       delayMicroseconds(300);
@@ -642,6 +648,12 @@ void service() {
     cc_sel_ok_ = wr(REG_SWITCHES0, SW0_PDWN | (cc_meas_ == 0 ? SW0_MEAS_CC1 : SW0_MEAS_CC2));
     return;
   }
+  if (off_owed_) {
+    // The chip may still acknowledge messages. Nothing else is done with it
+    // (no poll, no answer, no reset of its PD logic) until it is off.
+    if (now - off_try_ms_ >= off_wait_ms_) pdStop(true);
+    return;
+  }
   bool busy = state_ == kPdWaitCaps || state_ == kPdRequested || state_ == kPdAccepted || tx_write_tries_;
   if (busy) {
     uint32_t us = micros();
@@ -704,6 +716,7 @@ const char *pdStart(uint16_t max_ma) {
   trace_t0_ = millis();
   const uint32_t up = trace_t0_ > 0xFFFFFF ? 0xFFFFFF : trace_t0_;
   trace(6, (uint8_t)up, (uint8_t)(up >> 8), (uint8_t)(up >> 16));
+  off_owed_ = false;   // this start ends with PD on, or with pdStop()
   wr(REG_SWITCHES1, SW1_SPECREV_2);   // stop answering while reconfiguring
   wr(REG_POWER, PWR_MEASURE);
   measureCcBlocking();
@@ -754,17 +767,23 @@ const char *pdStop(bool force) {
   // link, which drops VBUS.
   if (caps_seen_ && state_ != kPdOff && !force)
     return "the source is in a PD session: stopping can make it cut power; add A5 to force";
+  const uint32_t t0 = millis();
   bool ok = wr(REG_SWITCHES1, SW1_SPECREV_2);   // first: stop acknowledging
   ok &= wr(REG_SWITCHES0, SW0_PDWN | SW0_MEAS_CC1);
-  ok &= wr(REG_POWER, PWR_MEASURE);
+  ok &= wr(REG_POWER, PWR_MEASURE);             // each one is tried: without the oscillator nothing is sent
+  // After a failure the pause is ten times what the try took: a stuck bus
+  // (50 ms a transfer) gets at most a tenth of the main loop.
+  off_owed_ = !ok;
+  off_try_ms_ = millis();
+  off_wait_ms_ = kIdlePollMs + 10 * (off_try_ms_ - t0);
   contract_mv_ = contract_ma_ = 0;
   tx_pending_ = false;
   tx_write_tries_ = 0;
   if (!ok) {
-    // The chip may still be acknowledging: do not claim PD is off. pollChip()
-    // keeps trying the bus; the host sees bus_error and can stop again.
+    // The chip may still be acknowledging: do not claim PD is off. service()
+    // tries again until the chip takes it; until then the host sees bus_error.
     if (state_ != kPdBusError) setState(kPdBusError);
-    return "I2C error turning PD off: the chip may still acknowledge messages";
+    return "I2C error turning PD off, trying again: the chip may still acknowledge messages";
   }
   cc_meas_ = 0;
   cc_sel_ok_ = true;

@@ -109,7 +109,8 @@ const char *pdStart(uint16_t max_ma);
 // Back to the power-up state (Rd only, no PD answers). Refused, unless
 // forced, once the source has sent its capabilities: a source in a PD session
 // that gets no acknowledge may reset the link and cut VBUS. Returns nullptr or
-// a message.
+// a message. When the chip did not take it (I2C error), the state is
+// kPdBusError and service() tries again until it does.
 const char *pdStop(bool force);
 
 // Request source object `position` (1-based) at `ma`. Only fixed supplies of
