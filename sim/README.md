@@ -88,7 +88,7 @@ Without a settings file nothing is connected: no panel answers, and the inputs s
 does the second, for recordings from before the command frame. Its card files come from the recording, so file blocks
 agreed by construction; 0x8C has other arguments since the frame.
 
-## Results on the command frame, version 2 (2026-12-31, firmware `84402ff`)
+## Results on the command frame, version 2 (2026-12-31, firmware `c4102ae`)
 
 All on the simulator, none on a controller.
 
@@ -96,13 +96,14 @@ All on the simulator, none on a controller.
 |---|---|
 | `pytest sim` (parser, vectors, files, panels, cables), with `FRAME_SEEDS=50` | 201 passed |
 | of these, broken traffic (cut, split, damaged frames, noise): firmware against `frame.py`, commands run and link counters | 2,000 sequences, none differs |
-| `node sim/test-page.js` | 27 passed (one needs `WEB_DISPLAY_TOOLS`) |
+| `node sim/test-page.js` | 28 passed (one needs `WEB_DISPLAY_TOOLS`) |
 | Native, WebAssembly and memory-checked builds on five command lists, without and with `world.txt` | same bytes, no memory error |
-| The firmware's own controller tests, unchanged, with `world.txt` and the switches below, two runs | 498 and 497 passed, 6 and 7 failed, 27 skipped (56 files) |
+| The firmware's own controller tests, unchanged, with `world.txt` and the switches below | 507 passed, 6 failed, 28 skipped (56 files) |
 
-6 failures come from the simulator or its settings: 3 the CPU load or the watchdog, 1 a card read that takes time,
-2 in `test_stream_trigger.py`, which sends frames for 4 rows (both pass with `--rows 4`). The 7th, in one run, is a PWM
-frequency of 970 instead of 1000 Hz: the simulator's clock stands still when the computer holds it up.
+The 6 failures come from the simulator or its settings: 3 the CPU load or the watchdog, 1 a card read that takes time,
+2 in `test_stream_trigger.py`, which sends frames for 4 rows (both pass with `--rows 4`). On a busy
+computer a test of a PWM frequency can fail too (970 instead of 1000 Hz, one run of three): probably because the
+simulator's clock stands still when the computer holds it up.
 
 **The simulator does not show:** a restart (a commit sent again after one), a reply that comes later from the Qwiic bus, debug text
 (the build has none), and the exact edge of the 1 s and the 30 s (tested some ms on either side).

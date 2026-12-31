@@ -77,7 +77,9 @@
     }
     // The layout before the frame, for handle().
     function fromOld(b) {
-        if (b[0] === 0x32) { // never a length: no command has 49 bytes of arguments
+        // 32 and 83 are always taken for the opcode. A command of just that length (an Analog Out table
+        // of 22 points, an I2C write of 127 bytes) is refused here: write it as a frame.
+        if (b[0] === 0x32) {
             if (b.length > 3 && le16(b, 1) === b.length - 3) return { cmd: b[0], body: b.slice(3) };
         } else if (b[0] === 0x83) {
             if (b.length > 4 && b[3] === b.length - 4) return { cmd: b[0], body: b.slice(1) };

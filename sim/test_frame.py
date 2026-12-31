@@ -286,7 +286,9 @@ def test_arguments_arrive(arena):
 
 def test_limits(arena):
     before = arena.counters()
-    assert arena.ask(STOP, bytes(67))[0] == 1                    # N = 68
+    assert arena.ask(STOP, bytes(255))[0] == 1                   # N = 256
+    lut = bytes([0]) + u16(100) + u16(124) + u16(1000) * 124     # Analog Out table, N = 254
+    assert arena.ask(0xA2, lut) == (0, u16(124))
     got = arena.run([(0, frame(5, 0x32, bytes(LARGEST_COMMAND - 1)))])
     assert [f[1:3] for f in got] == [(5, 0x32)]                  # a frame; what the status says is not the parser's
     assert arena.run([(0, frame(6, 0x32, bytes(LARGEST_COMMAND)))]) == []
@@ -353,7 +355,7 @@ def test_a_line_that_is_none_ends_the_program(line):
 def test_a_stop_refused_on_request(arena):
     arena._line('set stop-fault 1 1')
     assert arena.p.stdout.readline() == 'ok\n'
-    assert arena.ask(STOP, bytes(67))[0] == 1                    # too long: no Stop, the fault waits
+    assert arena.ask(STOP, bytes(255))[0] == 1                   # too long: no Stop, the fault waits
     assert [arena.ask(STOP)[0] for _ in range(3)] == [0, 1, 0]
 
 
@@ -576,7 +578,7 @@ def test_only_stop_the_upload_and_reads_run_during_an_upload(arena):
     for opcode in range(256):
         if opcode not in runs:
             assert arena.ask(opcode)[0] == 15, hex(opcode)
-    assert arena.ask(ALL_ON, bytes(67))[0] == 1                  # too long comes first
+    assert arena.ask(ALL_ON, bytes(255))[0] == 1                 # too long comes first
     assert arena.ask(ALL_ON, b'\3')[0] == 15
     assert not arena.ask(0x1E)[1][7] & 1                         # no display
     refused = arena.counters()['refused'], arena.ask(ALL_ON)[0], arena.counters()['refused']

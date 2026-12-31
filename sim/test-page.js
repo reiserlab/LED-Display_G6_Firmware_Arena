@@ -133,12 +133,20 @@ const tests = {
     async 'handle() meets the faults too'() {
         const c = await start();
         Object.assign(c.state.inject, { stopSkip: 1, stopRefuse: 1, windowSilent: [3] });
-        const long = [68, 0x30, ...new Array(67).fill(0)]; // no Stop: the faults wait
-        assert.strictEqual(c.handle(long)[1], 1);
-        assert.strictEqual(c.say(0x30, ...long.slice(2))[0], 1);
+        assert.strictEqual(c.say(0x30, ...new Array(255).fill(0))[0], 1); // too long, no Stop: the faults wait
         assert.deepStrictEqual([c.state.inject.stopSkip, c.state.inject.stopRefuse], [1, 1]);
         assert.deepStrictEqual([0, 0, 0].map(() => c.handle([1, 0x30])[1]), [0, 1, 0]);
         assert.deepStrictEqual([c.state.inject.stopSkip, c.state.inject.stopRefuse, c.handle([2, 0xdc, 3]).length], [0, 0, 0]);
+    },
+    async 'commands of up to 255 bytes, by the line and by handle()'() {
+        const c = await start();
+        for (const points of [31, 124]) {
+            const lut = [0, 100, 0, points, 0, ...new Array(points).fill([232, 3]).flat()], reply = [0, points, 0];
+            assert.deepStrictEqual([...c.say(0xa2, ...lut)], reply);
+            const f = c.handle([lut.length + 1, 0xa2, ...lut]);
+            assert.deepStrictEqual([f[1], f[3], f[4]], reply);
+        }
+        assert.throws(() => c.handle([50, 0xa2, 0, 100, 0, 22, 0, ...new Array(44).fill(0)]), /short layout/);
     },
     async 'a late reply does not reach the next connection'() {
         const c = await start(), first = c.onData;
