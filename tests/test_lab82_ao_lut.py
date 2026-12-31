@@ -10,13 +10,14 @@ Verifies the SET_AO_LUT_CMD (0xA2) implementation:
                                   subsequent frame advance must not change it
   T4  lut_wrap                 : upload a 3-entry LUT, step frame index past end,
                                   confirm modulo wrap (frame 3 → LUT[0], etc.)
+  T5  the_longest_table        : 124 points play to the last one, 125 are refused
 
 T1 and T4 require a multi-frame .pat file via --pat (frame_count >= 8).
-T2 and T3 run without SD access.
+T2, T3 and T5 run without SD access.
 
 Run:
-    pixi run test-serial                       # T2 + T3 only
-    pixi run test-serial -- --pat arena.pat    # all four tests
+    pixi run test-serial                       # T2, T3, T5 only
+    pixi run test-serial -- --pat arena.pat    # all of them
 """
 
 import struct
@@ -197,3 +198,19 @@ def test_lut_wrap(transport, uploaded_pat):
         assert abs(mv - expected_mv) <= _AO_TOLERANCE_MV, (
             f"frame {frame_idx}: AO={mv} mV, expected LUT[{frame_idx % len(lut)}]={expected_mv} mV"
         )
+
+
+# ── T5: the longest table one command holds ──────────────────────────────
+
+def test_the_longest_table(transport):
+    """124 points: 254 bytes behind the length."""
+    lut = [100] * 123 + [1000]
+    st, _, payload, _ = transport.command(SET_AO_LUT_CMD, _enc_lut(1, 100, lut))
+    assert st == 0 and struct.unpack("<H", bytes(payload[:2]))[0] == 124
+    seen = 0
+    deadline = time.monotonic() + 5.0        # the last point is out for 10 ms every 1.24 s
+    while seen < 900 and time.monotonic() < deadline:
+        seen = _get_ao_mv(transport)
+    assert abs(seen - 1000) <= 4, "the last point never came"
+    st, _, payload, _ = transport.command(SET_AO_LUT_CMD, _enc_lut(1, 100, lut + [0]))
+    assert (st, bytes(payload)) == (1, b"Command too long")

@@ -312,11 +312,11 @@ static void test_random_input() {
 static void test_limits() {
   Rig r; r.answer = true;
   r.host_writes(kStream); r.runs(2);                                   // the largest frame
-  r.host_writes(frame(3, 0x83, Bytes(66, 1))); r.runs(2);              // the longest short command (N 67)
+  r.host_writes(frame(3, 0xB1, Bytes(254, 1))); r.runs(2);             // the longest short command (N 255)
   CHECK(r.commands.size() == 2);
   usb_tx.clear();
-  r.host_writes(frame(4, 0x83, Bytes(67, 1))); r.runs(2);              // one more: status 1, not run
-  CHECK(r.commands.size() == 2 && usb_tx.size() > 6 && usb_tx[3] == 4 && usb_tx[4] == 0x83 && usb_tx[5] == 1);
+  r.host_writes(frame(4, 0xB1, Bytes(255, 1))); r.runs(2);             // one more: status 1, not run
+  CHECK(r.commands.size() == 2 && usb_tx.size() > 6 && usb_tx[3] == 4 && usb_tx[4] == 0xB1 && usb_tx[5] == 1);
   usb_tx.clear();
   r.host_writes(frame(0, AC::STOP_DISPLAY_CMD)); r.runs(300);          // request number 0: not run, no reply
   CHECK(r.commands.size() == 2 && usb_tx.empty());

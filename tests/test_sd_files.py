@@ -72,6 +72,12 @@ def test_purge_memory_acks(transport):
         transport.command(STOP_DISPLAY_CMD)
 
 
+def test_purge_memory_with_arguments_is_refused(transport):
+    assert transport.upload_file(0, TEST_DATA)[0] == 0 and transport.rename_file(0, "kept.pat")[0] == 0
+    assert transport.command(PURGE_MEMORY_CMD, b"\0", timeout=30.0)[0] == 1
+    assert _file_count(transport) == 1
+
+
 # ── Upload (0x87, 0x89, 0x8B; more in test_file_upload.py) ──────────────────
 
 def test_upload_to_temp_acks(transport):

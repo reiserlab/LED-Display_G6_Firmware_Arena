@@ -193,7 +193,7 @@ Test vectors for other programs: `tests/data/host_link_vectors.json`. A Python h
 - **Status** 0 = done. The payload is text for most commands and for every refusal, or bytes
   (for example `GET_CONTROLLER_INFO`). An opcode the build does not have gets status 1 and
   raises the `CE 01` error glyph.
-- **Lengths.** N is at most 8125 to the controller, and at most 67 for commands other than
+- **Lengths.** N is at most 8125 to the controller, and at most 255 for commands other than
   `0x32` (stream) and `0x89` (upload chunk): a longer one gets status 1 and is not run. N of a
   reply is at most 4110.
 - **Feature bit 20** (`framed_link`) names this link. Firmware before it does not answer a frame,
@@ -1664,7 +1664,7 @@ bus to a host so sensors can be validated without sensor-specific firmware:
   A bus error, or a scan running past 500 ms, returns `status = 4` instead.
 - `I2C_TRANSFER` (0xB1): `[len B1 addr wlen w... rlen]` → the `rlen` bytes read. Writes `wlen`
   bytes, then reads `rlen` under a repeated start; `wlen = 0` is a plain read, `rlen = 0` a plain
-  write, both zero an ACK probe. `rlen ≤ 64`. Status: 1 bad framing, 2 address NACK, 3 data NACK,
+  write, both zero an ACK probe. `wlen ≤ 251`, `rlen ≤ 64`. Status: 1 bad framing, 2 address NACK, 3 data NACK,
   4 bus error/timeout, 5 short read.
 
 Builds with the jack set feature bit 1 (`qwiic_i2c`) in the `0xC2` feature bitmap; hosts gate
