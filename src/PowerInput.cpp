@@ -227,6 +227,12 @@ void serviceWindow(uint32_t now) {
 //   3 received       a, b = header low, high; c = state
 //   4 sent           a = type, b = object count, c = MessageID
 //   5 state          a = new state
+//   6 PD start       a, b, c = time since the controller started, ms (24 bits, low byte
+//                    first; 0xFFFFFF = that or longer). Also written by a start that is
+//                    then refused for want of a source: it is followed by entry 7 only.
+//   7 CC lines       a = level on CC1, b = level on CC2 (0 none, 1 default, 2 1.5 A, 3 3 A),
+//                    c = input voltage present. At a PD start, and with PD off whenever
+//                    the line in use changes (a source that takes its pull-up away).
 uint8_t  trace_[kTraceMax][6];
 uint8_t  trace_n_ = 0;
 uint32_t trace_t0_ = 0;
@@ -589,9 +595,11 @@ void service() {
     if (rdN(REG_STATUS0, &st0, 1)) {
       cc_lvl_[cc_meas_] = st0 & ST0_BC_LVL;
       vbus_ok_ = st0 & ST0_VBUSOK;
+      const uint8_t cc_before = cc_;
       if (cc_lvl_[0] == 0 && cc_lvl_[1] == 0) cc_ = 0;
       else cc_ = (cc_lvl_[0] >= cc_lvl_[1]) ? 1 : 2;
       bc_lvl_ = cc_ ? cc_lvl_[cc_ - 1] : 0;
+      if (cc_ != cc_before) trace(7, cc_lvl_[0], cc_lvl_[1], vbus_ok_);
     }
     cc_meas_ ^= 1;
     wr(REG_SWITCHES0, SW0_PDWN | (cc_meas_ == 0 ? SW0_MEAS_CC1 : SW0_MEAS_CC2));
@@ -652,16 +660,22 @@ const char *pdStart(uint16_t max_ma) {
   // Same risk as pdStop(): starting again stops the acknowledges for a moment.
   if (caps_seen_ && state_ != kPdOff && state_ != kPdBusError)
     return "the source is in a PD session: request an object (action 2), or stop PD first (action 0 with A5)";
+  // The trace starts here, before the CC lines are measured, so that a start
+  // refused for want of a source shows when it was tried and what the CC
+  // lines read, and an I2C error in the measurement is in it too.
+  trace_n_ = 0;
+  trace_t0_ = millis();
+  const uint32_t up = trace_t0_ > 0xFFFFFF ? 0xFFFFFF : trace_t0_;
+  trace(6, (uint8_t)up, (uint8_t)(up >> 8), (uint8_t)(up >> 16));
   wr(REG_SWITCHES1, SW1_SPECREV_2);   // stop answering while reconfiguring
   wr(REG_POWER, PWR_MEASURE);
   measureCcBlocking();
+  trace(7, cc_lvl_[0], cc_lvl_[1], vbus_ok_);
   if (cc_ == 0) {
     state_ = kPdOff;
     return "no source on CC1 or CC2 (power is not arriving on USB-C)";
   }
   want_ma_ = max_ma;
-  trace_n_ = 0;
-  trace_t0_ = millis();
   msg_id_ = 0;
   pdo_count_ = 0;
   caps_seen_ = false;
