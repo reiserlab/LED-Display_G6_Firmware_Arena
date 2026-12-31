@@ -162,7 +162,7 @@ def test_a_command_waits_for_the_reply_before_it(transport):
 
 def test_a_stop_runs_although_the_host_reads_nothing(transport):
     before = counters(transport)
-    n = 2000                                 # their replies, 200 kB, do not fit into the buffers on both sides
+    n = 12000                                # their replies are 1.8 MB; macOS took 1 MB of them unread (2026-12-31)
     transport._send(b"".join(encode_frame(1 + i % 255, GET_HEALTH_CMD) for i in range(n)) + encode_frame(9, STOP_DISPLAY_CMD))
     time.sleep(3.0)
     transport.drop_input()
