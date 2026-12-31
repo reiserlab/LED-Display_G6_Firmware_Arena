@@ -38,10 +38,10 @@ enum ArenaCommands : uint8_t {
   GET_PATTERN_FILENAME_CMD    = 0x82,  // [03 82 idx_lo idx_hi] 1-based; returns 1-byte-len + filename
   GET_PATTERN_INFO_CMD        = 0x88,  // [03 88 idx_lo idx_hi] 1-based; framed reply (13 B): header metadata, the range byte stored in frame 0, flags (bit0 = that byte is above the largest range: an old file that stores a duty) (cheap preview, no bulk download)
   GET_PATTERN_BLOCK_CMD       = 0x8C,  // [8C index u16, offset u32, length u16] block read, index 1-based; reply: file size u32, offset u32 (echo), pattern-list generation u16, index u16 (echo), then up to length (max 4096) bytes from offset. Index 0xFF00 = /MANIFEST.bin and 0xFF01 = /MANIFEST.txt (status 5 when the file is not on the card), so a host can build a ZIP of the card from blocks. The length was one byte (max 184) before the framed link (feature bits 13 and 20)
-  // File upload (feature bit 20). The bytes go to a temporary file and the target changes only at the commit, so a broken upload leaves the card as it was. Every other command works between two chunks. 30 s without a chunk end an upload.
+  // File upload (feature bit 20). The bytes go to a temporary file and the target changes only at the commit, so a broken upload leaves the card as it was. While it is open only Stop, these commands and reads (GET_...) run; the others get status 15. 30 s without a chunk end an upload.
   UPLOAD_BEGIN_CMD            = 0x87,  // [87 target u16, size u32, CRC-32 u32] target 0 = the staging file (0x83 then names it), 1..n = replace that pattern, 0xFF02 = panel firmware image; ends an upload that was left open; reply: largest chunk u16
-  UPLOAD_CHUNK_CMD            = 0x89,  // [89 offset u32, 1..4096 bytes] in order; the last chunk again is accepted and not written again; reply: next offset u32. Status 2: wrong offset, the payload is the expected one; 13: no upload is open
-  UPLOAD_COMMIT_CMD           = 0x8B,  // [8B] check size and CRC-32, then put the file in its place; reply: CRC-32 u32. Status 7: they do not match; 14: the pattern list changed since the begin
+  UPLOAD_CHUNK_CMD            = 0x89,  // [89 offset u32, 1..4096 bytes] in order; the last chunk again is accepted, not compared and not written again; reply: next offset u32. Status 2: wrong offset, the payload is the expected one; 13: no upload is open
+  UPLOAD_COMMIT_CMD           = 0x8B,  // [8B] check size and CRC-32, then put the file in its place; reply: CRC-32 u32. Status 7: they do not match. Sent again after it was done: status 0 and the same CRC-32, until the next begin or cancel
   UPLOAD_CANCEL_CMD           = 0x8D,  // [8D] drop the open upload; status 0 also when there is none
   // RETIRED with the framed link: 0x84 (raw download), 0x85 (raw pattern upload), 0x8A (raw ZIP of the card), 0xE0 (raw firmware upload). Do not reuse the values: old hosts may still send them.
   SET_PATTERN_FILENAME_CMD    = 0x83,  // [83 index u16, name length u8, chars] rename (index 0 = the staging file); returns the new index u16
@@ -86,7 +86,7 @@ enum ArenaCommands : uint8_t {
   // Power input of the arena_10-10 v2 (src/PowerInput.h, LAB-365). Set even / get odd, as the rest of the 0x90 block; 0x98 / 0x99 are left unused (the bench builds before 2026-12-19 had get 0x98 / set 0x99). Not in g6_03 yet.
   SET_POWER_INPUT_CMD         = 0x9A,  // [02 9A 00] PD off ([03 9A 00 A5] forces it in a PD session) | [02 9A 01] or [04 9A 01 ma u16] PD on, ask for up to ma | [05 9A 02 pos ma u16] request one object | [03 9A 03 A5] hard reset (restarts the arena on USB-C power); reply: the status record of [01 9B], echoed as 0x9A
   GET_POWER_INPUT_CMD         = 0x9B,  // [01 9B] status record (PG, IMON, USB-C PD state, source objects); [02 9B 01] raw FUSB302 registers (bench); [02 9B 02] IMON window average since the last such query
-  GET_LINK_COUNTERS_CMD       = 0x9C,  // [9C] host link since the start: ver u8 = 1, then u32: commands run, bad check sums, frames given up after 250 ms, commands refused before they ran, bytes dropped outside frames, replies sent (25 B); feature bit 20
+  GET_LINK_COUNTERS_CMD       = 0x9C,  // [9C] host link since the start: ver u8 = 2, then u32: commands run, bad frames, frames cut short by the next one, commands refused before they ran, bytes dropped (in no good frame), replies sent, replies dropped (29 B); feature bit 20
   SET_ETHERNET_IP_ADDRESS_CMD = 0xC0,  // reserved — not yet implemented
   GET_ETHERNET_IP_ADDRESS_CMD = 0xC1,
   GET_CONTROLLER_INFO_CMD     = 0xC2,  // returns {version, capability_bitmap, mac[6]}

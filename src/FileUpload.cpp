@@ -14,7 +14,6 @@ uint8_t FileUpload::begin(uint16_t target, uint32_t size, uint32_t crc32) {
   if (!file_) return fail(1, "SD open failed");
   open_       = true;
   target_     = target;
-  generation_ = sd_.generation();
   size_       = size;
   crc_want_   = crc32;
   crc_        = 0xFFFFFFFFu;
@@ -27,10 +26,13 @@ uint8_t FileUpload::begin(uint16_t target, uint32_t size, uint32_t crc32) {
 
 uint8_t FileUpload::chunk(uint32_t offset, const uint8_t *data, size_t len) {
   if (!open_) return fail(CE_NO_UPLOAD, "No upload is open");
-  last_ms_ = millis();
   if (len == 0 || len > upload_chunk_byte_count_max) return fail(1, "Expected 1 to 4096 bytes");
-  // The last chunk once more: its reply did not reach the host.
-  if (last_len_ > 0 && offset == last_at_ && len == last_len_) return 0;
+  // The last chunk once more: its reply did not reach the host. Its bytes are not
+  // compared: those written first count, and commit() checks them.
+  if (last_len_ > 0 && offset == last_at_ && len == last_len_) {
+    last_ms_ = millis();
+    return 0;
+  }
   if (offset != written_) return fail(CE_BAD_PAYLOAD_LEN, "");
   if (len > size_ - written_) return fail(1, "More bytes than the begin named");
   if (file_.write(data, len) != len) return end(1, "SD write error (card full?)");
@@ -38,16 +40,18 @@ uint8_t FileUpload::chunk(uint32_t offset, const uint8_t *data, size_t len) {
   last_at_  = offset;
   last_len_ = (uint32_t)len;
   written_ += (uint32_t)len;
+  last_ms_  = millis();
   return 0;
 }
 
 uint8_t FileUpload::commit(uint32_t &crc32_out) {
+  crc32_out = crc_want_;
+  if (committed_) return 0;   // once more: its reply did not reach the host
   if (!open_) return fail(CE_NO_UPLOAD, "No upload is open");
   const uint32_t crc = crc_ ^ 0xFFFFFFFFu;
   if (written_ != size_) return end(CE_FRAME_CRC, "Fewer bytes than the begin named");
   if (crc != crc_want_)  return end(CE_FRAME_CRC, "CRC-32 does not match");
   const bool pattern = target_ != kTargetFirmware && target_ != kTargetStaging;
-  if (pattern && generation_ != sd_.generation()) return end(CE_LIST_CHANGED, "The pattern list changed during the upload");
   if (!file_.sync() || (uint32_t)file_.fileSize() != size_) return end(1, "SD write error (card full?)");
 
   // /patterns and /firmware are gone after a format (0x8F); mkdir on an
@@ -88,11 +92,12 @@ uint8_t FileUpload::commit(uint32_t &crc32_out) {
     return fail(1, "The new file could not be put in its place");
   }
   if (had_old) SD.remove(old_path);
-  crc32_out = crc;
+  committed_ = true;
   return 0;
 }
 
 void FileUpload::cancel() {
+  committed_ = false;
   if (!open_) return;
   file_.close();
   open_ = false;

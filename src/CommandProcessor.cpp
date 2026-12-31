@@ -257,6 +257,34 @@ const char *CommandProcessor::dioRoleName(DioRole role) const {
 // Command dispatch
 // ---------------------------------------------------------------------------
 
+// While an upload is open: Stop, the upload commands, and every read (the
+// GET_ commands of commands.h; tests/test_command_table.py compares the two).
+static bool runsDuringUpload(uint8_t cmd) {
+  switch (cmd) {
+    case STOP_DISPLAY_CMD:
+    case UPLOAD_BEGIN_CMD: case UPLOAD_CHUNK_CMD: case UPLOAD_COMMIT_CMD: case UPLOAD_CANCEL_CMD:
+    case GET_REFRESH_RATE_CMD: case GET_PANEL_DISPLAY_MODE_CMD: case GET_OPERATING_MODE_CMD:
+    case GET_FRAMES_SENT_CMD: case GET_FRAME_POSITION_CMD: case GET_FILE_COUNT_CMD:
+    case GET_PATTERN_FILENAME_CMD: case GET_PATTERN_INFO_CMD: case GET_PATTERN_BLOCK_CMD:
+    case GET_ANALOG_IN_CONFIG_CMD: case GET_DIO34_PWM_CMD: case GET_METRONOME_CMD:
+    case GET_ANALOG_SAMPLES_CMD: case GET_POWER_INPUT_CMD: case GET_LINK_COUNTERS_CMD:
+    case GET_AO_VOLTAGE_CMD: case GET_ANALOG_IN_CMD: case GET_ANALOG_IN_RAW_CMD:
+    case GET_ANALOG_CAL_CMD: case GET_TELEMETRY_BLOCK_CMD: case GET_DIGITAL_OUT_CMD:
+    case GET_DIO_ROLE_CMD: case GET_DIO34_CMD: case GET_I2C_SCAN_CMD: case GET_ETHERNET_IP_ADDRESS_CMD:
+    case GET_CONTROLLER_INFO_CMD: case GET_DIAG_OUTPUT_CMD: case GET_SPI_CLOCK_CMD: case GET_HEALTH_CMD:
+    case GET_FIRMWARE_VERSION_CMD: case GET_CRASHREPORT_CMD: case GET_SD_INFO_CMD:
+    case GET_PANEL_INVENTORY_CMD: case GET_ACTIVE_ROWS_CMD: case GET_PANEL_REPLY_STATS_CMD:
+    case GET_PANEL_DIAG_CMD: case GET_PANEL_TAIL_CMD:
+#ifdef LED_SCAN_ENABLED
+    case GET_LED_SCAN_CMD:   // without its handler it would raise the error glyph
+#endif
+    case GET_PANEL_BANK_WINDOWS_CMD: case GET_PANEL_IDENTITY_CMD: case GET_FIRMWARE_INFO_CMD:
+      return true;
+    default:
+      return false;
+  }
+}
+
 void CommandProcessor::processCommand() {
   // One command per main-loop pass, and none while a reply is still queued
   // (hasCommand()) or owed (an I2C transaction, serviceI2c()).
@@ -267,6 +295,9 @@ void CommandProcessor::processCommand() {
   if (serial_.commandTooLong()) {
     serial_.refuseCommand();
     current_source_->sendResponse(cmd.cmd, 1, "Command too long");
+  } else if (upload_.open() && !runsDuringUpload(cmd.cmd)) {
+    serial_.refuseCommand();
+    current_source_->sendResponse(cmd.cmd, CE_UPLOAD_OPEN, "An upload is open: commit or cancel it first");
   } else {
     serial_.startCommand();
     stopLedScanFor(cmd);
@@ -862,9 +893,9 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
 
     case GET_LINK_COUNTERS_CMD: {
       const FrameLink::Counters &rx = serial_.rxCounters();
-      const uint32_t v[6] = { serial_.framesRun(), rx.bad_crc, rx.gave_up,
-                              serial_.refused(), rx.dropped, serial_.repliesSent() };
-      uint8_t payload[1 + sizeof(v)] = { 1 };
+      const uint32_t v[7] = { serial_.framesRun(), rx.bad, rx.unfinished, serial_.refused(),
+                              rx.dropped, serial_.repliesSent(), serial_.repliesDropped() };
+      uint8_t payload[1 + sizeof(v)] = { 2 };
       memcpy(payload + 1, v, sizeof(v));
       current_source_->sendResponse(command_byte, 0, payload, sizeof(payload));
       break;
@@ -900,7 +931,6 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
                                       "Stop display first");
         break;
       }
-      upload_.cancel();   // its temporary file goes with the rest
       uint8_t err = sd_.purgeMemory();
       if (err != CE_NONE) {
         current_source_->sendResponse(command_byte, err, "Purge-memory failed");

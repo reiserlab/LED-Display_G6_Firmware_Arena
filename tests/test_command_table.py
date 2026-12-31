@@ -40,6 +40,17 @@ def test_the_tables_agree():
     assert n_cmds >= 91 and n_bits >= 20      # the reader did not stop early
 
 
+def test_every_read_runs_during_an_upload():
+    """runsDuringUpload() of CommandProcessor.cpp: the GET_ commands that have a handler, Stop and
+    the upload commands, nothing else."""
+    code = (cc.HEADER.parent / "CommandProcessor.cpp").read_text(encoding="utf-8")
+    start = code.index("static bool runsDuringUpload")
+    end = code.index("\n}\n", start)
+    listed = set(re.findall(r"case (\w+_CMD):", code[start:end]))
+    handled = set(re.findall(r"case (GET_\w+_CMD):", code[:start] + code[end:]))
+    assert listed == handled | {"STOP_DISPLAY_CMD", "UPLOAD_BEGIN_CMD", "UPLOAD_CHUNK_CMD", "UPLOAD_COMMIT_CMD", "UPLOAD_CANCEL_CMD"}
+
+
 def test_the_module_holds_what_the_check_read():
     # The check reads tests/commands.py as text; the tests import it. Same values.
     for name, value, _ in cc.python_constants(PYTHON):

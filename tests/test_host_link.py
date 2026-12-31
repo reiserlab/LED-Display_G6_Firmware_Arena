@@ -14,14 +14,13 @@ from .commands import (FEATURE_FRAMED_LINK, GET_CONTROLLER_INFO_CMD, GET_HEALTH_
                        GET_REFRESH_RATE_CMD, STOP_DISPLAY_CMD, STREAM_FRAME_CMD, UPLOAD_CHUNK_CMD, controller_features)
 from .transport import build_frame, encode_frame
 
-NAMES = ("frames_run", "bad_crc", "gave_up", "refused", "dropped", "replies")
-GIVE_UP_S = 0.25          # an incomplete frame is given up after this long without a byte
+NAMES = ("frames_run", "bad", "unfinished", "refused", "dropped", "replies", "replies_dropped")
 
 
 def counters(transport):
     st, _, p, _ = transport.command(GET_LINK_COUNTERS_CMD)
-    assert st == 0 and len(p) == 25 and p[0] == 1
-    return dict(zip(NAMES, struct.unpack("<6I", p[1:])))
+    assert st == 0 and len(p) == 29 and p[0] == 2
+    return dict(zip(NAMES, struct.unpack("<7I", p[1:])))
 
 
 def change(transport, before):
@@ -50,7 +49,7 @@ def test_the_build_names_the_link(transport):
 
 
 def test_a_reply_carries_the_request_number(transport):
-    for request in (1, 7, 0xF5, 255):
+    for request in (1, 7, 0xF5, 0xF6, 255):
         transport._send(encode_frame(request, GET_REFRESH_RATE_CMD))
         got, st, echo, p, _ = transport._next_reply(1.0)
         assert (got, st, echo, len(p)) == (request, 0, GET_REFRESH_RATE_CMD, 2)
@@ -73,30 +72,43 @@ def test_a_damaged_frame_is_not_run_and_the_next_one_is(transport):
         transport._send(bytes(bad) + encode_frame(10, GET_REFRESH_RATE_CMD))
         assert transport._next_reply(1.0)[0] == 10
     d = change(transport, before)
-    assert d["bad_crc"] == len(good) - 3 and d["refused"] == 0
+    assert d["bad"] == len(good) - 3 and d["refused"] == 0
     no_reply(transport, 0.1)
 
 
-def test_a_cut_frame_costs_the_next_command_a_quarter_second_at_most(transport):
+def test_a_stop_behind_a_cut_frame_runs_at_once(transport):
     """The fault this link was made for: the start of a stream frame, then Stop."""
     before = counters(transport)
-    frame = encode_frame(3, STREAM_FRAME_CMD, b"FR\x00\x00" + bytes(8120))
-    for keep in (1, 2, 3, 5, 700, len(frame) - 1):
-        transport._send(frame[:keep])
-        time.sleep(0.02)
-        t0 = time.monotonic()
-        transport._send(encode_frame(4, STOP_DISPLAY_CMD))
-        got, st, echo, _, _ = transport._next_reply(1.0)
-        assert (got, st, echo) == (4, 0, STOP_DISPLAY_CMD), f"{keep} bytes kept"
-        assert time.monotonic() - t0 < GIVE_UP_S + 0.15, f"{keep} bytes kept"
-    assert change(transport, before)["frames_run"] == 6
+    frame = encode_frame(3, STREAM_FRAME_CMD, b"FR\x00\x00" + bytes(8119) + b"\xF5")
+    for keep in (1, 2, 3, 5, 700, len(frame) - 3, len(frame) - 1):
+        for wait in (0, 0.02):
+            transport._send(frame[:keep])
+            time.sleep(wait)
+            t0 = time.monotonic()
+            transport._send(encode_frame(4, STOP_DISPLAY_CMD))
+            got, st, echo, _, _ = transport._next_reply(1.0)
+            assert (got, st, echo) == (4, 0, STOP_DISPLAY_CMD), f"{keep} bytes kept"
+            assert time.monotonic() - t0 < 0.1, f"{keep} bytes kept"
+    d = change(transport, before)
+    assert (d["frames_run"], d["unfinished"], d["bad"]) == (14, 14, 0)
+
+
+def test_the_largest_frames(transport):
+    """8125 bytes of opcode and body, every byte doubled by the escape. Refused by the display
+    code (it is no picture), so nothing lights up."""
+    before = counters(transport)
+    for fill in (0xF5, 0xF6):                # as a range byte neither is allowed
+        st, echo, _, _ = transport.command(STREAM_FRAME_CMD, bytes([fill]) * 8124, 2.0)
+        assert (st, echo) == (1, STREAM_FRAME_CMD)
+    d = change(transport, before)
+    assert (d["frames_run"], d["dropped"]) == (2, 0)
 
 
 def test_a_frame_in_two_parts_is_run(transport):
     frame = encode_frame(5, GET_HEALTH_CMD)
     for at in range(1, len(frame)):
         transport._send(frame[:at])
-        time.sleep(0.05)
+        time.sleep(0.05 if at > 1 else 1.5)      # no time limit
         transport._send(frame[at:])
         assert transport._next_reply(1.0)[:3] == (5, 0, GET_HEALTH_CMD)
 
@@ -141,10 +153,22 @@ def test_a_command_waits_for_the_reply_before_it(transport):
     before = counters(transport)
     n = 600                                  # 600 health replies are far more than the USB buffers hold
     transport._send(b"".join(encode_frame(1 + i % 255, GET_HEALTH_CMD) for i in range(n)))
-    time.sleep(1.0)
+    time.sleep(0.5)                          # after 1 s replies are dropped: the next test
     got = [transport._next_reply(2.0)[0] for _ in range(n)]
     assert got == [1 + i % 255 for i in range(n)]
-    assert change(transport, before)["replies"] == n
+    d = change(transport, before)
+    assert (d["replies"], d["replies_dropped"]) == (n, 0)
+
+
+def test_a_stop_runs_although_the_host_reads_nothing(transport):
+    before = counters(transport)
+    n = 2000                                 # their replies, 200 kB, do not fit into the buffers on both sides
+    transport._send(b"".join(encode_frame(1 + i % 255, GET_HEALTH_CMD) for i in range(n)) + encode_frame(9, STOP_DISPLAY_CMD))
+    time.sleep(3.0)
+    transport.drop_input()
+    d = change(transport, before)
+    assert d["frames_run"] == n + 1 and d["replies_dropped"] > 0
+    assert d["replies"] + d["replies_dropped"] == n + 1
 
 
 def test_a_chunk_without_an_upload_is_refused(transport):

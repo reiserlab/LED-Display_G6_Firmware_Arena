@@ -57,26 +57,28 @@ static int usbRead(uint8_t *p, size_t n) {
 }
 
 void SerialManager::serviceUsb() {
-  const uint32_t now = millis();
-  if (cmd_ready_) {   // the previous command has not run, or its reply still waits
-    frames_.hold(now);
-    return;
-  }
-  frames_.pass(now);
-  const int avail = Serial.available();
-  if (avail > 0) {
-    const size_t to_read = min((size_t)avail, frames_.room());
-    if (to_read > 0) {
-      const int n = usbRead(frames_.tail(), to_read);
-      if (n > 0) frames_.added((size_t)n);
+  if (cmd_ready_) return;   // the command before has not run: its reply, or the one before that, still waits
+  // The bound is for a host that sends without end: the largest frame, every
+  // byte escaped, takes about one pass.
+  for (size_t taken = 0; taken < 2 * RX_BUF_SIZE; ) {
+    if (usb_at_ == usb_len_) {
+      const int avail = Serial.available();
+      const int n = avail > 0 ? usbRead(usb_in_, min((size_t)avail, sizeof(usb_in_))) : 0;
+      usb_at_  = 0;
+      usb_len_ = n > 0 ? (size_t)n : 0;
+      if (usb_len_ == 0) break;
+    }
+    const size_t used = frames_.feed(usb_in_ + usb_at_, usb_len_ - usb_at_);
+    usb_at_ += used;
+    taken   += used;
+    if (frames_.ready()) {
+      cmd_ready_ = acceptFrame();
+      if (cmd_ready_) break;
+      frames_.release();
     }
   }
-  FrameLink::Frame f;
-  while (!cmd_ready_ && frames_.next(f)) {
-    cmd_ready_ = accept(f);
-    if (!cmd_ready_) frames_.release();
-  }
 
+  const uint32_t now = millis();
   const uint32_t dropped = frames_.counters.dropped - dropped_recorded_;
   if (dropped > 0 && (uint32_t)(now - drop_record_ms_) >= drop_record_interval_ms) {
     Telemetry::state(Telemetry::ST_TELEMETRY, 0xED, (uint16_t)min(dropped, (uint32_t)0xFFFF));
@@ -86,24 +88,25 @@ void SerialManager::serviceUsb() {
 }
 
 // Put a good frame into the form the handlers read. False: it is not run.
-bool SerialManager::accept(const FrameLink::Frame &f) {
-  if (f.request == 0) {   // 0 is for frames the controller sends: no reply could name this command
+bool SerialManager::acceptFrame() {
+  if (frames_.request() == 0) {   // 0 is for frames the controller sends: no reply could name this command
     ++refused_;
     return false;
   }
-  cmd_request_         = f.request;
-  parsed_cmd_.cmd      = f.opcode;
-  parsed_cmd_.body     = f.at + FrameLink::kBodyAt;
-  parsed_cmd_.body_len = f.body_len;
+  uint8_t *const body  = frames_.body();
+  cmd_request_         = frames_.request();
+  parsed_cmd_.cmd      = frames_.opcode();
+  parsed_cmd_.body     = body;
+  parsed_cmd_.body_len = frames_.bodyLen();
   parsed_cmd_.data     = nullptr;
   parsed_cmd_.data_len = 0;
-  const size_t n = (size_t)f.body_len + 1;
-  if (f.opcode != AC::STREAM_FRAME_CMD && f.opcode != AC::UPLOAD_CHUNK_CMD
+  const size_t n = (size_t)parsed_cmd_.body_len + 1;
+  if (parsed_cmd_.cmd != AC::STREAM_FRAME_CMD && parsed_cmd_.cmd != AC::UPLOAD_CHUNK_CMD
       && n <= AC::constants::short_command_byte_count_max) {
     // The byte in front of the opcode held the request number, which is kept
     // above: it becomes the length byte of the handlers' form.
-    f.at[FrameLink::kBodyAt - 2] = (uint8_t)n;
-    parsed_cmd_.data     = f.at + FrameLink::kBodyAt - 2;
+    body[-2] = (uint8_t)n;
+    parsed_cmd_.data     = body - 2;
     parsed_cmd_.data_len = (uint16_t)(n + 1);
   }
   return true;
@@ -115,20 +118,34 @@ void SerialManager::commandConsumed() {
   frames_.release();
 }
 
+// Never blocks on a host that does not read: USB gets what it has room for (a
+// reply can be larger than all its buffers), the rest waits here, and the next
+// command waits behind it (hasCommand()).
 void SerialManager::flushResponses() {
   if (resp_len_ == 0) return;
-
-  // Never block on a host that does not read: the reply waits here until the
-  // USB buffers take all of it, and the next command waits behind it
-  // (hasCommand()).
-  if (Serial.availableForWrite() < (int)resp_len_) return;
-
   Health::mark(Health::OP_USB_WRITE);  // #50 breadcrumb: USB CDC write + flush
-  // Short only when USB goes away in this moment: the host then sees no whole reply.
-  if (Serial.write(resp_buf_, resp_len_) == resp_len_) ++replies_sent_;
-  Serial.flush();
+  bool gone = false;                   // USB is not connected, or went away in this moment
+  while (resp_at_ < resp_len_ && !gone) {
+    uint8_t out[512];
+    const int room = Serial.availableForWrite();
+    if (room < 2) break;               // 2: an escaped byte is never parted
+    const size_t n = FrameLink::escape(resp_buf_, resp_len_, resp_at_, out, min((size_t)room, sizeof(out)));
+    gone      = Serial.write(out, n) != n;
+    usb_full_ = false;
+  }
+  if (resp_at_ == resp_len_ || gone) {
+    Serial.flush();
+    ++(gone ? replies_dropped_ : replies_sent_);
+    resp_len_ = 0;
+  } else if (usb_full_ || (uint32_t)(millis() - resp_ms_) >= reply_wait_ms) {
+    ++replies_dropped_;                // sent in part, it is an unfinished frame to the host
+    resp_len_ = 0;
+    usb_full_ = true;
+  }
   Health::clear();
-  resp_len_ = 0;
+#ifdef DEBUG_SERIAL
+  debug_text_hold = resp_len_ > 0 && resp_at_ > 0;
+#endif
 }
 
 void SerialManager::sendResponse(uint8_t cmd_echo, uint8_t status,
@@ -137,6 +154,8 @@ void SerialManager::sendResponse(uint8_t cmd_echo, uint8_t status,
   if (payload == nullptr || payload_len > AC::constants::reply_payload_byte_count_max) payload_len = 0;
   if (payload_len > 0 && payload != body + 1) memmove(body + 1, payload, payload_len);
   body[0]   = status;
+  resp_at_  = 0;
+  resp_ms_  = millis();
   resp_len_ = FrameLink::seal(resp_buf_, reply_request_, cmd_echo, 1 + payload_len);
 }
 

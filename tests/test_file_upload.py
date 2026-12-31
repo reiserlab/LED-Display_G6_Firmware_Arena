@@ -12,11 +12,12 @@ import time
 
 import pytest
 
-from .commands import (ALL_ON_CMD, DELETE_PATTERN_FILE_CMD, GET_FILE_COUNT_CMD, GET_HEALTH_CMD, GET_PATTERN_FILENAME_CMD,
-                       STOP_DISPLAY_CMD, UPLOAD_BEGIN_CMD, UPLOAD_CANCEL_CMD, UPLOAD_CHUNK_CMD, UPLOAD_COMMIT_CMD)
+from .commands import (ALL_OFF_CMD, ALL_ON_CMD, DELETE_PATTERN_FILE_CMD, GET_FILE_COUNT_CMD, GET_HEALTH_CMD,
+                       GET_PATTERN_FILENAME_CMD, SET_PATTERN_FILENAME_CMD, SET_REFRESH_RATE_CMD, STOP_DISPLAY_CMD, STREAM_FRAME_CMD,
+                       TRIAL_PARAMS_CMD, UPLOAD_BEGIN_CMD, UPLOAD_CANCEL_CMD, UPLOAD_CHUNK_CMD, UPLOAD_COMMIT_CMD)
 from .transport import CHUNK, UPLOAD_FIRMWARE
 
-WRONG_OFFSET, CE_SD_NOT_PRESENT, CE_FRAME_CRC, CE_DISPLAY_ACTIVE, CE_NO_UPLOAD, CE_LIST_CHANGED = 2, 4, 7, 10, 13, 14
+WRONG_OFFSET, CE_SD_NOT_PRESENT, CE_FRAME_CRC, CE_DISPLAY_ACTIVE, CE_NO_UPLOAD, CE_UPLOAD_OPEN = 2, 4, 7, 10, 13, 15
 NAME = "hil_upload.pat"
 DATA = random.Random(1).randbytes(2 * CHUNK + 777)
 
@@ -71,6 +72,7 @@ def pattern(transport):
     st, _, p, _ = transport.rename_file(0, NAME)
     assert st == 0
     yield struct.unpack("<H", p)[0]
+    transport.command(UPLOAD_CANCEL_CMD, timeout=5.0)
     assert delete(transport, names(transport).index(NAME) + 1) == 0
 
 
@@ -157,27 +159,40 @@ def test_refused_begins(transport):
     assert transport.command(UPLOAD_CHUNK_CMD, bytes(4 + CHUNK + 1))[0] == 1      # too much
 
 
-def test_an_index_that_names_another_file_is_refused(transport, pattern):
-    assert begin(transport, pattern, b"abc") == 0 and chunk(transport, 0, b"abc") == (0, 3)
-    st, _, p, _ = transport.rename_file(pattern, "hil_upload2.pat")
-    assert st == 0
-    assert commit(transport) == CE_LIST_CHANGED
-    assert transport.rename_file(struct.unpack("<H", p)[0], NAME)[0] == 0
-    assert transport.download_file(names(transport).index(NAME) + 1)[2] == DATA
-
-
-def test_a_display_does_not_end_the_upload(transport, pattern):
+def test_only_stop_and_reads_run_during_an_upload(transport, pattern):
+    """Everything else is refused, changes nothing and leaves the upload open."""
     new = DATA[:3 * 100]
+    before = names(transport)
     assert begin(transport, pattern, new) == 0 and chunk(transport, 0, new[:100]) == (0, 100)
-    try:
-        assert transport.command(ALL_ON_CMD, bytes([6]))[0] == 0      # the dimmest range
-        assert chunk(transport, 100, new[100:200])[0] == CE_DISPLAY_ACTIVE
-        assert commit(transport) == CE_DISPLAY_ACTIVE and begin(transport, pattern, new) == CE_DISPLAY_ACTIVE
-    finally:
-        transport.command(STOP_DISPLAY_CMD)
+    for cmd, args in ((ALL_ON_CMD, bytes([6])), (ALL_OFF_CMD, b""), (DELETE_PATTERN_FILE_CMD, struct.pack("<H", pattern)),
+                      (SET_PATTERN_FILENAME_CMD, struct.pack("<HB", pattern, 5) + b"x.pat"), (SET_REFRESH_RATE_CMD, b"\x90\x01"),
+                      (TRIAL_PARAMS_CMD, bytes(11)), (STREAM_FRAME_CMD, b"FR\0\0" + bytes(1060)), (0x84, b"\x01\0")):
+        assert transport.command(cmd, args, 5.0)[:2] == (CE_UPLOAD_OPEN, cmd)
+    assert transport.command(STOP_DISPLAY_CMD)[0] == 0 and transport.command(GET_HEALTH_CMD)[0] == 0
+    assert names(transport) == before
     assert chunk(transport, 100, new[100:200]) == (0, 200) and chunk(transport, 200, new[200:]) == (0, 300)
     assert commit(transport) == 0
+    assert transport.command(ALL_OFF_CMD)[0] == 0
     assert transport.download_file(pattern)[2] == new
+
+
+def test_a_commit_sent_again_is_answered(transport, pattern):
+    """Its reply was lost."""
+    new = DATA[::-1]
+    assert transport.upload_file(pattern, new)[0] == 0
+    st, _, p, _ = transport.command(UPLOAD_COMMIT_CMD, timeout=10.0)
+    assert (st, struct.unpack("<I", p)[0]) == (0, binascii.crc32(new))
+    assert begin(transport, pattern, b"") == 1 and commit(transport) == CE_NO_UPLOAD
+    assert transport.download_file(pattern)[2] == new
+
+
+def test_a_running_display_refuses_the_begin(transport, pattern):
+    try:
+        assert transport.command(ALL_ON_CMD, bytes([6]))[0] == 0      # the dimmest range
+        assert begin(transport, pattern, b"abc") == CE_DISPLAY_ACTIVE
+    finally:
+        transport.command(STOP_DISPLAY_CMD)
+    assert transport.download_file(pattern)[2] == DATA
 
 
 def test_an_upload_left_alone_ends_after_30_s(transport, pattern):

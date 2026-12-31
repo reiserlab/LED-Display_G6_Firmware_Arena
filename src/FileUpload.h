@@ -24,7 +24,7 @@ class FileUpload {
   uint8_t begin(uint16_t target, uint32_t size, uint32_t crc32);
   uint8_t chunk(uint32_t offset, const uint8_t *data, size_t len);
   uint8_t commit(uint32_t &crc32_out);
-  void    cancel();
+  void    cancel();   // also forgets the last commit
   void    service() { if (open_ && (uint32_t)(millis() - last_ms_) >= kIdleMs) cancel(); }
 
   const char *error() const { return error_; }
@@ -36,7 +36,6 @@ class FileUpload {
   FsFile      file_;              // SdFat's own file: its sync() and close() say whether the card took the bytes
   bool        open_       = false;
   uint16_t    target_     = 0;
-  uint16_t    generation_ = 0;    // SdManager::generation() at the begin: target 1..n names that file only while it is the same
   uint32_t    size_       = 0;
   uint32_t    crc_want_   = 0;
   uint32_t    crc_        = 0;    // running
@@ -44,6 +43,7 @@ class FileUpload {
   uint32_t    last_at_    = 0;    // the last chunk, to know it again when its reply was lost
   uint32_t    last_len_   = 0;
   uint32_t    last_ms_    = 0;
+  bool        committed_  = false;   // the last upload is in its place; crc_want_ is its CRC-32
   const char *error_      = "";
 
   uint8_t fail(uint8_t status, const char *text) { error_ = text; return status; }

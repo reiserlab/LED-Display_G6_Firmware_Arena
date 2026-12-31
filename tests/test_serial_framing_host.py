@@ -4,7 +4,8 @@ src/SerialManager.cpp and src/FrameLink.h themselves are compiled on the host, w
 clock and a fake USB port (tests/host/serial_framing_host_test.cpp, stand-ins for the Teensy
 headers in tests/host/arduino_stub/), and get the wire-format vectors of
 tests/data/host_link_vectors.json, the same file the other hosts test with. The rest of the
-C++ test: cut, damaged and random input, the limits, and one reply at a time.
+C++ test: cut, damaged and random input, the limits, one reply at a time, and a host that does
+not read. The Python host (tests/transport.py) gets the same vectors.
 
 Skipped when no C++ compiler is on the path.
 
@@ -18,6 +19,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
+
+from .transport import COMMAND_N_MAX, REPLY_N_MAX, encode_frame, split_frames
 
 # The board flags only satisfy src/constants.h (a build without one is refused there); the
 # framing is the same code for every board.
@@ -52,6 +55,23 @@ def test_serial_framing_on_the_host(tmp_path):
     run = subprocess.run([str(exe)], input="\n".join(vector_lines(data)), capture_output=True, text=True, timeout=60)
     want = f"ok {len(data['frames'])} frames {len(data['sequences'])} sequences"
     assert run.returncode == 0 and run.stdout.strip() == want, run.stdout + run.stderr
+
+
+def test_the_python_host_agrees_with_the_vectors():
+    data = json.loads((Path(__file__).resolve().parent / "data" / "host_link_vectors.json").read_text())
+    for f in data["frames"]:
+        parts = f["request"], f["opcode"], bytes.fromhex(f["body"])
+        wire = bytes.fromhex(f["frame"])
+        n_max = COMMAND_N_MAX if f["direction"] == "host to controller" else REPLY_N_MAX
+        assert encode_frame(*parts) == wire, f["name"]
+        assert split_frames(wire, n_max) == ([parts], b""), f["name"]
+        for cut in range(1, min(len(wire), 600)):       # read in two pieces
+            assert split_frames(wire[:cut], n_max) == ([], wire[:cut]), f["name"]
+    todo = [(REPLY_N_MAX, q["bytes"], q) for q in data["replies"]]
+    todo += [(COMMAND_N_MAX, "".join(b for _, b in q["writes"]), q) for q in data["sequences"]]
+    for n_max, wire, q in todo:
+        got, rest = split_frames(bytes.fromhex(wire), n_max)
+        assert [[r, op, body.hex()] for r, op, body in got] == q["expect"] and not rest, q["name"]
 
 
 # The three statements of SerialManager.cpp that the host build removes (usbRead: mask the USB

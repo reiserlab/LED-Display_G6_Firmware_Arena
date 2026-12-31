@@ -162,7 +162,7 @@ All source files live in `src/`.
 ## Host link
 
 Commands and replies are frames with a start mark, a length, a request number and a check sum.
-All numbers are little-endian.
+All numbers are little-endian. The fields:
 
 | Byte | Field |
 |---|---|
@@ -173,7 +173,13 @@ All numbers are little-endian.
 | 5 to 3+N | body: the arguments of a command; status byte and payload of a reply |
 | 4+N, 5+N | CRC-16/CCITT-FALSE over bytes 1 to 3+N (`binascii.crc_hqx(data, 0xFFFF)` in Python) |
 
-Example: Stop is `F5 01 00 07 30 B0 5D`. No byte is escaped: `F5` may stand anywhere inside.
+Example: Stop is `F5 01 00 07 30 B0 5D`.
+
+**Escaping.** Behind the start mark, the check sum included, a byte `F5` is sent as `F6 01` and a
+byte `F6` as `F6 02`. So an `F5` on the wire is always the start of a frame. Length and check sum
+are counted before the escaping. A frame grows by one byte for each `F5` or `F6` in it: about 1 byte
+for a real 16-level pattern frame, twice the size if every byte is one of the two.
+
 Test vectors for other programs: `tests/data/host_link_vectors.json`. A Python host:
 `tests/transport.py`.
 
@@ -195,33 +201,32 @@ Test vectors for other programs: `tests/data/host_link_vectors.json`. A Python h
   mark and check sum).
 
 **Damaged and incomplete input.** A command runs only from a whole frame with the right check
-sum. Otherwise nothing runs and nothing is sent: the controller drops the `F5` and looks for the
-next one in the bytes behind it. A frame that is not complete 250 ms after its start was read is
-given up in the same way; every start has 250 ms of its own, and time in which the controller did
-not read does not count. If a good frame ends in the byte `F5` and the next byte is not `F5`, that
-last byte is tried as the start of the next frame too: it may be the first byte of the command
-after a write that was cut one byte short. So a Stop after a write that was cut short is run as a
-Stop, about a quarter of a second later at most, and the host need not wait before it sends.
+sum. An `F5` always starts a new frame and ends an unfinished one, so a Stop behind a command that was
+cut short runs at once. A frame with a wrong check sum, length or escape is dropped whole and is not
+searched for another one: whatever a file or a picture holds, its bytes are not taken for a command,
+also when the frame around them is cut short. No time is
+counted; an unfinished frame waits for its rest or for the next `F5`. While a panel scan or sweep
+holds the main loop up, a Stop waits for the end of that step, up to 3.4 s, as any command does.
 
-Two limits are known. A cut command can still take two or more bytes of the next one if they fit
-its check sum (1 in 65,536 of such cuts): the next command is then lost. And a cut or damaged
-frame whose contents hold a whole frame (a file of recorded link traffic, for example) runs that
-inner frame. While a panel scan
-or sweep holds the main loop up, a Stop waits for the end of that step, up to 3.4 s, as any
-command does.
+Two limits are accepted. A byte damaged on the way can turn into an `F5`; the bytes behind it then run
+as a command if they happen to be one, with a fitting check sum (USB has check sums of its own and
+repeats a damaged packet, so this is not expected). And bytes that are not of this form at all (a program for earlier firmware that
+streams to this one) can look like a short frame with a fitting check sum by chance, for random
+pixels at 400 frames per second about once in 3 hours (computed, not measured).
 
-**No reply** can mean that the command was damaged, that the reply was, or that the command is
-still running. Sending again is safe for a command that may run twice. Before repeating one that
-may not (a delete moves the indexes behind it), read the state.
+**No reply** can mean that the command was damaged, that the reply was damaged or dropped, or that
+the command is still running. Sending again is safe for a command that may run twice. Before
+repeating one that may not (a delete moves the indexes behind it), read the state.
 
-**One reply at a time.** The next command starts when the reply before it has been handed to USB.
-No reply is written over another. A host that writes on without reading is stopped by this once
-about 6 kB of replies wait, **its Stop included**: read every reply.
+**One reply at a time.** The next command starts when the reply before it has been handed to USB, so
+no reply is written over another. A reply that USB has not taken whole after 1 s, because the host does
+not read, is dropped, and from then on so is every reply that finds no room at all, until USB takes bytes
+again. The commands run on: a Stop behind one waiting reply runs at most about 1 s late.
 
-`GET_LINK_COUNTERS` (`0x9C`) counts since the start: version 1, then six u32: frames run; bad
-check sums; frames given up; commands refused before they ran (number 0, too long); bytes dropped
-outside frames; replies sent. `F5` also occurs inside data, so after one damaged frame "bad check
-sums" can grow by more than 1.
+`GET_LINK_COUNTERS` (`0x9C`) counts since the start: version 2, then seven u32: commands run; bad
+frames (check sum, length or escape); unfinished frames, ended by the next `F5`; commands refused
+before they ran (number 0, too long, or not allowed while an upload is open); bytes dropped, in no
+good frame; replies sent; replies dropped.
 
 The full, current opcode list (host→controller and controller→panel) lives in
 [`g6_03-controller.md`](https://github.com/reiserlab/Modular-LED-Display/blob/main/docs/development/g6_03-controller.md#command-registry)
@@ -247,8 +252,13 @@ kept as `<name>.upload-old` until the new one is in its place; if the power goes
 next start puts one of the two back. (The start can then leave a file `/upload.same0` to `9`: a
 second name of a file's data, which the firmware does not touch. Deleting it on a computer damages
 that file: format the card instead.) Chunks come in order; the last one
-may be sent again when its reply did not arrive. Other commands work between chunks. 30 s without
-a chunk end the upload, and so do a restart and a new begin.
+may be sent again when its reply did not arrive (its bytes are not compared with the first ones: the
+CRC-32 decides at the commit). A commit may be sent again too: it gives status 0 and the CRC-32 of the
+last commit that was done, until the next begin or cancel. 30 s without a chunk end the upload, and
+so do a restart and a new begin.
+
+While an upload is open only Stop, the upload commands and reads (the `GET_` commands) run. Any other
+command gets status 15 and changes nothing. A host that did not begin the upload sends `0x8D`.
 
 | Status of `0x87`, `0x89`, `0x8B` | |
 |---|---|
@@ -256,13 +266,12 @@ a chunk end the upload, and so do a restart and a new begin.
 | 2 | wrong offset, the payload is the right one (u32) |
 | 4 | no SD card |
 | 7 | size or CRC-32 does not match at the commit |
-| 10 | a display is running; the upload stays open: Stop, then send the chunk again |
+| 10 | a display is running or the error glyph shows; an open upload stays open: Stop, then send it again |
 | 13 | no upload is open |
-| 14 | the pattern list changed since the begin, so the index may name another file |
 
 **Read.** Indexes `0xFF00` and `0xFF01` are `/MANIFEST.bin` and `/MANIFEST.txt`. When the
 generation changes between two blocks, start over. An archive of the card is built by the host
-from block reads. A browser on macOS holds about 1 KB of serial input: start with blocks of 512
+from block reads. A browser on macOS holds about 1 KB of serial input: start with blocks of 480
 bytes there (larger ones are not measured).
 
 The commands `0x84`, `0x85`, `0x8A` and `0xE0` of earlier firmware sent raw file bytes outside
