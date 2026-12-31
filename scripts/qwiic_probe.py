@@ -8,7 +8,6 @@ readings so you can wave a hand / toggle the arena LEDs and watch them move.
 
     pixi run qwiic-probe                         # auto-detect the USB-CDC port
     pixi run qwiic-probe -- --port /dev/cu.usbmodem1234
-    pixi run qwiic-probe -- --ip 10.0.0.x        # over TCP
     pixi run qwiic-probe -- --loop 20 --interval 0.5
 
 Exit codes: 0 all identified sensors OK, 1 no controller / firmware lacks
@@ -42,22 +41,18 @@ from tests.qwiic_sensors import (  # noqa: E402
     locate_devices,
     reach,
 )
-from tests.transport import SerialTransport, TcpTransport  # noqa: E402
+from tests.transport import SerialTransport  # noqa: E402
 from scripts.arena_port import describe_usb_ports, list_arena_ports  # noqa: E402
 
 
 def open_transport(args):
-    if args.ip:
-        t = TcpTransport(args.ip)
-        t.open()
-        return t, f"tcp {args.ip}"
     port = args.port
     if not port:
         # Fail closed on more than one candidate: these scripts write sensor registers,
         # so probing the wrong controller silently is worse than stopping (issue #61).
         ports = list_arena_ports()
         if not ports:
-            sys.exit(f"no G6 arena USB-CDC port found (saw: {describe_usb_ports()}) — pass --port or --ip")
+            sys.exit(f"no G6 arena USB-CDC port found (saw: {describe_usb_ports()}) — pass --port")
         if len(ports) > 1:
             sys.exit(f"several arena/Teensy ports: {', '.join(ports)} — pass --port")
         port = ports[0]
@@ -170,7 +165,6 @@ def read_all(t, sensors) -> list[str]:
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", help="USB-CDC device (auto-detected if omitted)")
-    ap.add_argument("--ip", help="controller IP for TCP instead of serial")
     ap.add_argument("--loop", type=int, default=1, help="number of reading rounds (default 1)")
     ap.add_argument("--interval", type=float, default=0.5, help="seconds between rounds")
     args = ap.parse_args()

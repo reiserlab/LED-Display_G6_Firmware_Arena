@@ -224,13 +224,12 @@ def _reconnect_after_reset(transport, first_cmd, deadline_s=20.0):
             raise RuntimeError("controller did not come back after SYSTEM_RESET")
         time.sleep(0.2)
     time.sleep(0.5)  # late replies to the probes that timed out arrive now
-    transport._ser.reset_input_buffer()
+    transport.drop_input()
     # 4 s: the boot presence scan or a fingerprint step can hold a reply for seconds here.
     st, echo, _, _ = transport.command(GET_CONTROLLER_INFO_CMD, timeout=4.0)
     assert st == 0 and echo == GET_CONTROLLER_INFO_CMD, "transport out of sync after reset"
 
 
-@pytest.mark.serial_only  # the reset helper reopens the USB CDC port
 def test_display_started_before_boot_scan_cancels_it(transport, display_off):
     """A display the host starts before the 3.5 s late boot step must cancel the boot scan —
     otherwise the scan lands in the display's first inter-trial ALL_OFF and delays the next
@@ -257,7 +256,6 @@ def test_display_started_before_boot_scan_cancels_it(transport, display_off):
     assert not hdr["flags"] & FLAG_BOOT_SCAN_PENDING, "0xD0 reply: a cancelled boot scan must not stay pending"
 
 
-@pytest.mark.serial_only  # the reset helper reopens the USB CDC port
 def test_short_display_inside_the_retry_wait_cancels_the_retry(transport, display_off):
     """The cancel is latched: a display that starts AND ends while the boot scan's retry is
     still waiting must cancel it. Otherwise the retry runs in the gap before the next
@@ -301,7 +299,6 @@ def test_boot_scan_flag_feature_bit(transport):
     assert controller_features(payload) & (1 << FEATURE_BOOT_SCAN_FLAG)
 
 
-@pytest.mark.serial_only  # the reset helper reopens the USB CDC port
 def test_boot_scan_pending_marks_the_slow_start(transport, display_off):
     """After a reset the boot blank + presence scan (and its one retry when panels are
     absent) stall replies. Flags bit 0x20 must stay set until the last of them has run.
@@ -356,7 +353,6 @@ def test_boot_scan_pending_marks_the_slow_start(transport, display_off):
         pytest.skip("the boot scan had finished before the first reply (no retry on this arena)")
 
 
-@pytest.mark.serial_only  # the reset helper reopens the USB CDC port
 def test_led_scan_refused_while_boot_scan_pending(transport, display_off):
     """An LED scan (0xDB) sent while the start-up panel scan is still due is refused with
     status 1 and "Start-up panel scan not done yet": that scan would end it a few seconds

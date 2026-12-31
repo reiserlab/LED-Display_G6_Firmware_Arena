@@ -50,12 +50,10 @@ from .commands import (
 )
 from .telemetry_codec import NO_ACK, build_get_block, parse_block
 from .test_health import read_health
-from .transport import parse_response
 
 SECONDS = float(os.environ.get("USB_SOAK_SECONDS", "0"))
 
 pytestmark = [
-    pytest.mark.serial_only,
     pytest.mark.skipif(SECONDS <= 0, reason="opt-in soak: set USB_SOAK_SECONDS"),
 ]
 
@@ -67,19 +65,16 @@ def _stream_frame(panels, grid):
     block = st_helpers.build_block(st_helpers.PANEL_CMD_GS16_ONESHOT,
                                    st_helpers.pack_gray_16(grid, 1))
     frame = bytes([ord("F"), ord("R"), 0, 0]) + block * panels
-    return bytes([STREAM_FRAME_CMD, len(frame) & 0xFF, len(frame) >> 8]) + frame
+    return frame
 
 
 def _probe(transport):
     """After a missing reply: is the next command answered correctly?"""
-    transport._send(bytes([1, GET_HEALTH_CMD]))
     try:
-        st, echo, _, _ = parse_response(transport._recv_raw(timeout=2.0))
-    except (RuntimeError, ValueError) as exc:
-        return f"the next GET_HEALTH got no usable reply ({exc}); cause unknown, input may be out of step"
-    if (st, echo) == (0, GET_HEALTH_CMD):
-        return "the next GET_HEALTH was answered correctly, so one reply was lost and input is in step"
-    return f"the next GET_HEALTH was answered with status {st}, echo {echo:#x}: replies are out of step"
+        st = transport.command(GET_HEALTH_CMD, timeout=2.0)[0]
+    except RuntimeError as exc:
+        return f"the next GET_HEALTH got no reply either ({exc}); cause unknown, input may be out of step"
+    return f"the next GET_HEALTH was answered (status {st}), so one command or reply was lost and input is in step"
 
 
 def test_usb_input_stays_in_step(transport):
@@ -108,9 +103,8 @@ def test_usb_input_stays_in_step(transport):
         assert st == 0
         t0 = time.monotonic()
         while time.monotonic() - t0 < SECONDS:
-            transport._send(frames[sent % len(frames)])
             try:
-                st, echo, _, _ = parse_response(transport._recv_raw(timeout=4.0))
+                st, echo, _, _ = transport.command(STREAM_FRAME_CMD, frames[sent % len(frames)], 4.0)
             except RuntimeError:
                 at = time.monotonic() - t0
                 pytest.fail(f"no reply to stream frame {sent} after {at:.1f} s: {_probe(transport)}")

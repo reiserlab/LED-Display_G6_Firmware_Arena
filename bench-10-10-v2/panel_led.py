@@ -15,9 +15,9 @@ import time
 import zlib
 
 sys.path.insert(0, ".")
-from tests.transport import SerialTransport, parse_response  # noqa: E402
+from tests.transport import UPLOAD_FIRMWARE, SerialTransport  # noqa: E402
 
-SCAN, INV, FWINFO, SETFW, PROGRAM, VERIFY, DIAG = 0xD0, 0xD1, 0xE3, 0xE0, 0xC8, 0xC9, 0xD6
+SCAN, INV, FWINFO, PROGRAM, VERIFY, DIAG = 0xD0, 0xD1, 0xE3, 0xC8, 0xC9, 0xD6
 STATUS = ["unknown", "absent", "present", "match", "differs", "no reference", "isp failed"]
 
 
@@ -84,10 +84,7 @@ def main():
             name = args[1] if len(args) > 1 else args[0].split("/")[-1].replace(".bin", "")
             data = image + footer(image, name)
             print(f"image {len(image)} bytes CRC 0x{zlib.crc32(image):08X}, file {len(data)} bytes")
-            t._send(bytes([SETFW]) + struct.pack("<Q", len(data)))
-            for i in range(0, len(data), 4096):
-                t._send(data[i:i + 4096])
-            st, echo, p, _ = parse_response(t._recv_raw(60.0))
+            st, echo, p, _ = t.upload_file(UPLOAD_FIRMWARE, data, timeout=60.0)
             got = struct.unpack("<I", bytes(p)[:4])[0] if st == 0 else None
             ok = got == zlib.crc32(data)
             print("status", st, "file CRC", f"0x{got:08X}" if got is not None else bytes(p), "OK" if ok else "MISMATCH")

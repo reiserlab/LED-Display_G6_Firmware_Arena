@@ -55,7 +55,6 @@ def phase(t, label, seconds, work):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port")
-    ap.add_argument("--ip")
     ap.add_argument("--seconds", type=float, default=10.0, help="length of each phase (default 10)")
     args = ap.parse_args()
 

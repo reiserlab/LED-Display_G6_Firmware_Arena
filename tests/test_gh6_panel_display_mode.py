@@ -11,7 +11,6 @@ analyser; these tests cover the protocol layer only.
 
 Run:
     pixi run test-serial
-    pixi run test-tcp -- --ip 10.0.0.x
 """
 
 import pytest

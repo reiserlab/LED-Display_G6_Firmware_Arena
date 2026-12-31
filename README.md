@@ -1,13 +1,13 @@
 # G6 Arena Slim
 
-G6 Arena Controller firmware (Teensy 4.1, two SPI buses, G6 panel protocol) for the **arena_10-10 v2**, the **arena_10-14** and the arena_10-10 v1.1.7: 40 panel positions in a 4x10 grid. One build per board, see [Build](#build).
+G6 Arena Controller firmware (Teensy 4.1, two SPI buses, G6 panel protocol) for the **arena_10-10 v2** and the **arena_10-14**: 40 panel positions in a 4x10 grid. One build per board, see [Build](#build).
 
-Structurally based on G4.1-ArenaSlim: single main loop, no QP framework, same response framing, same G4 host command opcodes (with G6-dropped commands rejected).
+Structurally based on G4.1-ArenaSlim: single main loop, no QP framework, same G4 host command opcodes (with G6-dropped commands rejected). Commands and replies travel in checked frames of their own, see [Host link](#host-link).
 
 Current capabilities:
 
 - **G4 display Modes 2, 3, 4, and 5.** Mode 5 streams full arena frames over USB; Modes 2/3/4 play `.pat` files from the SD card (open-loop auto-advance, host-commanded frame, and AIN0 closed-loop velocity).
-- **Command transport: USB-CDC serial.** Current builds accept commands over USB-CDC only. A second transport, TCP (port 62222, the same wire framing and command set), is in the source. **TCP is not actively supported or tested; it worked in earlier firmware versions.** In the current builds the network start is commented out in `src/main.cpp`, so a controller does not answer on TCP — see [TCP transport](#tcp-transport--not-actively-supported).
+- **Command transport: USB-CDC serial**, in frames with a check sum ([Host link](#host-link)). There is no Ethernet command source; the one of earlier firmware versions is in the git history.
 - **`get-controller-info` (0xC2)** capability handshake and a **controller error display** ("CE / NN" glyph) for SD/CRC/parameter faults.
 - **`get-health` (0xCA)** read-only telemetry (loop/SD/SPI/USB counters, reset cause) plus a **reset-surviving breadcrumb** for soak-testing the Mode-3 streaming wedge (issue #50) — see [Health + breadcrumb](#health--breadcrumb-get-health-0xca).
 - **`get-firmware-version` (0xCB)** compiled-in **build identity** (git SHA, branch, dirty flag, UTC build date, arena rows×cols) so any controller can be pinned to the exact build it runs — see [Build identity](#build-identity-get-firmware-version-0xcb).
@@ -23,10 +23,7 @@ Current capabilities:
 ## Quickstart
 
 **You only need [pixi](https://pixi.sh/) installed.** Everything else — PlatformIO, the Teensy
-compiler, Python — is fetched automatically the first time you run a `pixi run` task. The one
-optional extra is a **Chromium-based browser** (Chrome / Edge / Opera / Brave) for the
-[Arena Console](https://reiserlab.github.io/webDisplayTools/arena_console.html) (a browser-based
-Web Serial control panel) in step 4.
+compiler, Python — is fetched automatically the first time you run a `pixi run` task.
 
 1. **Connect the controller.** Plug the Teensy 4.1 on the G6 arena into your computer via USB.
 2. **Flash the controller firmware** with the one task for your board (nothing checks the
@@ -36,17 +33,18 @@ Web Serial control panel) in step 4.
    |---|---|
    | arena_10-10 v2 | `pixi run deploy-10-10-v2` |
    | arena_10-14 | `pixi run deploy-10-14` |
-   | arena_10-10 v1.1.7 | `pixi run deploy-10-10-v1` |
 3. **Install the panels.** Add G6 panels running the most recent panel firmware from
    [`reiserlab/LED-Display_G6_Firmware_Panel`](https://github.com/reiserlab/LED-Display_G6_Firmware_Panel).
-4. **Open the [Arena Console](https://reiserlab.github.io/webDisplayTools/arena_console.html)**
-   in a **Chromium-based** browser (Chrome / Edge / Opera / Brave — Web Serial is not in Firefox
-   or Safari).
-5. **Connect to the arena.** Click **Connect to G6 Arena** and pick the correct serial port from
-   the chooser (typically `/dev/ttyACM*` on Linux, `COM*` on Windows, `/dev/cu.usbmodem*` on
-   macOS). Close any other program holding the port (e.g. `pixi run monitor-10-10-v2`) first.
-6. **Light it up.** Click any command — **All On** is a good first test. From there try the
-   other buttons, the **Stream** presets, or upload a `.bin`/`.pat`.
+4. **Read the controller**, to see that it answers and what is on it:
+   `pixi run python -u bench-10-10-v2/controller_snapshot.py PORT` (typically `/dev/ttyACM*` on
+   Linux, `COM*` on Windows, `/dev/cu.usbmodem*` on macOS). Close any other program holding the
+   port first.
+5. **Light it up.** `pixi run python scripts/stream_pattern.py PATTERN.pat --port PORT` streams a
+   pattern file for your number of panel rows until Ctrl-C.
+
+**Which host programs work with these builds:** those that speak the [host link](#host-link)
+(feature bit 20). The Arena Console and Arena Studio of webDisplayTools do not and will not:
+they need firmware from before it.
 
 ## Build
 
@@ -59,9 +57,8 @@ One build per supported board, each with every subsystem the board has (`platfor
 |---|---|---|
 | arena_10-10 v2 | `arena-10-10-v2` | USB-C PD at start-up, power input record, Qwiic jack, LED scan, raw panel message, panel identity at start-up |
 | arena_10-14 | `arena-10-14` | the same without the power input, PD and LED scan (that board has no PD controller and no supply current monitor) |
-| arena_10-10 v1.1.7 | `arena-10-10-v1` | kept, not developed, not a target of the bring-up test: no power input, Qwiic, LED scan, raw panel message or identity sweep |
 
-All three send frames without blocking (metronome, operating modes).
+Both send frames without blocking (metronome, operating modes).
 
 ```
 pixi run build-10-10-v2     # compile (arena_10-10 v2)
@@ -71,14 +68,12 @@ pixi run monitor-10-10-v2   # USB serial monitor (logs to log/)
 pixi run build-10-14        # the same three for the arena_10-14
 pixi run deploy-10-14
 pixi run monitor-10-14
-
-pixi run build-10-10-v1     # and for the arena_10-10 v1.1.7
-pixi run deploy-10-10-v1
-pixi run monitor-10-10-v1
 ```
 
-Never flash the v2 build on a v1.1.7 board: nothing checks the board, and two pins the v2
-build reads are open there. `deploy-*` uploads to whichever Teensy answers; with more than
+The arena_10-10 v1.1.7 has no build here. It stays at `e66fa08`, the last commit before the
+host link changed (environment `arena-10-10-v1`), with host programs of that time. Never
+flash the v2 build on a v1.1.7 board: nothing checks the board, and two pins the v2 build
+reads are open there. `deploy-*` uploads to whichever Teensy answers; with more than
 one attached, unplug the others or flash by serial number (`bench-10-10-v2/flash_one.py`,
 macOS only).
 
@@ -88,24 +83,22 @@ the second converter: stored calibration points of that input stay in force and 
 bit 6 asks for a new calibration of it; the panel identity is read after start-up (panels without the v3 query
 show PE04). The active-rows setting (`0xD3`) and the other stored settings stay.
 
-The first two are the builds the bring-up test is run against, on the way to a release
+They are the builds the bring-up test is run against, on the way to a release
 candidate; not released. Known open points: the `arena-10-14` build has not run on a 10-14
 board; USB-C PD at start-up has two unsolved power faults (`platformio.ini` names them); the
 identity sweep at start-up needs panel firmware with the v3 query (an older panel shows the
-PE04 glyph). The `arena-10-10-v1` build has not run on a v1.1.7 board since the metronome
-went in (2026-12-21).
+PE04 glyph).
 
 Retired on 2026-12-30 (the environments and tasks only; the source behind their flags is
 still there): the blocking builds, the `DEBUG_SERIAL` builds, arena_12-18, G6_2x10, and the
 other 10-10 v2 variants. For the debug prints (`DBG_PRINTF` output) add the flag for one
-build: `PLATFORMIO_BUILD_FLAGS=-DDEBUG_SERIAL pixi run build-10-10-v2` (compiles for all
-three; not run on a board; in the v2 build it leaves 57 KB for the stack instead of 97 KB). The `[spi] CIPO` rows of displayed frames come from the blocking
+build: `PLATFORMIO_BUILD_FLAGS=-DDEBUG_SERIAL pixi run build-10-10-v2` (compiles for
+both; not run on a board). The `[spi] CIPO` rows of displayed frames come from the blocking
 frame transfer only, so `pixi run all-on-serial` and `pixi run multi-capture` need the blocking
 debug build of the `main` branch on GitHub (`teensy41-10-10`); with a build from here they say
-NO DATA. Every retired environment is on `main`, among them the v2 build that does not
+NO DATA. Both tools speak the link of that build, not the one of the builds here. Every retired environment is on `main`, among them the v2 build that does not
 negotiate USB-C PD at start-up (`teensy41-10-10-v2-async-performance`) and the G6_2x10 builds.
-A G6_2x10 controller (the CSHL course controllers) stays on its `main` build: the v1 build
-here with 2 active rows has not been tried on one.
+A G6_2x10 controller (the CSHL course controllers) stays on its `main` build.
 
 **Before a build from `main` goes on any calibrated controller: note its Analog In
 calibration, and save nothing to the calibration while that build is on it.**
@@ -143,8 +136,10 @@ All source files live in `src/`.
 |------|---------|
 | `main.cpp` | Setup, main loop, interrupt priorities, SD mount |
 | `MessageSource.h` | Abstract command-source / response interface |
-| `NetworkManager.h/.cpp` | TCP server, G4 binary protocol parsing, response buffer |
-| `SerialManager.h/.cpp` | USB-CDC command source (same framing as TCP) |
+| `FrameLink.h` | The host link's frame: building one, and finding good ones in the input (pure logic, host-tested) |
+| `SerialManager.h/.cpp` | USB-CDC command source: one command and one reply at a time, link counters |
+| `FileUpload.h/.cpp` | A file sent in chunks: temporary file, check, commit (`0x87`, `0x89`, `0x8B`, `0x8D`) |
+| `NetworkManager.h` | The MAC address (the controller's identity in `0xC2`); no network connection |
 | `SpiManager.h/.cpp` | Dual SPI bus setup, panel-set table iteration, parallel transfers |
 | `Metronome.h/.cpp` | Non-blocking builds: the one timer (8 kHz) that paces the spread send and converts Analog In and the supply current between sends; 1 ms averages (`MsAverage.h`) |
 | `SpreadSchedule.h` | Where each panel pair of a frame goes on the metronome's ticks; late and skipped slot counts (pure logic, host-tested) |
@@ -153,7 +148,7 @@ All source files live in `src/`.
 | `CommandProcessor.h/.cpp` | Arena state machine, command dispatch, Mode 2/3/4/5 service, refresh timer |
 | `IspController.h/.cpp` | Single-panel SPI in-system programming, verify, presence probe, fingerprint |
 | `PanelInventory.h/.cpp` | Boot fleet inventory (presence + firmware fingerprint); `0xD0`/`0xD1` wire format |
-| `BootDiag.h` | Sentinel-prefixed boot diagnostics that can't corrupt the USB-CDC response stream |
+| `BootDiag.h` | Debug text as frames of the host link, so that it cannot be taken for a reply |
 | `Crc.h` | CRC-8/AUTOSAR (header, panel reply check) + CRC-16/CCITT (per-frame) |
 | `PanelReply.h/.cpp` | Panel reply check: compares what every panel answers on every frame with the block it was sent, counts the result (`GET_PANEL_REPLY_STATS` 0xD4 / `SET_PANEL_REPLY_CHECK` 0xD5), logs to the telemetry ring |
 | `ErrorGlyph.h/.cpp` | Composes the 20x20 "CE / NN" controller error frame |
@@ -164,15 +159,69 @@ All source files live in `src/`.
 | `Version.h` | Build identity constants (git SHA / branch / dirty / date) injected by `scripts/build_version.py`; reported by `GET_FIRMWARE_VERSION` (0xCB) |
 | `Telemetry.h/.cpp` | 64 KiB OCRAM telemetry ring (CMD / FRAME / STATE records), crash-dump keep-or-init at boot, ack-cursor drain for `SET_TELEMETRY` (0xA8) / `GET_TELEMETRY_BLOCK` (0xA9) |
 
-## Host command protocol
+## Host link
 
-Same wire framing as G4.1-ArenaSlim, accepted on USB serial (earlier firmware also accepted it over TCP):
+Commands and replies are frames with a start mark, a length, a request number and a check sum.
+All numbers are little-endian.
 
-- **Incoming binary:** `[length, cmd, params...]`
-- **Incoming stream:** `[0x32, len_lo, len_hi, frame_data...]` — no `analog_x`/`analog_y` bytes (G6 dropped these)
-- **Response:** `[length, status(0=ok), echo_cmd, payload...]` — `payload` is an ASCII message for most commands, or raw bytes for machine-readable ones (e.g. `GET_CONTROLLER_INFO`)
+| Byte | Field |
+|---|---|
+| 0 | `F5` |
+| 1-2 | N = number of bytes of opcode and body, 1 or more |
+| 3 | request number |
+| 4 | opcode (`src/commands.h`) |
+| 5 to 3+N | body: the arguments of a command; status byte and payload of a reply |
+| 4+N, 5+N | CRC-16/CCITT-FALSE over bytes 1 to 3+N (`binascii.crc_hqx(data, 0xFFFF)` in Python) |
 
-Unknown opcodes reply with `status = 1` and raise a `CE 01` error glyph.
+Example: Stop is `F5 01 00 07 30 B0 5D`. No byte is escaped: `F5` may stand anywhere inside.
+Test vectors for other programs: `tests/data/host_link_vectors.json`. A Python host:
+`tests/transport.py`.
+
+**In the rest of this file a request is written `[len opcode arguments...]`**, for example
+`[02 D6 panel]`: `len` is N, the opcode and arguments follow, and the other fields are left out.
+
+- **Request number.** The host counts 1 to 255 and starts at a random number; the reply carries
+  the number of its command. 0 is for frames the controller sends unasked: they have no status
+  byte, and byte 4 is their kind. One kind exists, `01` = debug text, in builds with
+  `-DDEBUG_SERIAL` only. A command with number 0 is not run.
+- **Status** 0 = done. The payload is text for most commands and for every refusal, or bytes
+  (for example `GET_CONTROLLER_INFO`). An opcode the build does not have gets status 1 and
+  raises the `CE 01` error glyph.
+- **Lengths.** N is at most 8125 to the controller, and at most 67 for commands other than
+  `0x32` (stream) and `0x89` (upload chunk): a longer one gets status 1 and is not run. N of a
+  reply is at most 4110.
+- **Feature bit 20** (`framed_link`) names this link. Firmware before it does not answer a frame,
+  and this firmware does not answer the form before it (`[length, opcode, arguments]` without
+  mark and check sum).
+
+**Damaged and incomplete input.** A command runs only from a whole frame with the right check
+sum. Otherwise nothing runs and nothing is sent: the controller drops the `F5` and looks for the
+next one in the bytes behind it. A frame that is not complete 250 ms after its start was read is
+given up in the same way; every start has 250 ms of its own, and time in which the controller did
+not read does not count. If a good frame ends in the byte `F5` and the next byte is not `F5`, that
+last byte is tried as the start of the next frame too: it may be the first byte of the command
+after a write that was cut one byte short. So a Stop after a write that was cut short is run as a
+Stop, about a quarter of a second later at most, and the host need not wait before it sends.
+
+Two limits are known. A cut command can still take two or more bytes of the next one if they fit
+its check sum (1 in 65,536 of such cuts): the next command is then lost. And a cut or damaged
+frame whose contents hold a whole frame (a file of recorded link traffic, for example) runs that
+inner frame. While a panel scan
+or sweep holds the main loop up, a Stop waits for the end of that step, up to 3.4 s, as any
+command does.
+
+**No reply** can mean that the command was damaged, that the reply was, or that the command is
+still running. Sending again is safe for a command that may run twice. Before repeating one that
+may not (a delete moves the indexes behind it), read the state.
+
+**One reply at a time.** The next command starts when the reply before it has been handed to USB.
+No reply is written over another. A host that writes on without reading is stopped by this once
+about 6 kB of replies wait, **its Stop included**: read every reply.
+
+`GET_LINK_COUNTERS` (`0x9C`) counts since the start: version 1, then six u32: frames run; bad
+check sums; frames given up; commands refused before they ran (number 0, too long); bytes dropped
+outside frames; replies sent. `F5` also occurs inside data, so after one damaged frame "bad check
+sums" can grow by more than 1.
 
 The full, current opcode list (host→controller and controller→panel) lives in
 [`g6_03-controller.md`](https://github.com/reiserlab/Modular-LED-Display/blob/main/docs/development/g6_03-controller.md#command-registry)
@@ -180,130 +229,44 @@ The full, current opcode list (host→controller and controller→panel) lives i
 way an inline table would. `commands.h` is the source of truth for opcode values; the spec doc
 tracks it and is updated alongside firmware changes.
 
-### Replies, and what ends a pattern upload
+### Files
 
-**Keep reading replies.** The controller has one reply buffer per transport. A reply
-normally goes to the USB send buffer at once, so commands written back to back are answered
-in order (`tests/test_qwiic_i2c.py` writes 60 in one piece and reads 60 replies). When the
-host does not read and the USB send buffer is full, a reply waits in that one buffer, the
-next command is still read and run, and its reply is written over the waiting one: a command
-ran and its reply is gone. The safe pattern is one command, read its reply, then the next;
-the hosts of this project do that.
-Measured on a 10-10 v2 controller from macOS (2026-12-31, `bench-10-10-v2/reply_flood_check.py`,
-firmware-version queries written in one piece, reading from 0.5 s later), replies not
-received of 1, 10, 100, 500 and 2000 queries, in three runs within 40 minutes: 0, 0, 0, 2, 0;
-then 0, 0, 10, 4, 3 (the host computer was busy); then 0, 0, 1, 30, 5 (in this run a command
-after each write showed that no reply came late). The tool counts what the host received;
-it does not show where a reply went. No count is safe.
-
-**A pattern upload (`SET_PATTERN_FILE` 0x85) that was accepted ends in one of three ways:**
-
-| What happens | The controller | Reply |
+| Command | Arguments | Reply payload, status 0 |
 |---|---|---|
-| All announced bytes arrive | closes the file | status 0 |
-| The SD card refuses a write | removes the file, discards the rest of the announced bytes for up to 5 s | status 1, "SD write error (card full?)" |
-| No byte for 30 s | removes the file, discards input for up to 5 s more | status 1, "Upload timeout" |
+| `UPLOAD_BEGIN` 0x87 | target u16, size u32, CRC-32 u32 (the one of ZIP) | largest chunk, u16 (4096) |
+| `UPLOAD_CHUNK` 0x89 | offset u32, 1 to 4096 bytes | next offset, u32 |
+| `UPLOAD_COMMIT` 0x8B | | CRC-32 of the bytes written, u32 |
+| `UPLOAD_CANCEL` 0x8D | | |
+| `GET_PATTERN_BLOCK` 0x8C | index u16, offset u32, length u16 (up to 4096) | file size u32, offset u32, pattern-list generation u16, index u16, then the bytes |
 
-Until one of these, every byte that arrives is file data. The controller does not check
-that the removal worked: after a card fault the file may still be there.
+**Upload.** Target 0 is the staging file, which `SET_PATTERN_FILENAME` (0x83) then names; 1 to n
+replaces that pattern; `0xFF02` is the panel firmware image (`/firmware/panel.bin`). The bytes go
+to a temporary file. The target changes only at the commit, after size and CRC-32 were checked:
+until then the old file stays, whatever happens to the host. During the commit the old file is
+kept as `<name>.upload-old` until the new one is in its place; if the power goes in between, the
+next start puts one of the two back. (The start can then leave a file `/upload.same0` to `9`: a
+second name of a file's data, which the firmware does not touch. Deleting it on a computer damages
+that file: format the card instead.) Chunks come in order; the last one
+may be sent again when its reply did not arrive. Other commands work between chunks. 30 s without
+a chunk end the upload, and so do a restart and a new begin.
 
-**Known fault, not fixed: a USB host that stops in the middle of an upload.** The controller
-does not notice that the program closed the port, so the upload stays open until 30 s have
-passed without a byte, and input is discarded for up to 5 s more. Every byte that arrives
-starts the 30 s again. A program that opens the port in that time has its first bytes taken
-as the rest of the file: its command is not run. When those bytes complete the announced
-count, the upload ends with status 0, and the new program reads `02 00 85` as the reply to
-its own command. A file with wrong content is then on the card: the staging file for index
-0, the pattern itself for another index. Seen on a 10-10 v2 controller on 2026-12-31 with a
-gap of 0.5 s and of 0 s between close and open; `bench-10-10-v2/upload_cutoff_check.py`
-shows it (the tool writes the card's staging file; read its notes first).
+| Status of `0x87`, `0x89`, `0x8B` | |
+|---|---|
+| 1 | refused, the payload says why |
+| 2 | wrong offset, the payload is the right one (u32) |
+| 4 | no SD card |
+| 7 | size or CRC-32 does not match at the commit |
+| 10 | a display is running; the upload stays open: Stop, then send the chunk again |
+| 13 | no upload is open |
+| 14 | the pattern list changed since the begin, so the index may name another file |
 
-- What a host can do today: check the echo byte of every reply. A reply that echoes another
-  opcode is not the answer to the command, and it does not say whether the command ran.
-  If an upload may have been left open, send nothing for 40 s: every byte sent keeps it
-  open and becomes file data, and left alone it ends by itself. Discard what arrived in
-  that time, then send a read this build has and check its echo. Before repeating a
-  command that changes something (a delete moves the indices of the files after it), read
-  the state it would change. A staging file left by this fault is written over by the next
-  upload to index 0.
-- A change that ends the upload when the host's serial control lines (DTR, RTS) change was
-  written on 2026-12-31 and not taken in. It needs a decision first: what the controller
-  does with input that arrives while DTR is down.
-- An upload that was refused (display running, index out of range, SD open failed) has its
-  announced bytes discarded in one blocking call of up to 15 s, from whichever program
-  sends them. A command or an upload header that was cut off before it was complete is
-  dropped after 250 ms, and input is then discarded until the line has been quiet for 20 ms.
-- An upload to an existing index removes the old file first, so an upload that ends in any
-  way but the first leaves that pattern missing.
+**Read.** Indexes `0xFF00` and `0xFF01` are `/MANIFEST.bin` and `/MANIFEST.txt`. When the
+generation changes between two blocks, start over. An archive of the card is built by the host
+from block reads. A browser on macOS holds about 1 KB of serial input: start with blocks of 512
+bytes there (larger ones are not measured).
 
-**Known fault, not fixed: a command left unfinished takes the next bytes.** A short command
-is `[length, opcode, arguments]`, with no start marker and no check sum. When fewer bytes
-arrive than the length byte announced, the controller waits for the rest. Whatever the host
-writes next is that rest, also when it is a new command. Over USB serial the controller
-drops an unfinished command, with no reply, once more than 250 ms have passed since it last
-read a byte, and then discards input until it has seen 20 ms with no byte.
-
-| The host wrote | and then, before the part is dropped | The controller runs |
-|---|---|---|
-| `02 FF` (all on, the range byte missing) | `01 30` (Stop) | `02 FF 01`: **all on at range 1**, half of full light. The `30` is left over as the length byte of a command of 48 bytes |
-| `02` (a length byte alone) | `01 30` (Stop) | `02 01 30`: opcode 0x01, **the controller restarts** |
-| `01` (a Stop cut after its first byte) | `01 30` (Stop) | `01 01`: a whole restart command, **the controller restarts** |
-
-So a Stop that a host sends to clean up after a write it gave up can light the arena, and
-it stops nothing. Every command without arguments starts with the byte `01`: as the missing
-argument of an all on it is range 1, as an opcode it is the restart, and in a file index it
-is the high byte: an unfinished delete of the staging file, `03 86 00`, becomes a delete of
-pattern 256, which a full card has. The restart command does not check its length. What
-follows the first row:
-
-- The range 1 stays as the all-on range in memory: a later all on without a range byte
-  uses it.
-- As long as the host keeps writing within 250 ms of its last byte, its commands are the
-  payload of the left-over `30` and get no reply. A host that repeats Stop every 100 ms
-  gets no reply 23 times; the 24th Stop completes 49 bytes with opcode 0x01, and the
-  controller restarts.
-
-**No wait of the host is a protection in every case.** The 250 ms run from the main-loop
-pass that read the last byte to a later pass that finds no new byte. They start again when
-the command before the part is released, which a file transfer can delay by seconds. While
-the main loop is held up, a Stop written seconds after the part is read together with it.
-The loop is held up, a step at a time, by the panel scan and the sweeps after a restart
-(they end about 13 s after it on the bench arena with 20 of 40 panels) and by a panel scan
-or sweep the host asked for; one step can take about 3.4 s, and steps follow each other.
-The discarding after a drop also ends only when the loop has seen the 20 ms: a Stop
-written before that is lost without a reply.
-
-How it is known: `tests/test_serial_framing_host.py` compiles `src/SerialManager.cpp` on
-the host and shows each case above at the framing, with a model of a held-up loop. What
-the command code then does (the reply "All-On Received", a mode record with a display
-running at range 1, the reply "rebooting") was run on 2026-12-31 on the simulated
-controller, the firmware's command code built for the host (branch
-`claude/one-simulator-trial`, firmware source of `4e66698`). It was not tried on a
-controller.
-
-What a host can do today lowers the chance; it does not exclude the fault, and no reply
-proves what ran. This is for short commands. When a pattern upload may have been left open,
-send nothing and follow the 40 s rule above: a Stop sent into an open upload is file data.
-
-- Write every command whole, in one write, and do not give one up in the middle.
-- After a short command that was cut short, send nothing for 0.35 s (G6 Studio's hardware
-  bridge does this), and for longer when the controller may be busy with its panels. Then
-  send Stop.
-- Read the reply to that Stop. Status 0 with echo `30`: a Stop ran. Status 1 with echo
-  `30`: the display is stopped and Analog Out did not answer, so its voltage is not known.
-  A reply that echoes another opcode is not the answer to the Stop; it may belong to the
-  command that ran in its place (echo `FF` with status 0: an all on) or to an earlier
-  command. No reply: the Stop was lost, or swallowed, or it ran and its reply was lost.
-  In the last two cases what ran is not known: wait 0.35 s and send Stop again; commands
-  repeated faster feed the left-over byte.
-- Then read the state before going on: the mode record (`0x1E`) for a running display and
-  the all-on range in memory, and the file list before a delete. The mode record does not
-  show what the panels show or what the outputs give.
-
-A real fix needs a command frame that marks its start and checks its content. That changes
-the wire format and waits for a decision. A restart command that checked its length would
-remove the restarts of the second row and of the repeated Stops, not the third row and not
-the all on.
+The commands `0x84`, `0x85`, `0x8A` and `0xE0` of earlier firmware sent raw file bytes outside
+any frame. They are gone and their numbers stay unused.
 
 ### PSRAM replay (`DISPLAY_PSRAM_INDEX` 0x3A) — test command
 
@@ -600,8 +563,7 @@ This commit adds three things so the next occurrence answers that:
 
 **1. Hardware watchdog (RTWDOG / `WDOG3`, 2 s).** `Health::watchdogBegin()` runs LAST in `setup()`;
 `Health::loopTick()` refreshes it every `loop()` iteration — **never from an ISR**; the bounded
-main-loop spins that can outlast 2 s (`sendRaw`'s 5 s/2 s waits, `drainBulkData` up to 15 s on a
-rejected 0x85/0xE0, the synchronous 0xE0 upload loop with its 30 s idle deadline) kick from inside,
+main-loop spins that can outlast 2 s (the phases of a panel firmware update) kick from inside,
 deadlines unchanged. The one **unbounded** spin, `SpiManager::transferPanelSet`'s
 `while (!dmaComplete_)`, is deliberately NOT kicked — if the SPI DMA completion ever fails to
 arrive, the watchdog is what gets us out, and `wdog_pc` will point at it. On expiry the
@@ -682,8 +644,7 @@ Compile-time switch `HEALTH_WATCHDOG` (default 1). **Pre-reset PC capture:** `IN
 ISR (the LPSPI IRQs are also priority 0) or an interrupts-disabled spin cannot be preempted — then
 only the reset happens and `isr_last`/`prev_breadcrumb` carry the answer. Long synchronous handlers
 open the 30 s window for their dispatch: `PURGE_MEMORY` 0x8F (SD format), `G6_PROGRAM_PANEL` 0xC8 /
-`G6_VERIFY_PANEL` 0xC9 (ISP), `GET_SD_ARCHIVE` 0x8A (entry collection), `SET_FIRMWARE_FILE` 0xE0
-(synchronous image upload). Everything else must finish in well under 2 s — a 129 ms SD read is
+`G6_VERIFY_PANEL` 0xC9 (ISP). Everything else must finish in well under 2 s — a 129 ms SD read is
 fine. **Watchdog policy bits are applied only when `SET_TELEMETRY` bit4 ("watchdog bits present")
 is set**; a plain logging enable/disable (`0x01` / `0x00`) never touches the watchdog.
 
@@ -1274,11 +1235,10 @@ saturating at 255).
   ports low (feature bit 14); `ALL_OFF` 0x00 does not touch them.
 - **Host timeout, 10 s after a reset.** A duty set with `SET_DIO34_PWM`
   (anything above 0, 1000 included) drops to 0 when the controller has
-  received no command from any host, on USB or (in firmware with TCP on) Ethernet, for `timeout_s`.
-  A complete command counts when it arrives, and so do bytes that really
-  move in a file transfer, so a host that polls anything at all keeps the
-  output alive (and so does any second client); a host that only listens
-  does not. A stalled transfer, or a command that keeps the controller busy
+  received no command from the host for `timeout_s`.
+  A complete command counts when it arrives, each chunk of an upload
+  included, so a host that polls anything at all keeps the output alive; a
+  host that only listens does not. A stalled transfer, or a command that keeps the controller busy
   longer than the timeout (formatting the SD card), does not renew it. The drop sets `flags` bit3, counts in `timeouts` and
   writes a STATE record of kind 23 (`pwm_timeout`: `code` bit0 port 3, bit1
   port 4; `arg` the timeout in seconds). The setting is not stored.
@@ -1579,7 +1539,7 @@ first 10 payload bytes and treat the rest as optional). STATE payload: `kind` @1
   (`MessageSource::lastResponseStatus()`, 0xFF if none was queued) and the first ≤ 8 request bytes.
   `GET_TELEMETRY_BLOCK` (0xA9) itself is **not** recorded (a poller looping on `more` would fill the
   ring with records of reading the ring); 0xC2/0xCA/0xCB/0xA8 are. Not recorded: 0x32 stream frames
-  and the 0x85/0xE0 bulk-upload headers (different dispatch paths), and `SYSTEM_RESET` 0x01 (it
+  and 0x89 upload chunks (their own dispatch paths), and `SYSTEM_RESET` 0x01 (it
   resets before the record would be appended — the next boot's `STATE(boot)` marks it).
 - `FRAME` — in `transmitOnRefresh`, when `cur_frame_index_` or `pattern_id_` differs from the last
   FRAME recorded (reset at every `enterPatternMode`, so the first frame of a trial is always
@@ -1671,7 +1631,7 @@ events are disabled. Ring capacity: 65,504 B ≈ 3,000–4,000 records ≈ 6 s a
   lands *during* the header write (a ~100 ns window) can leave a header that fails the checksum, and
   the boot then initialises the ring — losing the history. Accepted for this diagnostic build: the
   #50 wedge is a *hang*, the program-button reboot happens minutes later with no append in flight.
-  Dual headers / a linker-reserved region / 64-bit cursors / per-transport (TCP) read cursors are
+  Dual headers / a linker-reserved region / 64-bit cursors are
   recorded as deferred, tracked in [#54](https://github.com/reiserlab/LED-Display_G6_Firmware_Arena/issues/54).
 - **Ack guard.** An `ack_seq ≥ next_seq` (never generated by this incarnation — e.g. a host still
   holding an ack from before a power cycle re-initialised the ring) is ignored, so a stale ack can
@@ -1744,7 +1704,7 @@ runs them on every pull request and on every push to `main`:
 ```sh
 pixi run check-commands   # the firmware's opcodes and feature bits against tests/commands.py
 pixi run test-host        # every test of tests/ that needs no controller
-pixi run build-10-10-v2   # the three builds (also build-10-14, build-10-10-v1)
+pixi run build-10-10-v2   # the two builds (also build-10-14)
 ```
 
 - **Command check** (`scripts/check_commands.py`): every opcode of `src/commands.h` and
@@ -1764,16 +1724,14 @@ pixi run build-10-10-v2   # the three builds (also build-10-14, build-10-10-v1)
 ## Hardware-in-the-loop tests
 
 `tests/` is a pytest suite that drives a live controller over USB-CDC (see
-`tests/conftest.py` for the transport options; the TCP option is kept, but TCP is not
-actively supported or tested). **The automated suite formats the SD card** and changes stored
-settings; run it on a spare card. Eleven tests of the serial suite also open a TCP
-connection to the controller (in `tests/test_gh16_bulk_download.py` and three
-`tests/test_pr27_*.py` files: the guards against two hosts at once) and fail on the current
-builds; some of them have changed the card before they get that far.
+`tests/conftest.py` for the options). **The automated suite formats the SD card** and changes stored
+settings; run it on a spare card. Two files test
+the [host link](#host-link) itself: `tests/test_host_link.py` (damaged, incomplete and overlong
+frames, replies in step; writes nothing) and `tests/test_file_upload.py` (chunks, commit,
+refusals; it adds and deletes pattern files).
 
 ```sh
 pixi run test-serial            # automated suite over USB-CDC
-pixi run test-tcp -- --ip 10.0.0.x   # TCP: not actively supported, no answer from the current builds
 pixi run test-serial-visual     # opt-in guided tests (human at the arena; -s already set)
 pixi run -e debugad3 test-serial-ad3   # opt-in AD3-instrumented tests (Analog Discovery 3)
 ```
@@ -1791,26 +1749,15 @@ not shape, is the pass/fail discriminator).
 
 ## Host tooling
 
-- **[Arena Console](https://reiserlab.github.io/webDisplayTools/arena_console.html)** — the
-  browser-based Web Serial control panel (buttons for every command, stream presets, raw-hex
-  send, and `.bin` / `.pat` upload-and-stream), in webDisplayTools.
-- `scripts/all_on.py`, `controller_info.py`, `play_pattern.py`, `probe.py` — standalone
-  TCP clients (no `arena_interface` dependency); for firmware with the TCP transport on, which
-  the current builds do not have.
+- `tests/transport.py`: the host side of the [host link](#host-link) that the tests and most
+  tools here use (`SerialTransport`, `upload_file`).
+- `scripts/sd_upload_pat.py` puts a pattern on the card, `scripts/stream_pattern.py` streams one,
+  `bench-10-10-v2/controller_snapshot.py` reads the state of a controller.
 - `scripts/all_on_serial.py`, `scripts/multi_port_capture.py` — USB-CDC bench tools for the
-  CIPO diagnostic (blocking `DEBUG_SERIAL` builds; no environment builds one now, see Build): drive all-on over serial and capture/parse the
+  CIPO diagnostic (the blocking `DEBUG_SERIAL` build of `main`; they speak its link and get no answer from the
+  builds here, see Build): drive all-on over serial and capture/parse the
   `[spi] CIPO` stream on the same pipe. `multi_port_capture.py` additionally taps both panels'
   `SPI_DIAG` heartbeats on their own ports to confirm per-panel frame reception.
 - `scripts/telemetry_drain.py` — USB-CDC drainer for the telemetry ring (0xA9 with ack cursor):
   JSON-lines records, seq-gap tracking, Ctrl-C summary; `scripts/soak_mode3.py` — browser-free
   Mode-3 soak driver for issue #50.
-
-## TCP transport — not actively supported
-
-TCP is not actively supported or tested; it worked in earlier firmware versions. In the
-current builds the network start (`net.begin()`) and the TCP service calls are commented out
-in `src/main.cpp`, because the start hung a board without an Ethernet link, so a controller
-does not answer on TCP. The code (`NetworkManager`), the `test-tcp` tasks and the TCP
-clients in `scripts/` are kept for a later return. What was known when it worked:
-
-**Throughput limitation.** TCP upload throughput (host → controller → SD) is capped at approximately **84 kB/s** — about 16× slower than the USB-CDC serial path (~1370 kB/s; this text said 6× until 2026-12-30, which does not fit the two figures) — and is unaffected by reducing LWIP's delayed-ACK timer (`TCP_TMR_INTERVAL`). The root cause was thought to lie inside QNEthernet's connection receive-buffer management (an explanation from that time, not proven): each call to `client_.available()` / `client_.read()` appears to expose only one LWIP pbuf worth of data at a time (~1 TCP segment ≈ 1460 bytes), regardless of how many segments have actually arrived from the host. Because the firmware must cycle through `readBulkBytes` → SD write (~3 ms) → `readBulkBytes` for every such chunk, and each cycle triggers two `Ethernet.loop()` passes whose overhead is non-trivial, throughput stalls well below what the network or SD card could sustain. The download direction (controller → host, ~5000 kB/s) is unaffected because there the bottleneck is the 100 Mbps Ethernet link, not the receive path. Closing the upload gap would require either patching QNEthernet's `ConnectionManager` to deliver all buffered pbufs in a single `read()` call, or restructuring the file-transfer path to use UDP datagrams (eliminating the receive-buffer issue entirely at the cost of application-level sequencing).

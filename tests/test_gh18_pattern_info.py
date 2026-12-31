@@ -7,13 +7,11 @@
   T3  zero_frames_rejected: upload a header-valid pattern declaring 0 frames;
                             0x88 must reject it with CE_HEADER_CRC.
 
-0x88 is a small framed reply (13-byte payload) — it does NOT use the 0x84 bulk
-path, so there are no stall/timeout concerns. T1 needs a real G6PT v2 pattern
+The reply is small (13-byte payload). T1 needs a real G6PT v2 pattern
 (pass one with --pat); T2 and T3 run against any connected controller.
 
 Run:
     pixi run test-serial -- --pat path/to/pattern.pat
-    pixi run test-tcp -- --ip 10.0.0.x --pat path/to/pattern.pat
 """
 
 import struct

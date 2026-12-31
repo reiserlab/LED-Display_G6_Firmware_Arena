@@ -162,8 +162,7 @@ def main():
         return b"FR\x00\x00" + b"".join(blocks)
 
     def send(fr):
-        t._send(bytes([lt.STREAM_FRAME, len(fr) & 0xFF, len(fr) >> 8]) + fr)
-        st, _, payload, _ = lt.parse_response(t._recv_raw(timeout=4.0))
+        st, _, payload, _ = t.exchange(lt.build_frame(lt.STREAM_FRAME, fr), 4.0)
         if st != 0:
             raise SystemExit(f"STREAM_FRAME refused: {bytes(payload).decode(errors='replace')}")
 
@@ -306,7 +305,7 @@ def main():
                         ("DIO 2 role", lambda: cmd(t, lt.SET_DIO_ROLE, [2, roles[2]]))):
             try:
                 if what == "all-off":
-                    t._ser.reset_input_buffer()
+                    t.drop_input()
                 f()
             except (SystemExit, Exception) as e:   # noqa: BLE001
                 problems.append(f"{what}: {e}")

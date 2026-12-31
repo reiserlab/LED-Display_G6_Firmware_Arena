@@ -80,7 +80,7 @@ from tests.commands import (  # noqa: E402
     TRIAL_PARAMS_CMD,
 )
 from tests import telemetry_codec as tc  # noqa: E402
-from tests.transport import SerialTransport, build_frame, parse_response  # noqa: E402
+from tests.transport import SerialTransport, build_frame  # noqa: E402
 
 CAP_HEALTH = 0x80
 FW_FLAG_TELEMETRY = 0x04
@@ -555,20 +555,13 @@ def main(argv=None) -> int:
     expected_arm = (bool(args.sd_diag & 1), bool(args.sd_diag & 2))
 
     def resync() -> bool:
-        """After a timeout a late reply to the timed-out 0x70 may still arrive; opcode-only matching would hand it
-        to the NEXT request. Send ONE probe of a different opcode and read replies until ITS echo comes back."""
+        """After a timeout: does the controller answer again? (A late reply to the timed-out command is dropped
+        by its request number.)"""
         try:
-            t._send(build_frame(GET_CONTROLLER_INFO_CMD))
+            t.command(GET_CONTROLLER_INFO_CMD, timeout=1.2)
+            return True
         except Exception:
             return False
-        for _ in range(4):
-            try:
-                _, echo_r, _, _ = parse_response(t._recv_raw(0.3))
-            except Exception:
-                return False
-            if echo_r == GET_CONTROLLER_INFO_CMD:
-                return True
-        return False
     period = 1.0 / args.hz
     try:
         st, _, _, _ = t.command(STOP_DISPLAY_CMD, timeout=2.0)
@@ -712,7 +705,7 @@ def main(argv=None) -> int:
             t_off = now_ms() - log.t0
             t1 = time.perf_counter()
             try:
-                st, echo, _, _ = t.command(SET_FRAME_POSITION_CMD, struct.pack("<H", idx), timeout=args.timeout)
+                st, echo, _, _ = t.exchange(req, args.timeout)
                 dt = (time.perf_counter() - t1) * 1000.0
                 if echo != SET_FRAME_POSITION_CMD:
                     echo_mismatch += 1

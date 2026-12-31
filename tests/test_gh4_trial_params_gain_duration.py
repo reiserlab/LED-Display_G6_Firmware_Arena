@@ -12,13 +12,10 @@ gain swap + Duration auto-stop).
   T4  the end time belongs to its trial: a trial stopped early or replaced
       (Stop, all-off, all-on) does not take a later display dark; a new trial
       keeps its own end; 0x70 inside a timed Mode 3 trial keeps the end
-      (added 2026-12-30, these read the arena state from GET_HEALTH 0xCA)
+      (added 2026-12-30)
 
-Duration is AC::constants::duration_tick_ms (10 ms) ticks. T2 and T3 date
-from before the health record reported the display state: they use
-GET_SD_ARCHIVE_CMD (0x8A) as an indirect probe: it's gated on state_ ==
-ArenaState::ALL_OFF (CommandProcessor.cpp) and refuses with CE_DISPLAY_ACTIVE
-otherwise.
+Duration is AC::constants::duration_tick_ms (10 ms) ticks. T2 and T3 read the
+arena state from the health record as well.
 
 A full closed-loop fps-scaling readback isn't available on the wire today, so
 T1 asserts acceptance + a sane response, not the resulting fps.
@@ -27,7 +24,6 @@ All require an SD pattern; pass --pat.
 
 Run:
     pixi run test-serial -- --pat arena.pat
-    pixi run test-tcp   -- --ip 10.0.0.x --pat arena.pat
 """
 
 import time
@@ -77,7 +73,7 @@ def test_widened_gain_accepted(transport, pat):
 # ── T2: duration == 0 -> no auto-stop ────────────────────────────────────────
 
 def test_duration_zero_no_autostop(transport, pat):
-    """duration=0 must never auto-stop; GET_SD_ARCHIVE stays rejected (display active)."""
+    """duration=0 must never auto-stop."""
     transport.command(ALL_OFF_CMD)
 
     st, _, _, _ = _trial_params(transport, mode=2, pat_id=pat, frame_rate_hz=5,
@@ -86,11 +82,7 @@ def test_duration_zero_no_autostop(transport, pat):
 
     time.sleep(2.0)  # well past any plausible trial length
 
-    st2, _, _, _ = transport.get_sd_archive()
-    assert st2 != 0, (
-        f"GET_SD_ARCHIVE_CMD succeeded (status={st2}) — controller auto-stopped "
-        "despite duration=0"
-    )
+    assert _state(transport) == STATE_OPEN_LOOP, "the controller stopped by itself despite duration=0"
 
     transport.command(ALL_OFF_CMD)
 
@@ -108,11 +100,7 @@ def test_duration_autostop(transport, pat):
 
     time.sleep(1.5)  # past the 1 s trial length
 
-    st2, _, _, _ = transport.get_sd_archive()
-    assert st2 == 0, (
-        f"GET_SD_ARCHIVE_CMD rejected (status={st2}) — controller did not reach "
-        "ALL_OFF on its own after duration elapsed"
-    )
+    assert _state(transport) == STATE_ALL_OFF, "the controller did not stop by itself after the duration"
 
 
 

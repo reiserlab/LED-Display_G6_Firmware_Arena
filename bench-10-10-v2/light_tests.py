@@ -29,7 +29,7 @@ import sys
 import time
 
 sys.path.insert(0, ".")
-from tests.transport import SerialTransport, parse_response  # noqa: E402
+from tests.transport import SerialTransport, build_frame  # noqa: E402
 from tests.test_stream_trigger import pack_gray_16, build_block  # noqa: E402
 from tests.qwiic_sensors import AS7343  # noqa: E402
 
@@ -113,8 +113,7 @@ class Rig:
         lit = build_block(panel_cmd, pack_gray_16([[level] * N for _ in range(N)], duty))
         blocks = [lit if (i + 1) in self.panels else dark for i in range(self.panel_count)]
         frame = b"FR\x00\x00" + b"".join(blocks)
-        self.t._send(bytes([STREAM_FRAME, len(frame) & 0xFF, len(frame) >> 8]) + frame)
-        st, _, payload, _ = parse_response(self.t._recv_raw(timeout=4.0))
+        st, _, payload, _ = self.t.exchange(build_frame(STREAM_FRAME, frame), 4.0)
         if st != 0:
             raise SystemExit(f"STREAM_FRAME refused: {bytes(payload).decode(errors='replace')}")
 
@@ -323,7 +322,7 @@ def triggered(rig, log, table, duty, rate):
     finally:
         signal.signal(signal.SIGINT, signal.SIG_IGN)   # a second Ctrl-C must not cut the restore short
         try:
-            rig.t._ser.reset_input_buffer()            # an interrupted exchange may have left a reply behind
+            rig.t.drop_input()            # an interrupted exchange may have left a reply behind
             rig.all_off()
         finally:
             try:
@@ -411,7 +410,7 @@ def main():
     finally:
         signal.signal(signal.SIGINT, signal.SIG_IGN)   # finish the restore even if Ctrl-C is pressed again
         try:
-            t._ser.reset_input_buffer()
+            t.drop_input()
             rig.all_off()
             cmd(t, SET_DISPLAY_MODE, [mode_before])
             for p, (mode, w) in start.items():

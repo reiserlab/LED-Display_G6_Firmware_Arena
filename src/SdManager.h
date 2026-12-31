@@ -129,6 +129,16 @@ class SdManager {
   // a CE_ARENA_MISMATCH refusal names (0 x 0 before any header was read).
   uint8_t lastHeaderRows() const { return refused_rows_; }
   uint8_t lastHeaderCols() const { return refused_cols_; }
+  // The file an upload replaces is moved to its path + replaced_suffix until the new one is in
+  // its place (FileUpload::commit()). What a restart or a failed rename left of that is settled
+  // here: the old file comes back when nothing, or an empty file, is at `path`, else it is deleted.
+  // True: it came back.
+  // SdFat's rename writes the new name first and takes the old one away after it, so a cut between
+  // the two leaves one file under two names. Deleting one would free the data of both: the second
+  // name is moved out of the way instead (upload_same_path).
+  static bool settleReplaced(const char *path);
+  static constexpr size_t path_byte_count_max = sizeof(AC::constants::pattern_dir) + AC::constants::pattern_name_byte_count
+                                                + sizeof(AC::constants::replaced_suffix);
   // Close the open pattern so the next openPattern() re-reads and re-validates
   // the header (the active-rows setting changed, ArenaRows.h).
   void closePattern() { if (file_open_) { file_.close(); file_open_ = false; } contiguous_ = false; }
@@ -176,7 +186,7 @@ class SdManager {
   // (magic/version/CRC-8, non-zero frame count, gs — see validateHeaderBytes)
   // and reads the first frame's panel-0 range byte.
   // Returns CE_NONE on success or a ControllerError code. Backs GET_PATTERN_INFO
-  // (0x88) — a cheap preview that avoids the full 0x84 bulk download.
+  // (0x88) — a cheap preview without reading the whole file.
   uint8_t readPatternInfo(uint16_t pattern_id, PatternMeta &out);
 
  private:

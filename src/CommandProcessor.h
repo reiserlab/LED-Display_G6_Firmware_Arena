@@ -4,6 +4,7 @@
 #include "SerialManager.h"
 #include "SpiManager.h"
 #include "SdManager.h"
+#include "FileUpload.h"
 #include "IspController.h"
 #include "PanelInventory.h"
 #include "PanelIdentity.h"
@@ -34,16 +35,13 @@ class CommandProcessor {
   // boot step and by a host 0xD0.
   void beginPanelInventory();
   void serviceLedScan();    // bench LED hold-current scan (src/LedScan.h); nothing in other builds
-  void stopLedScanFor(const ParsedCommand &cmd);   // a bulk or stream command ends a running LED scan
+  void stopLedScanFor(const ParsedCommand &cmd);   // a stream frame or an upload chunk ends a running LED scan
   void serviceInventory();  // one fingerprint-sweep step per loop() while idle
   void serviceIdentity();   // one panel-identity read per loop() while idle (src/PanelIdentity.h)
   void initAnalogOut();  // call first in setup(): Analog Out to 0 V now, and 0 V stored as the DAC's power-on default
   void processCommand();
-  void serviceDisconnects();  // PR #27 review point 5: abort a transfer whose source went away
   void serviceDisplay();
-  void serviceDownload();
-  void serviceUpload();
-  void serviceArchive();
+  void serviceFiles();        // end a block read or an upload whose host stopped
   void serviceAnalogIn();     // background analog-in sampler: move log samples into the telemetry ring
   void serviceI2c();          // Qwiic I2C bridge: timeouts + deferred 0xB0/0xB1 reply
   void serviceLateBootBlank();  // late boot blank + presence scan, panel_late_boot_blank_ms after reset
@@ -59,9 +57,7 @@ class CommandProcessor {
   PanelInventory  inventory_{isp_};  // 0xD0/0xD1; after isp_ (init order)
   PanelIdentity   identity_;         // 0xDE; filled by 0xD0 action 2 (src/PanelIdentity.h)
 
-  // Set by processCommand() to point at whichever MessageSource (net_ or
-  // serial_) originated the command being handled. Handlers send their
-  // response back via this pointer so it lands on the right transport.
+  // Where the reply of the command being handled goes. Null between commands.
   MessageSource *current_source_ = nullptr;
 
   ArenaState state_ = ArenaState::ALL_OFF;
@@ -248,81 +244,6 @@ class CommandProcessor {
     kOutFramescan = 3     // as output, gated by SpiManager per frame transfer
   };
 
-  // SET_PATTERN_FILE (0x85) upload state (issue #16, mirroring the 0x84
-  // download fix above). Streamed one ~4 KB chunk per serviceUpload() call
-  // instead of blocking inside processCommand() for the whole transfer — the
-  // old single-call version starved net_.serviceTcp(), serial_.serviceUsb()
-  // (for the OTHER source), serviceDisplay(), and both flushResponses() for
-  // as long as the upload ran, and its 30 s idle-vs-now check could misfire
-  // on legitimately slow-but-still-arriving data the same way the pre-fix
-  // 0x84 handler's wall-clock deadline could.
-  //
-  // The pending SET_PATTERN_FILE_CMD stays un-consumed (SerialManager /
-  // NetworkManager hasCommand() keeps returning true) for as long as
-  // ul_active_ is set, which is what keeps parseIncoming() from mistaking
-  // the raw file bytes still arriving on the wire for a new framed command;
-  // readBulkBytes() drains them directly. handleBulkWriteCommand()'s return
-  // value (not a re-check of ul_active_ at the consume site, PR #27 review
-  // point 1) tells processCommand() whether THIS call handed off; on every
-  // later loop() iteration the skip-dispatch guard (ul_active_ &&
-  // ul_source_ == this source) keeps the owning source out of
-  // processCommand() entirely, so the return value only matters on the one
-  // tick the handoff happens. A REJECTED command (wrong state, already
-  // busy, bad index, SD error) is fully handled by the time it returns and
-  // must be consumed right away regardless of ul_active_'s value for an
-  // UNRELATED transfer on the other source, or it gets redispatched (and
-  // re-rejected) every loop() iteration for as long as that transfer runs.
-  // ul_phase_ tracks the post-failure phase (PR #27 review point 3): once a
-  // timeout or SD-write error aborts the write, remaining wire bytes still
-  // have to be read and discarded (not written) before the link is back in
-  // sync, so serviceUpload() transitions kWriting -> kDraining instead of
-  // finalizing on the spot. An explicit enum with an exhaustive switch in
-  // serviceUpload() (rather than a bool read at two separate sites) is
-  // deliberate: a bool plus an implicit-else read is exactly the shape that
-  // let an earlier version of this code skip the kWriting -> kDraining
-  // transition entirely, treating a first-time write-phase timeout as if
-  // resync had already been attempted and failed. Draining is itself paced
-  // by serviceUpload(), with its own bound, rather than the old blocking
-  // drainBulkData() spin. ul_drain_deadline_ is an ABSOLUTE cap set once on
-  // entering kDraining, not idle-reset like ul_deadline_: draining exists
-  // purely to resync the parser, nothing is being preserved, so a host
-  // trickling one byte in just under the bound forever shouldn't be able to
-  // keep this phase alive indefinitely the way a genuinely slow-but-
-  // progressing kWriting upload legitimately should.
-  enum class UploadPhase : uint8_t { kWriting, kDraining };
-
-  // GET_SD_ARCHIVE (0x8A) archive state (PR #27 review point 2, follow-up to
-  // the issue #16 fixes above). The old handleGetSdArchive() streamed the
-  // whole ZIP inline via ~8 sendRaw() calls and never checked any of their
-  // return values. MessageSource::sendRaw() can now return short after a
-  // 2 s stall (issue #16 fix 1) instead of blocking forever, but a caller
-  // that ignores that return just keeps going, silently dropping bytes into
-  // a ZIP it's already told the client is complete (status 0 sent up
-  // front). serviceArchive() streams one bounded sendRaw() per loop() call
-  // instead, driven the same way serviceDownload()/serviceUpload() are, and
-  // aborts the whole transfer on the first short write, matching
-  // serviceDownload's discipline exactly, not a new one.
-  //
-  // Entry collection (which files go in the ZIP, their sizes, and their
-  // Local File Header offsets) stays synchronous inside handleGetSdArchive():
-  // it only stats files (open+size+close), never calls sendRaw(), and isn't
-  // the failure mode this fixes. Only the streaming phases below (headers,
-  // file data, data descriptors, central directory, EOCD) are async.
-  struct ZipEntry {
-    char     zip_name[80];  // path inside ZIP (e.g. "patterns/foo.pat")
-    char     sd_path[80];   // full path on SD  (e.g. "/patterns/foo.pat")
-    uint32_t file_size;
-    uint32_t crc32;
-    uint32_t lhf_offset;    // byte offset of this entry's Local File Header
-    uint8_t  name_len;
-  };
-  enum class ArchivePhase : uint8_t {
-    kLocalHeader,     // send this entry's Local File Header + name
-    kFileData,        // stream (or zero-pad) this entry's file content
-    kDataDescriptor,  // send this entry's 16-byte data descriptor
-    kCentralDir,      // send one central-directory record + name
-    kEocd,            // send the End of Central Directory record
-  };
   DioRole dio_role_[2] = { DioRole::kOff, DioRole::kOff };  // set in begin()
 
   // Analog output — last commanded level (mV). 0 = DAC code 0 (power-up default).
@@ -350,33 +271,15 @@ class CommandProcessor {
   // Error display.
   uint32_t error_until_ms_ = 0;
 
-  // GET_PATTERN_FILE (0x84) download state (issue #16, fix 2). Streamed one
-  // ~4 KB chunk per serviceDownload() call (driven from loop(), like
-  // serviceDisplay()) instead of blocking inside processCommand() for the
-  // whole file — the old single-call version starved net_.serviceTcp(),
-  // serial_.serviceUsb(), serviceDisplay(), and both flushResponses() for
-  // as long as the download ran. dl_deadline_ is idle-based (fix 3): it
-  // resets on every successfully drained chunk rather than being set once
-  // for the whole transfer, so a slow-but-still-progressing host doesn't
-  // trip the 60 s ceiling. A short return from sendRaw() (fix 1) — the host
-  // has stopped draining — aborts the transfer immediately rather than
-  // waiting out the idle deadline.
-  static constexpr uint32_t kDownloadIdleTimeoutMs = 60000UL;
-  File           dl_file_;
-  MessageSource *dl_source_    = nullptr;
-  uint16_t       dl_idx_       = 0;  // 1-based pattern index being downloaded (PR #27 review point 8)
-  uint32_t       dl_remaining_ = 0;
-  uint32_t       dl_deadline_  = 0;
-  bool           dl_active_    = false;
   // GET_PATTERN_BLOCK (0x8C): the file of the last block read stays open, so a
   // host that reads a file block by block does not pay an open per block. Any
   // other command closes it (processCommand), and so does kBlockIdleMs without
-  // a block request (serviceDownload), so the handle never outlives the read.
+  // a block request (serviceFiles), so the handle never outlives the read.
   static constexpr uint8_t  kBlockHeaderBytes = 12;  // file size u32, offset u32, pattern-list generation u16, index u16
-  static constexpr uint8_t  kBlockMaxBytes    = 184; // + header = 196 B, the largest payload of one reply frame (RESP_BUF_SIZE 200)
+  static constexpr uint16_t kBlockMaxBytes    = AC::constants::upload_chunk_byte_count_max;
   static constexpr uint32_t kBlockIdleMs   = 2000UL;
   // Indexes from here up are the manifest files in the card's root, not patterns:
-  // +0 MANIFEST.bin, +1 MANIFEST.txt (the order the 0x8A archive stores them in).
+  // +0 MANIFEST.bin, +1 MANIFEST.txt.
   // The pattern list holds at most 256 files, so the two ranges never meet.
   static constexpr uint16_t kBlockRootFileBase  = 0xFF00;
   static constexpr uint16_t kBlockRootFileCount = 2;
@@ -384,39 +287,7 @@ class CommandProcessor {
   uint16_t       blk_idx_      = 0;
   uint32_t       blk_deadline_ = 0;
   bool           blk_open_     = false;
-  static constexpr uint32_t kUploadIdleTimeoutMs  = 30000UL;
-  static constexpr uint32_t kUploadDrainTimeoutMs = 5000UL;
-  File           ul_file_;
-  MessageSource *ul_source_        = nullptr;
-  uint16_t       ul_idx_           = 0;
-  uint32_t       ul_remaining_     = 0;
-  uint32_t       ul_total_         = 0;
-  uint32_t       ul_deadline_      = 0;   // kWriting: idle-reset
-  uint32_t       ul_drain_deadline_ = 0;  // kDraining: absolute, set once
-  uint32_t       ul_start_ms_      = 0;
-  bool           ul_active_        = false;
-  UploadPhase    ul_phase_         = UploadPhase::kWriting;
-  uint8_t        ul_fail_status_   = 0;
-  char           ul_fail_msg_[40] = {};
-  char           ul_path_[AC::constants::pattern_name_byte_count + 16] = {};
-  static constexpr uint16_t kArchiveMaxEntries    = 258;    // 2 manifest + up to 256 patterns
-  static constexpr uint32_t kArchiveIdleTimeoutMs = 60000UL;  // matches serviceDownload's ceiling
-  // The archive index, about 44 KB. It is a static member so that it can sit in
-  // RAM2 (DMAMEM, see CommandProcessor.cpp) and not in RAM1, where it cost
-  // stack space. RAM2 is not zeroed at start: handleGetSdArchive() writes every
-  // field of an entry before serviceArchive() reads it.
-  static ZipEntry ar_entries_[kArchiveMaxEntries];
-  uint16_t       ar_entry_count_ = 0;
-  uint16_t       ar_entry_idx_   = 0;   // which entry the LFH/data/DD/CD phases act on
-  ArchivePhase   ar_phase_       = ArchivePhase::kLocalHeader;
-  File           ar_file_;              // open SD file for ar_entries_[ar_entry_idx_], kFileData only
-  uint32_t       ar_file_remaining_ = 0; // bytes of the current entry's data not yet streamed
-  uint32_t       ar_crc_            = 0; // running CRC-32 (pre-finalize) for the current entry
-  uint32_t       ar_cd_offset_      = 0; // byte offset of the Central Directory (== end of entries)
-  uint32_t       ar_cd_size_        = 0; // total Central Directory byte count
-  MessageSource *ar_source_         = nullptr;
-  uint32_t       ar_deadline_       = 0;
-  bool           ar_active_         = false;
+  FileUpload     upload_{sd_};   // 0x87, 0x89, 0x8B, 0x8D
 
   // Handlers.
   void handleBinaryCommand(const ParsedCommand &cmd);
@@ -439,9 +310,7 @@ class CommandProcessor {
   uint8_t sdDiagFlags() const;
   void handleGetTelemetryBlock(const ParsedCommand &cmd);// get-telemetry-block (0xA9) — ack cursor + framed chunk of ring records
   void handleDisplayPsramIndex(const ParsedCommand &cmd);
-  bool handleBulkWriteCommand(const ParsedCommand &cmd);  // true = handed off to serviceUpload; caller must not consume yet
-  void handleGetSdArchive();
-  bool handleSetFirmwareFile(const ParsedCommand &cmd);  // set-firmware-file (0xE0); always false, fully synchronous
+  void handleUploadChunk(const ParsedCommand &cmd);      // 0x89
   void handleGetFirmwareInfo();                          // get-firmware-info (0xE3)
   void handleProgramPanel(const ParsedCommand &cmd);     // g6-program-panel (0xC8) — SPI ISP
   void handleVerifyPanel(const ParsedCommand &cmd);      // g6-verify-panel (0xC9) — CRC running app flash
@@ -456,9 +325,8 @@ class CommandProcessor {
   void handleSetPanelBankWindows(const uint8_t *args);      // 0xDD: args = first, last, action, mode, 8 window bytes
   bool panelQueryAllowed(uint8_t command_byte);             // display stopped, no fingerprint sweep
   void sendInventoryPage(uint8_t echo_cmd, uint8_t first);
-  void drainBulkData(uint32_t remaining_bytes);
   // Qwiic I2C bridge (0xB0/0xB1): a request started in QwiicBus whose reply
-  // serviceI2c() still owes. i2c_source_ goes null if that client disconnects.
+  // serviceI2c() still owes; no other command runs until then.
   bool           i2c_pending_  = false;
   MessageSource *i2c_source_   = nullptr;
   uint8_t        i2c_cmd_      = 0;
@@ -467,10 +335,7 @@ class CommandProcessor {
   uint8_t        i2c_req_len_  = 0;
   void deferI2cReply(uint8_t cmd, uint32_t t_rx_us, const uint8_t *req, uint8_t req_len);
 
-  void abortArchive();  // serviceArchive() teardown on a stalled/timed-out 0x8A stream
-  void endDownload();   // serviceDownload() teardown: completion, timeout, error, or stall
   void endBlockRead();  // close the file a 0x8C block read left open
-  void abortUpload();   // serviceUpload() teardown for a disconnected owning source
 
   // State transitions.
   void endTrial();
@@ -527,15 +392,4 @@ class CommandProcessor {
   void    patchDispMode();                // rewrite block[1]+parity in every panel block in frame_buf_
   void    patchTrialRange();              // rewrite last byte+parity of every v1 block (no-op when the trial names no range)
   bool    frameHasBadRange() const;       // a v1 block in frame_buf_ has a range byte above G6::range_max
-
-  // Is 1-based pattern idx the target of an active download or upload? (PR
-  // #27 review point 8.) Used to refuse a mutation that would race the
-  // SAME file a transfer already has open, without blocking mutations to
-  // unrelated indices. Doesn't check ar_active_: an archive tolerates its
-  // target file being deleted mid-stream already (zero-pads and keeps
-  // going, same fallback as a file that never existed), so there's no
-  // narrower-than-"any archive running" check worth adding for it.
-  bool patternBusy(uint16_t idx) const {
-    return (dl_active_ && dl_idx_ == idx) || (ul_active_ && ul_idx_ == idx);
-  }
 };

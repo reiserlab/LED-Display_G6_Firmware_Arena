@@ -17,7 +17,6 @@ T2 and T3 run without SD access.
 Run:
     pixi run test-serial                       # T2 + T3 only
     pixi run test-serial -- --pat arena.pat    # all four tests
-    pixi run test-tcp    -- --ip 10.0.0.x --pat arena.pat
 """
 
 import struct

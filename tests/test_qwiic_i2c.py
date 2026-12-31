@@ -22,7 +22,7 @@ from .commands import (
     I2C_TRANSFER_CMD,
     controller_features,
 )
-from .transport import _parse_response_ex, build_frame
+from .transport import build_frame
 from .qwiic_sensors import (
     AS7343,
     MCP4725_ADDR,
@@ -117,24 +117,9 @@ def test_ack_probe_matches_scan(transport, scan):
 # commands sent without waiting come back complete and in order.
 
 def _read_frames(transport, count, timeout=3.0):
-    """`count` reply frames as (status, echo, payload), read back to back.
-    Reads the serial port directly: the transport helpers return one frame
-    per call and drop whatever arrived behind it."""
-    ser = getattr(transport, "_ser", None)
-    if ser is None:
-        pytest.skip("pipelining check needs the serial transport")
-    buf, frames = b"", []
-    deadline = time.monotonic() + timeout
-    while len(frames) < count and time.monotonic() < deadline:
-        buf += ser.read(max(1, ser.in_waiting))
-        while buf:
-            try:
-                st, echo, payload, _, used = _parse_response_ex(buf)
-            except ValueError:
-                break
-            frames.append((st, echo, bytes(payload)))
-            buf = buf[used:]
-    return frames
+    """`count` replies as (status, echo, payload), read back to back."""
+    replies = [transport._next_reply(timeout) for _ in range(count)]
+    return [(st, echo, payload) for _, st, echo, payload, _ in replies]
 
 
 def test_nack_then_transfer_back_to_back(transport, scan):

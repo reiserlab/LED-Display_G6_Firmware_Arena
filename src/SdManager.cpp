@@ -39,6 +39,10 @@ bool SdManager::begin() {
   mounted_ = SD.begin(BUILTIN_SDCARD);
   pattern_count_ = 0;
   if (mounted_) {
+    settleReplaced(firmware_path);
+    char staging[path_byte_count_max];
+    snprintf(staging, sizeof(staging), "%s/%s", pattern_dir, pattern_temp_name);
+    settleReplaced(staging);
     scanPatterns();
     for (uint16_t i = 0; i < pattern_count_; ++i)
       strcpy(origin_names_[i], names_[i]);
@@ -61,11 +65,16 @@ FLASHMEM void SdManager::scanPatterns() {
     return;
   }
 
+  constexpr size_t suffix_len = sizeof(replaced_suffix) - 1;
+  char replaced[pattern_name_byte_count + suffix_len] = "";   // one at most: a commit ends before the next begins
   for (;;) {
     File entry = dir.openNextFile();
     if (!entry) break;
     if (!entry.isDirectory()) {
       const char *name = entry.name();
+      const size_t len = name ? strlen(name) : 0;
+      if (len > suffix_len && len < sizeof(replaced) && strcmp(name + len - suffix_len, replaced_suffix) == 0)
+        strcpy(replaced, name);
       if (name && name[0] != '.' && hasPatExtension(name) &&
           strlen(name) < pattern_name_byte_count &&
           pattern_count_ < pattern_max_count) {
@@ -83,6 +92,47 @@ FLASHMEM void SdManager::scanPatterns() {
     entry.close();
   }
   dir.close();
+
+  if (replaced[0]) {
+    replaced[strlen(replaced) - suffix_len] = '\0';
+    char path[path_byte_count_max];
+    snprintf(path, sizeof(path), "%s/%s", pattern_dir, replaced);
+    const bool listed = SD.exists(path);   // as an empty file
+    if (settleReplaced(path) && !listed && hasPatExtension(replaced) && pattern_count_ < pattern_max_count)
+      insertSorted(replaced, replaced);
+  }
+}
+
+// Where a file's data starts on the card; 0: no such file, or it is empty.
+FLASHMEM static uint32_t dataAt(const char *path) {
+  FsFile f = SD.sdfs.open(path, O_RDONLY);
+  if (!f) return 0;
+  const uint32_t at = f.fileSize() > 0 ? f.firstSector() : 0;
+  f.close();
+  return at;
+}
+
+FLASHMEM static void setAside(const char *path) {
+  char aside[sizeof(upload_same_path) + 1];
+  for (unsigned i = 0; i < 10; ++i) {
+    snprintf(aside, sizeof(aside), "%s%u", upload_same_path, i);
+    if (!SD.exists(aside)) { SD.rename(path, aside); return; }
+  }
+}
+
+FLASHMEM bool SdManager::settleReplaced(const char *path) {
+  char old_path[path_byte_count_max];
+  snprintf(old_path, sizeof(old_path), "%s%s", path, replaced_suffix);
+  const uint32_t at = dataAt(path);
+  if (at != 0 && dataAt(upload_temp_path) == at) setAside(upload_temp_path);
+  if (!SD.exists(old_path)) return false;
+  if (at == 0) {
+    SD.remove(path);   // empty: the new name was written, its data was not
+    return SD.rename(old_path, path);
+  }
+  if (dataAt(old_path) == at) setAside(old_path);
+  else SD.remove(old_path);
+  return false;
 }
 
 uint8_t SdManager::validateHeaderBytes(const uint8_t *hdr) {

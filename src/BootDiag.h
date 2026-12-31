@@ -1,41 +1,41 @@
 #pragma once
 #include <Arduino.h>
+#include <stdarg.h>
 #include "constants.h"
+#include "FrameLink.h"
 
-// SentinelPrint — boot-time text diagnostics that share the single USB-CDC
-// pipe with binary command responses. Sentinel-prefixes every line so a host
-// can demux it from [length, status, ...] response frames, the same
-// convention DBG_PRINTF (constants.h) uses. Unlike DBG_PRINTF, this can't gate
-// on g_dbg_on: that flag is only ever set by a host command (SET_DIAG_OUTPUT,
-// 0xC3), so it's still at its power-on default during boot, before any host
-// has had a chance to connect and set it. Diagnostics that must fire during
-// boot itself (the SRC_SRSR/CrashReport dump, the panel presence sweep)
-// therefore print unconditionally whenever DEBUG_SERIAL is compiled in,
-// through this class, instead.
-//
-// Never blocks the boot sequence: no Serial.flush(), and each byte checks
-// availableForWrite() first and silently drops instead of waiting on a
-// full/absent host.
+// Debug text (DEBUG_SERIAL builds). It shares the USB port with the replies,
+// so each line is a frame of its own: request number 0, kind kKindDebugText
+// (FrameLink.h). Nothing here ever waits: a line that the USB buffers cannot
+// take whole is dropped.
 #ifdef DEBUG_SERIAL
-class SentinelPrint : public Print {
+inline void debugTextFrame(uint8_t *frame, size_t text_len) {
+  while (text_len > 0 && (frame[FrameLink::kBodyAt + text_len - 1] == '\n' ||
+                          frame[FrameLink::kBodyAt + text_len - 1] == '\r')) --text_len;
+  const size_t n = FrameLink::seal(frame, 0, FrameLink::kKindDebugText, text_len);
+  if (Serial.availableForWrite() >= (int)n) Serial.write(frame, n);
+}
+
+// DebugLines: the Print of the start-up report and of the panel tables, one
+// frame per line. Unlike DBG_PRINTF it does not look at g_dbg_on, which only a
+// host command sets (SET_DIAG_OUTPUT, 0xC3): the start-up report comes before
+// any host can have sent one.
+class DebugLines : public Print {
  public:
   size_t write(uint8_t c) override {
-    if (Serial.availableForWrite() < (at_line_start_ ? 2 : 1)) return 0;
-    if (at_line_start_) {
-      Serial.write(AC::constants::diag_line_sentinel);
-      at_line_start_ = false;
-    }
-    Serial.write(c);
-    if (c == '\n') at_line_start_ = true;
+    if (c == '\n' || len_ == AC::constants::debug_text_byte_count_max) flushLine();
+    if (c != '\n') frame_[FrameLink::kBodyAt + len_++] = c;
     return 1;
   }
   size_t write(const uint8_t *buffer, size_t size) override {
-    size_t n = 0;
-    for (size_t i = 0; i < size; ++i) n += write(buffer[i]);
-    return n;
+    for (size_t i = 0; i < size; ++i) write(buffer[i]);
+    return size;
   }
+  ~DebugLines() { if (len_ > 0) flushLine(); }
 
  private:
-  bool at_line_start_ = true;
+  uint8_t frame_[1 + AC::constants::debug_text_byte_count_max + FrameLink::kOverhead];   // 1: the kind
+  size_t  len_ = 0;
+  void flushLine() { debugTextFrame(frame_, len_); len_ = 0; }
 };
 #endif

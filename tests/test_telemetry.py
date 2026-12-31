@@ -483,7 +483,6 @@ def test_frame_storm_yields_frame_records_in_index_order(transport, pat):
 
 # ── crash-dump semantics (opt-in: reboots the controller) ────────────────────
 
-@pytest.mark.serial_only
 @pytest.mark.skipif(not os.environ.get("TELEMETRY_RESET_OK"),
                     reason="reboots the controller — set TELEMETRY_RESET_OK=1 to run")
 def test_ring_survives_system_reset(transport):

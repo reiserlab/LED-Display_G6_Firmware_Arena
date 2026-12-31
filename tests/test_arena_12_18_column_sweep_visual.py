@@ -30,7 +30,7 @@ import pytest
 
 from .commands import ALL_OFF_CMD, SET_PANEL_DISPLAY_MODE_CMD, STOP_DISPLAY_CMD, STREAM_FRAME_CMD
 from .test_stream_trigger import PANEL_CMD_GS16_ONESHOT, PANEL_SIZE, build_block, pack_gray_16
-from .transport import parse_response
+from .transport import build_frame
 
 MODE_PERSIST = 1
 
@@ -78,7 +78,7 @@ def _led_column_frame(target_panel_col, target_local_col):
         blocks += on_block if (target_panel_col is not None and col == target_panel_col) else _OFF_BLOCK
     frame = _FRAME_PREFIX + bytes(blocks)
     n = len(frame)
-    return bytes([STREAM_FRAME_CMD, n & 0xFF, (n >> 8) & 0xFF]) + frame
+    return build_frame(STREAM_FRAME_CMD, frame)
 
 
 def _set_panel_display_mode(transport, mode):
@@ -92,9 +92,7 @@ def _stream_led_column(transport, panel_col, local_col):
     STOP_DISPLAY_CMD between steps (see test_pr15_stuck_row_timeout.py) --
     the arena keeps re-delivering each frame at its refresh rate until the
     next call, which is what makes the sweep look continuous."""
-    transport._send(_led_column_frame(panel_col, local_col))
-    raw = transport._recv_raw(timeout=4.0)
-    st, echo, _, _ = parse_response(raw)
+    st, echo, _, _ = transport.exchange(_led_column_frame(panel_col, local_col), 4.0)
     assert st == 0, (
         f"STREAM_FRAME panel_col={panel_col} local_col={local_col} failed: "
         f"status={st} (mismatched ARENA_HW_* build? expected 48-panel frame)"

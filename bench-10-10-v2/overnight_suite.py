@@ -3,7 +3,7 @@ between files. For an unattended run: nobody answers a prompt, visual and AD3 te
 
     pixi run python -u bench-10-10-v2/overnight_suite.py <port> --out <new folder> [--pat FILE]
                     --only test_a.py,test_b.py [--timeout 1500]
-                    [--sd] [--full-brightness] [--network]
+                    [--sd] [--full-brightness]
 
 THIS SCRIPT OPENS THE SERIAL PORT, starts displays and writes to the SD card. It runs the files
 you name and no others: READ A TEST FILE BEFORE YOU PUT IT ON THE LIST, above all for a run with
@@ -14,7 +14,6 @@ file run only when their flag is given (bare file names only):
   --full-brightness  files that send all-on with no range. That is the range in the
                      controller's memory: 2 (a quarter of full) after a start, 0 (full) on
                      firmware before 2026-12-30 or after a host asked for it.
-  --network          files that open a TCP connection to the controller (no Ethernet: they fail).
 The kinds are found by searching the test sources, plus the files listed by hand below: a second
 line of defence, not a proof. Tests in DESELECT never run here (see the reason beside each).
 Every pytest session uploads --pat to the SD card again (tests/conftest.py), under a new name
@@ -59,14 +58,11 @@ SD_FORMAT = _files(r"PURGE_MEMORY_CMD")
 # By hand: a streamed white frame at range 0, trials at range 0, PSRAM frames at range 0.
 FULL_BRIGHTNESS = sorted(set(_files(r"\.command\(ALL_ON_CMD(\)|,\s*timeout)"))
                          | {"test_stream_trigger.py", "test_trial_range.py", "test_psram_replay.py"})
-# Files that open a TCP connection to the controller.
-NETWORK = _files(r"TcpTransport")
 # Files that reset the controller on purpose: a restart in them is not a fault.
 RESETS = _files(r"\.command\(SYSTEM_RESET_CMD")
-GATES = (("--sd", "format the SD card", SD_FORMAT), ("--full-brightness", "send all-on with no range", FULL_BRIGHTNESS),
-         ("--network", "need the network", NETWORK))
-# Not for this bench: needs a person, another board, or the network.
-LEAVE_OUT = ["test_arena_12_18_column_sweep_visual.py", "test_gh6_panel_display_mode_visual.py", "test_tcp_only.py"]
+GATES = (("--sd", "format the SD card", SD_FORMAT), ("--full-brightness", "send all-on with no range", FULL_BRIGHTNESS))
+# Not for this bench: needs a person or another board.
+LEAVE_OUT = ["test_arena_12_18_column_sweep_visual.py", "test_gh6_panel_display_mode_visual.py"]
 # Single tests left out of an unattended run.
 DESELECT = {
     # Resets the controller and sends all-on with no range as the first command: the boot default
@@ -120,7 +116,7 @@ def counts(xml_path):
 
 def choose_files(only, skip, allowed=()):
     """The files of this run, in order, or (None, message). `allowed` holds the flags given
-    ("--sd", "--full-brightness", "--network"): a file of a gated kind is never in the list
+    ("--sd", "--full-brightness"): a file of a gated kind is never in the list
     without its flag. Names are the bare file names of the hardware test files and nothing else,
     so that no other spelling of a path gets past a gate. SD-formatting files come last."""
     hardware = sorted(p.name for p in pathlib.Path("tests").glob("test_*.py")
@@ -198,13 +194,12 @@ def main():
     ap.add_argument("--skip", default="")
     ap.add_argument("--sd", action="store_true")
     ap.add_argument("--full-brightness", action="store_true")
-    ap.add_argument("--network", action="store_true")
     ap.add_argument("--timeout", type=float, default=1500.0)
     a = ap.parse_args()
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     skip = set(filter(None, a.skip.split(",")))
-    allowed = [flag for flag, on in (("--sd", a.sd), ("--full-brightness", a.full_brightness), ("--network", a.network)) if on]
+    allowed = [flag for flag, on in (("--sd", a.sd), ("--full-brightness", a.full_brightness)) if on]
     files, problem = choose_files(a.only, skip, allowed)
     if files is None:
         print(problem, flush=True)

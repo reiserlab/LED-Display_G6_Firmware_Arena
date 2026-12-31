@@ -1,12 +1,10 @@
-"""Offline test of the USB serial framing (no controller, no serial port).
+"""Offline test of the host link (no controller, no serial port).
 
-src/SerialManager.cpp itself is compiled on the host, with a fake clock and a fake USB port
-(tests/host/serial_framing_host_test.cpp, stand-ins for the Teensy headers in
-tests/host/arduino_stub/). It checks the receive recovery and pins a KNOWN FAULT of today's
-framing: a command a host leaves unfinished takes the next bytes as its own, so a Stop written
-to clean up can run all on at range 1, or restart the controller (README.md, "A command left
-unfinished takes the next bytes"). The cases named known_fault_* say what the firmware does
-today; a fix of the framing changes them.
+src/SerialManager.cpp and src/FrameLink.h themselves are compiled on the host, with a fake
+clock and a fake USB port (tests/host/serial_framing_host_test.cpp, stand-ins for the Teensy
+headers in tests/host/arduino_stub/), and get the wire-format vectors of
+tests/data/host_link_vectors.json, the same file the other hosts test with. The rest of the
+C++ test: cut, damaged and random input, the limits, and one reply at a time.
 
 Skipped when no C++ compiler is on the path.
 
@@ -14,6 +12,7 @@ Run:
     pixi run pytest tests/test_serial_framing_host.py
 """
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -22,8 +21,19 @@ import pytest
 
 # The board flags only satisfy src/constants.h (a build without one is refused there); the
 # framing is the same code for every board.
-FLAGS = ["-std=c++17", "-Wall", "-Wno-unused-variable", "-Wno-unused-parameter",
-         "-DARENA_HW_10_10", "-DARENA_10_10_V2", "-DPERF_ASYNC_FRAME"]
+FLAGS = ["-std=c++17", "-O1", "-Wall", "-Wno-unused-variable", "-Wno-unused-parameter",
+         "-DARENA_HW_10_10", "-DARENA_10_10_V2", "-DPERF_ASYNC_FRAME", "-DDEBUG_SERIAL"]
+
+
+def vector_lines(data):
+    """tests/data/host_link_vectors.json in the line format of the C++ test."""
+    for f in data["frames"]:
+        kind = "in" if f["direction"] == "host to controller" else "out"
+        yield f"{kind} {f['request']} {f['opcode']} {f['body'] or '-'} {f['frame']}"
+    for q in data["sequences"]:
+        writes = " ".join(f"{t} {b or '-'}" for t, b in q["writes"])
+        expect = " ".join(f"{r} {op} {body or '-'}" for r, op, body in q["expect"])
+        yield f"seq {q['last_by_ms']} {len(q['writes'])} {writes} {len(q['expect'])} {expect}"
 
 
 def test_serial_framing_on_the_host(tmp_path):
@@ -38,8 +48,10 @@ def test_serial_framing_on_the_host(tmp_path):
                            capture_output=True, text=True, timeout=300)
     assert build.returncode == 0, build.stderr
     # The fake clock moves only between calls into the firmware: a wait loop in there would never end.
-    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
-    assert run.returncode == 0 and run.stdout.strip() == "ok", run.stdout + run.stderr
+    data = json.loads((root / "tests" / "data" / "host_link_vectors.json").read_text())
+    run = subprocess.run([str(exe)], input="\n".join(vector_lines(data)), capture_output=True, text=True, timeout=60)
+    want = f"ok {len(data['frames'])} frames {len(data['sequences'])} sequences"
+    assert run.returncode == 0 and run.stdout.strip() == want, run.stdout + run.stderr
 
 
 # The three statements of SerialManager.cpp that the host build removes (usbRead: mask the USB

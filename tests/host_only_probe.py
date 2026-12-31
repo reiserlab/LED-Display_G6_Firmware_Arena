@@ -10,7 +10,7 @@ controller.
 import subprocess
 import sys
 
-from .transport import SerialTransport, TcpTransport
+from .transport import SerialTransport
 
 NO_SUCH_PORT = "/dev/null/no-such-port"
 
@@ -35,11 +35,6 @@ def test_asks_for_transport_at_run_time(request):
 def test_opens_a_serial_transport_itself():
     SerialTransport(NO_SUCH_PORT).open()
     raise AssertionError("opened a port")
-
-
-def test_opens_a_tcp_transport_itself():
-    TcpTransport("192.0.2.1").open()      # TEST-NET-1: an address that is never routed
-    raise AssertionError("opened a connection")
 
 
 def test_a_program_started_by_a_test_opens_a_serial_transport():

@@ -37,8 +37,7 @@ def main():
     off = b"FR\x00\x00" + dark_block * count
 
     def send(fr):
-        t._send(bytes([lt.STREAM_FRAME, len(fr) & 0xFF, len(fr) >> 8]) + fr)
-        st, _, payload, _ = lt.parse_response(t._recv_raw(timeout=4.0))
+        st, _, payload, _ = t.exchange(lt.build_frame(lt.STREAM_FRAME, fr), 4.0)
         if st != 0:
             raise SystemExit(f"STREAM_FRAME refused: {bytes(payload).decode(errors='replace')}")
 

@@ -34,7 +34,6 @@ Two ways to observe the stuck row:
   visual  Guided — a human watches the debug-flashed panel. Opt-in via
           --visual (pair with -s):
               pixi run test-serial-visual -- -s
-              pixi run test-tcp-visual -- --ip 10.0.0.x -s
 
   ad3     Automated — an AD3 probes the row GPIO directly. Opt-in via --ad3,
           run under the debugad3 pixi environment (adds dwfpy):
@@ -85,7 +84,6 @@ from .test_stream_trigger import (
     build_stream_command,
     make_grid,
 )
-from .transport import parse_response
 
 # Arena panel-display-mode values for SET_PANEL_DISPLAY_MODE_CMD (0x1B).
 MODE_ONESHOT   = 0
@@ -107,9 +105,7 @@ TRIGGERED_EINT_SANITY_TIMEOUT_S = 1.0
 
 def _stream(transport, cmd_id, grid, range_byte):
     """Send a STREAM_FRAME command and return the parsed ack tuple."""
-    transport._send(build_stream_command(cmd_id, grid, range_byte))
-    raw = transport._recv_raw(timeout=4.0)
-    return parse_response(raw)
+    return transport.exchange(build_stream_command(cmd_id, grid, range_byte), 4.0)
 
 
 def _set_panel_display_mode(transport, mode):
