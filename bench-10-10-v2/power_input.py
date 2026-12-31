@@ -65,11 +65,22 @@ def show(s):
         print(f"  source object {i}: {decode_pdo(pdo)}")
 
 
-TRACE_KINDS = {1: "I2C error", 2: "interrupts", 3: "received", 4: "sent", 5: "state", 6: "PD start", 7: "CC lines"}
+TRACE_KINDS = {1: "I2C error", 2: "interrupts", 3: "received", 4: "sent", 5: "state", 6: "PD start", 7: "CC lines",
+               8: "trace full"}
+
+
+def _name(names, i):
+    return names[i] if i < len(names) else f"unknown ({i})"
+
+
+def _cc(level):
+    return "not read" if level == 0xFF else _name(TYPEC, level)
 
 
 def trace_lines(d):
     """The trace of 0x9B form 3 as text, one line per entry (time since the PD start)."""
+    if not d or len(d) != 1 + 6 * d[0]:
+        raise ValueError(f"not a trace: {len(d)} bytes, count {d[0] if d else 'missing'}")
     out = []
     for i in range(d[0]):
         lo, hi, kind, a, b, c = d[1 + 6 * i: 7 + 6 * i]
@@ -80,16 +91,21 @@ def trace_lines(d):
             txt = f"INTERRUPTA 0x{a:02X} INTERRUPTB 0x{b:02X} INTERRUPT 0x{c:02X}"
         elif kind == 3:
             hdr = a | b << 8
-            txt = f"hdr 0x{hdr:04X} type {hdr & 31} objs {(hdr >> 12) & 7} id {(hdr >> 9) & 7} in state {STATES[c]}"
+            txt = f"hdr 0x{hdr:04X} type {hdr & 31} objs {(hdr >> 12) & 7} id {(hdr >> 9) & 7} in state {_name(STATES, c)}"
         elif kind == 4:
             txt = f"type {a} objs {b} id {c}"
+        elif kind == 5:
+            txt = _name(STATES, a)
         elif kind == 6:
             up = a | b << 8 | c << 16
             txt = f"{'at least ' if up == 0xFFFFFF else ''}{up / 1000:.3f} s after the controller started"
         elif kind == 7:
-            txt = f"CC1 {TYPEC[a & 3]}, CC2 {TYPEC[b & 3]}, input voltage {'yes' if c else 'no'}"
+            txt = f"CC1 {_cc(a)}, CC2 {_cc(b)}, input voltage {'not read' if c == 0xFF else 'yes' if c else 'no'}"
+        elif kind == 8:
+            lost = a | b << 8
+            txt = f"{'at least ' if lost == 0xFFFF else ''}{lost} later events not kept; state at the last one: {_name(STATES, c)}"
         else:
-            txt = STATES[a] if a < len(STATES) else str(a)
+            txt = f"{a:02X} {b:02X} {c:02X}"
         out.append(f"{'>=' if ms == 0xFFFF else '  '}{ms:6d} ms  {TRACE_KINDS.get(kind, str(kind)):10s} {txt}")
     return out
 

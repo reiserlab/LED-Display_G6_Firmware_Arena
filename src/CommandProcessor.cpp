@@ -1442,7 +1442,7 @@ void CommandProcessor::handleBinaryCommand(const ParsedCommand &cmd) {
       break;
 
     case GET_POWER_INPUT_CMD: {
-      // [01 9B] → status record; [02 9B 01] → raw FUSB302 registers; [02 9B 02] → IMON window average. See src/PowerInput.h.
+      // [01 9B] → status record; [02 9B 01] → raw FUSB302 registers; [02 9B 02] → IMON window average; [02 9B 03] → trace since the last PD start. See src/PowerInput.h.
       if (!PowerInput::compiledIn()) {
         current_source_->sendResponse(command_byte, 1, "No power-input hardware on this variant");
         break;
