@@ -16,11 +16,16 @@ from .commands import (
     ALL_ON_CMD,
     G6_VERIFY_PANEL_CMD,
     FEATURE_BOOT_SCAN_FLAG,
+    FEATURE_LED_SCAN,
+    FEATURE_PANEL_IDENTITY,
     FEATURE_PANEL_INVENTORY,
     GET_CONTROLLER_INFO_CMD,
     GET_FIRMWARE_INFO_CMD,
     GET_FIRMWARE_VERSION_CMD,
+    GET_LED_SCAN_CMD,
+    GET_PANEL_IDENTITY_CMD,
     GET_PANEL_INVENTORY_CMD,
+    LED_SCAN_CMD,
     PANEL_INVENTORY_SCAN_CMD,
     SYSTEM_RESET_CMD,
     controller_features,
@@ -349,6 +354,88 @@ def test_boot_scan_pending_marks_the_slow_start(transport, display_off):
         # setup() can outlast the 3.5 s mark, and with every panel present there is no retry.
         # The 8 s with an unchanged scan_id above shows no unflagged retry ran either.
         pytest.skip("the boot scan had finished before the first reply (no retry on this arena)")
+
+
+@pytest.mark.serial_only  # the reset helper reopens the USB CDC port
+def test_led_scan_refused_while_boot_scan_pending(transport, display_off):
+    """An LED scan (0xDB) sent while the start-up panel scan is still due is refused with
+    status 1 and "Start-up panel scan not done yet": that scan would end it a few seconds
+    later with no error code (src/LedScanGate.h; a build of a3edfcb or older accepts it).
+    Once the start-up scan and the sweeps are over, the same request reaches the check of
+    its arguments, so the refusal does not stay.
+
+    The request asks for mode 3, which no build accepts: no scan starts and no LED is lit,
+    on a build with the fix (refused first, then "mode: ...") and on one without (always
+    "mode: ...", which fails the test). Builds with feature bit 18 only: elsewhere 0xDB is
+    an unknown opcode (error glyph), so the bit is read first and nothing is sent without
+    it. Restarts the controller. ~20 s on the bench arena, 100 s at most.
+    Written 2026-12-31 with the fix; not yet run on a controller."""
+    st, _, payload, _ = transport.command(GET_CONTROLLER_INFO_CMD)
+    assert st == 0
+    features = controller_features(payload)
+    if not features >> FEATURE_LED_SCAN & 1:
+        pytest.skip("this build has no LED scan (feature bit 18)")
+    st, _, payload, _ = transport.command(SYSTEM_RESET_CMD)
+    assert st == 0 and bytes(payload) == b"rebooting"
+    _reconnect_after_reset(transport, ALL_OFF_CMD)
+
+    def scan_record():
+        # 0xDA: allowed at any time; the record of a scan that is not running does not change.
+        st, echo, payload, _ = transport.command(GET_LED_SCAN_CMD, timeout=4.0)
+        assert st == 0 and echo == GET_LED_SCAN_CMD
+        return bytes(payload)
+
+    def bad_mode_start():
+        st, echo, payload, _ = transport.command(LED_SCAN_CMD, bytes([3, 1, 1]), timeout=4.0)
+        assert echo == LED_SCAN_CMD
+        return st, bytes(payload)
+
+    record = scan_record()
+    assert record[1] != 1, "an LED scan runs right after a restart"
+    refused = 0
+    deadline = time.monotonic() + 12.0
+    while time.monotonic() < deadline:
+        st, hdr, _ = read_page(transport, timeout=4.0)
+        assert st == 0
+        if not hdr["flags"] & FLAG_BOOT_SCAN_PENDING:
+            break
+        st, text = bad_mode_start()
+        after = scan_record()
+        st2, hdr2, _ = read_page(transport, timeout=4.0)
+        assert st2 == 0
+        assert after == record, "a refused start changed the LED scan's record"
+        if not hdr2["flags"] & FLAG_BOOT_SCAN_PENDING:
+            break  # the start-up scan ran in between: which check answered is not known
+        # Due before the start and after it, and the flag never comes back: it was due
+        # when the start was handled.
+        assert st == 1 and text == b"Start-up panel scan not done yet", \
+            f"a scan start with the start-up scan due: status {st} {text!r}"
+        refused += 1
+        time.sleep(0.3)
+
+    # README, "When a scan can start": the three flags clear, with a time limit. Waiting here
+    # also keeps the slow replies of the sweeps out of the fixture's last command.
+    has_identity = bool(features >> FEATURE_PANEL_IDENTITY & 1)
+    deadline = time.monotonic() + 90.0
+    while True:
+        st, hdr, _ = read_page(transport, timeout=4.0)
+        assert st == 0
+        busy = bool(hdr["flags"] & (FLAG_BOOT_SCAN_PENDING | FLAG_FP_IN_PROGRESS))
+        if not busy and has_identity:
+            st, echo, payload, _ = transport.command(GET_PANEL_IDENTITY_CMD, timeout=4.0)
+            assert st == 0 and echo == GET_PANEL_IDENTITY_CMD
+            busy = bool(bytes(payload)[1] & 0x02)  # summary flags bit 1: a sweep is running
+        if not busy:
+            break
+        assert time.monotonic() < deadline, "start-up scan, fingerprints or identity sweep never ended"
+        time.sleep(0.5)
+    st, text = bad_mode_start()
+    assert st == 1 and text.startswith(b"mode"), \
+        f"with nothing due or running the start must reach its argument check: status {st} {text!r}"
+    assert scan_record() == record, "a refused start changed the LED scan's record"
+    if not refused:
+        # setup() can outlast the 3.5 s mark, and with every panel present there is no retry.
+        pytest.skip("the start-up panel scan was never seen due on this arena")
 
 
 def fingerprint_sweep(transport, timeout_s=90.0):

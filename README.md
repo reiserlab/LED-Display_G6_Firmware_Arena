@@ -1350,11 +1350,21 @@ unknown commands. Source and record layouts: `src/LedScan.h`.
 | `[01 DA]` | the 36-byte status record: state (idle, running, done, stopped, error), mode, panel range, panel and LED in progress, values done, elapsed ms, panels that did not answer, times, last dark current, error code |
 | `[03 DA panel row]` | one pixel row of results: 20 x int16 LE in 0.01 mA, lit minus dark; -32768 = not measured |
 
-- The display must be stopped (`CE_DISPLAY_ACTIVE` otherwise), and no panel fingerprint or
-  identity sweep may be running (the start is refused with a message). After a start of the
-  controller wait for both: `0xD1` shows the boot scan and the fingerprints done, then
-  `0xDE` shows the identity sweep done (this build starts one after the boot fingerprints).
-  A scan started while the start-up panel scan is still due is ended by it.
+- The display must be stopped (`CE_DISPLAY_ACTIVE`, status 10, otherwise). The start is
+  also refused, with status 1 and a message, while the controller's own panel traffic is due
+  or running: the start-up panel scan ("Start-up panel scan not done yet": the first seconds
+  after a start of the controller, and until its one retry when a panel did not answer), a
+  panel fingerprint sweep, an identity sweep (this build starts one after the boot
+  fingerprints). These come before the check of the arguments, and a refused start leaves
+  the results of the last scan as they were.
+- **When a scan can start**, with the display stopped: flags 0x20 (start-up scan due) and
+  0x04 (fingerprints running) of the `0xD1` reply are clear, and flag 0x02 (sweep running)
+  of the `0xDE` summary is clear. Wait for these three, with a time limit, and not for the
+  "valid" or "completed" flags: a display started before the start-up scan cancels it, and
+  then no sweep runs at all. Read `0xD1` before the start only: it ends a running scan
+  (`0xDE` does not).
+- A build of commit `a3edfcb` or older accepts a scan while the start-up panel scan is due,
+  and that scan then ends it: state stopped, error code 0.
 - **Any command other than a plain status read ends a running scan** (`0xC2` included), so
   read the feature bits before the start, not during the scan.
 - One panel takes about 15 s with the default times. A panel that is not there ends the

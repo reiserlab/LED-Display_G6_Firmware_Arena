@@ -24,9 +24,11 @@ Two verdicts, printed apart:
            and no LED is under half its panel's median. This is a coarse rule, not a
            characterized limit: on a panel with LEDs of several colors it compares unlike LEDs.
 
-Run it only when the controller's start-up panel scan is over (about 12 s after a start): that
-scan ends an LED scan, which this tool then reports as not complete. Any command from another
-client ends the scan too. It sends Stop first and last, and Stop ends a running trial and
+Run it only when the controller's start-up panel scan and sweeps are over (about 12 s after a
+start on the bench arena; README, "When a scan can start"). The tool does not wait: a build
+after commit a3edfcb refuses the scan until then ("Start-up panel scan not done yet") and the
+tool aborts; on an older build the start-up scan ends the LED scan, which this tool then
+reports as not complete. Any command from another client ends the scan too. It sends Stop first and last, and Stop ends a running trial and
 turns the outputs off: do not run it on a controller that is in use.
 
 Exit status: 0 both verdicts pass and the last Stop was acknowledged, 1 not, 2 aborted.

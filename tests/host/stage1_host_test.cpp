@@ -11,6 +11,7 @@
 
 #include "Crc.h"
 #include "G6PanelProtocol.h"
+#include "LedScanGate.h"
 #include "MsAverage.h"
 #include "OperatingMode.h"
 #include "PatternFit.h"
@@ -559,6 +560,32 @@ static void test_pattern_fit() {
   CHECK(G6::crc16_ccitt_false(check, sizeof(check)) == 0x29B1);
 }
 
+// ---- Start of an LED scan (LedScanGate.h) ----
+static void test_led_scan_gate() {
+  using LedScanGate::startRefusal;
+  // Nothing due, nothing running: the scan may start.
+  CHECK(startRefusal(false, false, false) == nullptr);
+  // The start-up panel scan is still due (the first seconds after a restart, and
+  // until its one retry): refused, though no sweep runs yet. Before 2026-12-31 this
+  // start was accepted and the start-up scan ended the LED scan with error code 0.
+  const char *boot = startRefusal(true, false, false);
+  CHECK(boot != nullptr && std::strcmp(boot, "Start-up panel scan not done yet") == 0);
+  // Each sweep alone refuses, with its own text.
+  const char *fp = startRefusal(false, true, false);
+  const char *id = startRefusal(false, false, true);
+  CHECK(fp != nullptr && std::strcmp(fp, "Panel fingerprint sweep in progress") == 0);
+  CHECK(id != nullptr && std::strcmp(id, "Panel identity sweep in progress") == 0);
+  // Every combination with one or more set refuses; the earliest cause names it.
+  for (int m = 1; m < 8; ++m) {
+    const char *r = startRefusal(m & 1, m & 2, m & 4);
+    CHECK(r != nullptr);
+    if (r != nullptr) CHECK(std::strcmp(r, (m & 1) ? boot : (m & 2) ? fp : id) == 0);
+    // The reply text of a refusal: short enough for one reply and for the 60 bytes
+    // the bench tool prints (bench-10-10-v2/led_scan_check.py).
+    if (r != nullptr) CHECK(std::strlen(r) > 0 && std::strlen(r) <= 60);
+  }
+}
+
 int main() {
   test_range();
   test_parity();
@@ -566,6 +593,7 @@ int main() {
   test_ms_average();
   test_operating_mode();
   test_pattern_fit();
+  test_led_scan_gate();
   if (failures == 0) std::printf("ok\n");
   return failures ? 1 : 0;
 }
