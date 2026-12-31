@@ -1601,6 +1601,31 @@ On any SD/CRC/parameter fault the controller shows a **"CE / NN" error glyph** o
 (codes in `constants.h` `ControllerError`, e.g. `04` = no card, `06` = header CRC, `07` = frame CRC,
 `08` = arena geometry mismatch) and replies with `status = 1`.
 
+## Checks without a controller (CI)
+
+Three checks need no controller and open no serial port. `.github/workflows/ci.yml`
+runs them on every pull request and on every push to `main`:
+
+```sh
+pixi run check-commands   # the firmware's opcodes and feature bits against tests/commands.py
+pixi run test-host        # every test of tests/ that needs no controller
+pixi run build-10-10-v2   # the three builds (also build-10-14, build-10-10-v1)
+```
+
+- **Command check** (`scripts/check_commands.py`): every opcode of `src/commands.h` and
+  every feature bit of `src/constants.h` must be in `tests/commands.py` with the same name
+  and the same value, and the other way round; a value used by two names is reported too,
+  and a line the check cannot read stops it. What it does not see: the tables of other hosts
+  (webDisplayTools, the Python library), the opcode constants some scripts define for
+  themselves, a value changed in both files at once (there is no record of the values
+  released firmware uses), and which feature bits a build reports.
+- **Host tests**: `--host-only` makes `tests/conftest.py` leave out every test that takes
+  the `transport` fixture (by itself or through `pat`). The fixture refuses as well, and so
+  do the transports of `tests/transport.py` (the run sets `ARENA_HOST_ONLY=1`, which a
+  program started by a test inherits), so the tests and bench tools that use them cannot
+  open a controller's port even with an arena attached. A `--transport` given after the
+  flag does not undo it. A script that opens a serial port by other means is not covered.
+
 ## Hardware-in-the-loop tests
 
 `tests/` is a pytest suite that drives a live controller over USB-CDC (see
