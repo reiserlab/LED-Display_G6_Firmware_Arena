@@ -216,7 +216,13 @@ class SerialTransport(Transport):
         self.drop_input()
 
     def drop_input(self):
+        """Forget what came so far. Reads until 20 ms bring nothing (at most 1 s): macOS holds up
+        to 1 MB outside the buffer that reset_input_buffer() empties."""
         self._ser.reset_input_buffer()
+        self._ser.timeout = 0.02
+        end = time.monotonic() + 1.0
+        while time.monotonic() < end and self._ser.read(max(1, self._ser.in_waiting)):
+            pass
         self._buf, self._frames = b"", []
 
     def close(self):
