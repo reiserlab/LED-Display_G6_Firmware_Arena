@@ -249,7 +249,7 @@ def test_a_reply_nobody_takes_is_dropped_after_1_s(arena):
 
 def test_the_1_s_of_a_reply():
     """Six large replies are more than the USB buffers hold, so the third waits at once. Dropped
-    after 1 s, it is a cut frame for the host, and the replies behind it are whole."""
+    after 1 s, it is a cut frame for the host, the ones behind it are lost, and a later question is answered."""
     def run(ms):
         a, r = Arena(PATTERN), Reader(LARGEST_REPLY)
         a.write(b''.join(frame(n, BLOCK, u16(1) + u32(0) + u16(2000)) for n in range(1, 7)) + frame(7, STOP))
@@ -447,9 +447,13 @@ def test_a_host_that_never_reads_still_stops_the_display(pause):
         def left():
             """Reads until nothing has come for 0.3 s."""
             raw, quiet = b'', time.monotonic()
+            end = quiet + 15
             while time.monotonic() - quiet < .3:
+                assert time.monotonic() < end, 'the replies do not end'
                 try:
-                    raw, quiet = raw + os.read(fd, 65536), time.monotonic()
+                    more = os.read(fd, 65536)
+                    assert more, 'the simulator has ended'
+                    raw, quiet = raw + more, time.monotonic()
                 except BlockingIOError:
                     time.sleep(0.01)
             return r.read(raw)

@@ -181,7 +181,7 @@ const tests = {
     },
     async 'a request in the layout of a retired command does nothing'() {
         const c = await start();
-        for (const old of [[0x85, 1, 0, 5, 0, 0, 0, 0, 0, 0, 0], [0xe0, 0x8f, 1, 0, 0, 0, 0, 0, 0], [1], [], [0x32], [0x32, 0, 0, ...new Array(1064).fill(0)], [0x32, 0x8f, 0, ...new Array(48).fill(0)]]) assert.throws(() => c.handle(old), /short layout/);
+        for (const old of [[0x85, 1, 0, 5, 0, 0, 0, 0, 0, 0, 0], [0xe0, 0x8f, 1, 0, 0, 0, 0, 0, 0], [1], [], [0x32], [0x32, 0, 0, ...new Array(1064).fill(0)], [0x32, 0x8f, 0, ...new Array(48).fill(0)], [0x85, 1, ...new Array(132).fill(0)], [0xe0, 1, ...new Array(223).fill(0)]]) assert.throws(() => c.handle(old), /short layout/);
         assert.deepStrictEqual([...c.say(0x80)], [0, 1, 0]); // the pattern is still there
     },
     async 'a Stop behind a stray marker runs at once'() {
@@ -231,15 +231,28 @@ const tests = {
     async 'after dropped replies a fault still meets the request it is for'() {
         const c = await start();
         c.state.inject.windowSilent = [1];
-        c.setting('host-pause 1050');
+        c.setting('host-pause 1010');
         for (let n = 1; n <= 6; n++) c.write(encodeFrame(n, 0x8c, [1, 0, 0, 0, 0, 0, ...le(2000, 2)]));
-        c.write(encodeFrame(9, 0xdc, [1])); // dropped behind the blocks
-        c.wait(1100);
-        c.got = Buffer.alloc(0);
-        c.write(encodeFrame(9, 0xdc, [2])); // the same number and opcode, another panel
-        c.wait(20);
+        // Still at work when the pause ends; the same number and opcode throughout, the last one for another panel.
+        c.write([...new Array(100).fill([...encodeFrame(9, 0xdc, [1])]).flat(), ...encodeFrame(9, 0xdc, [2])]);
+        c.wait(1020);
+        assert(!c.idle());
+        c.wait(3000);
         clock += 1;
-        assert.deepStrictEqual([c.frames().map((f) => f.number), c.idle()], [[9], true]);
+        const at = c.got.lastIndexOf(0xf5), last = frameAt(c.got, at);
+        assert.deepStrictEqual([c.idle(), !!last && last.end === c.got.length], [true, true]);
+        assert.deepStrictEqual([last.number, last.cmd], [9, 0xdc]);
+    },
+    async 'a setting comes before what the page writes when it gets a reply'() {
+        const c = await start();
+        c.setting('host-pause 1');
+        c.write(encodeFrame(1, 0x17, []));
+        clock += 5; // the reply is ready
+        const got = [];
+        c.onData = (b) => { const f = frameAt(b, 0); got.push([f.number, f.body[0]]); if (f.number === 1) c.write(encodeFrame(2, 0x30, [])); };
+        c.setting('stop-fault 0 1');
+        c.wait(20);
+        assert.deepStrictEqual(got, [[1, 0], [2, 1]]);
     },
     async 'a pause counts from now, also when the page did nothing for a while'() {
         const c = await start();
@@ -250,9 +263,10 @@ const tests = {
         c.wait(40);
         assert.strictEqual(c.frames().length, 1);
     },
-    async 'handle() takes a command of 133 or 224 bytes'() {
+    async 'handle() takes the two commands that can have 133 or 224 bytes'() {
         const c = await start();
-        for (const n of [0x85, 0xe0]) assert.notStrictEqual(c.handle([n, 0x17, ...new Array(n - 1).fill(0)])[1], undefined);
+        for (const n of [129, 220]) assert.strictEqual(c.handle([4 + n, 0xb1, 0x10, n, ...new Array(n + 1).fill(0)])[1], 2); // nobody at that address
+        assert.strictEqual(c.handle([224, 0xa2, 0, 0, 0, 109, 0, ...new Array(218).fill(0)])[1], 0);
     },
     async 'a cut reply with the next ones right behind it'() {
         const c = await start();

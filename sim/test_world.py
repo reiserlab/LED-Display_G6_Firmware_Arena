@@ -225,7 +225,7 @@ def test_fewer_panels_draw_less(arena):
 
 @pytest.mark.parametrize('line', ['panel 41 present', 'panel 0 absent', 'panel 5-2 absent', 'panel 1', 'panel 1 blue',
                                   'cable ao dio5', 'cable dio1 dio1', 'card', 'card none 2', 'dio-high', 'input ai1', 'supply 1 2', 'fault 1 smoke',
-                                  'panel 1 windows 1,2,3', 'panel 1 windows 45000,45000,0,0', 'rows 9', 'nonsense', 'noise 3 4'])
+                                  'panel 1 windows 1,2,3', 'panel 1 windows 45000,45000,0,0', 'rows 9', 'nonsense', 'noise 3 4', 'host-pause 100'])
 def test_a_wrong_setting_stops_the_start(tmp_path, line):
     f = tmp_path / 'w.txt'
     f.write_text('# one wrong line\n' + line + '\n')

@@ -80,12 +80,13 @@
     // The layout before the frame, for handle().
     function fromOld(b) {
         // 32 and 83 are always taken for the opcode. A command of just that length (an Analog Out table
-        // of 22 points, an I2C write of 127 bytes) is refused here: write it as a frame.
+        // of 22 points, an I2C write of 127 bytes) is refused here: write it as a frame. 85 and E0 are a
+        // length only in front of the two commands that can be so long: B1 (I2C) and A2 (the table).
         if (b[0] === 0x32) {
             if (b.length > 3 && le16(b, 1) === b.length - 3) return { cmd: b[0], body: b.slice(3) };
         } else if (b[0] === 0x83) {
             if (b.length > 4 && b[3] === b.length - 4) return { cmd: b[0], body: b.slice(1) };
-        } else if (b.length > 1 && b[0] === b.length - 1) return { cmd: b[1], body: b.slice(2) };
+        } else if (b.length > 1 && b[0] === b.length - 1 && ((b[0] !== 0x85 && b[0] !== 0xe0) || b[1] === 0xb1 || b[1] === 0xa2)) return { cmd: b[1], body: b.slice(2) };
         throw new Error('not one command in the short layout (length, opcode, arguments): ' + Array.from(b.slice(0, 12), (x) => x.toString(16)).join(' '));
     }
 
@@ -250,7 +251,8 @@
             set windowRead(list) { setting('fault all none'); for (const p of list) setting(`fault ${p} no-table`); },
             set windowSet(of) { setting('fault all none'); for (const p in of) setting(`fault ${p} ${of[p] === 1 ? 'no-table 1' : 'keeps-table'}`); }
         };
-        // What passed the serial line, and what handle() did (all but `log`).
+        // What passed the serial line, and what handle() did (all but `log`). Taken from the replies: a command
+        // whose reply was dropped is only in `log`.
         const seen = { log: [], unknown: 0, streamed: 0, lastStream: null, pattern: 0, modeVersion: null, lateBase: 0 };
         // Notes what the page can see of a reply (status, payload) and changes it as the faults say.
         // Returns the ms it is late, or null when it is to be lost.
@@ -323,7 +325,7 @@
         ctl.supplyLevelMa = () => world().supply_ma;
         ctl.handle = handle;
         ctl.run = run;
-        ctl.setting = (line) => { run(); setting(line); }; // from now on, not from the last run()
+        ctl.setting = (line) => { catchUp(); setting(line); deliver(); }; // from now on, and before the page can write again
 
         // A command of the start-up: the options are not met when the firmware refuses it.
         function must(request) {

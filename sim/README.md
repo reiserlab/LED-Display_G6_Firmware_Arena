@@ -90,17 +90,17 @@ Without a settings file nothing is connected: no panel answers, and the inputs s
 does the second, for recordings from before the command frame. Its card files come from the recording, so file blocks
 agreed by construction; 0x8C has other arguments since the frame.
 
-## Results on the command frame, version 2 (2026-12-31, firmware `7b4ba96`)
+## Results on the command frame, version 2 (2026-12-31, firmware `9884f90`)
 
 All on the simulator, none on a controller.
 
 | Check | Result |
 |---|---|
-| `pytest sim` (parser, vectors, files, panels, cables), with `FRAME_SEEDS=50` | 204 passed |
+| `pytest sim` (parser, vectors, files, panels, cables), with `FRAME_SEEDS=50` | 205 passed |
 | of these, broken traffic (cut, split, damaged frames, noise): firmware against `frame.py`: request number and opcode of the commands answered, and the link counters (not what a command did) | 2,000 sequences, none differs |
-| `node sim/test-page.js` | 36 passed (one needs `WEB_DISPLAY_TOOLS`) |
+| `node sim/test-page.js` | 37 passed (one needs `WEB_DISPLAY_TOOLS`) |
 | Native, WebAssembly and memory-checked builds on five command lists, without and with `world.txt` | same bytes, no memory error |
-| The firmware's own controller tests, unchanged, with `world.txt` and the switches below | 528 passed, 7 failed, 28 skipped (57 files) |
+| The firmware's own controller tests, unchanged, with `world.txt` and the switches below; at `7b4ba96`, not repeated (the commit after it changes only USB-C code that is not built here) | 528 passed, 7 failed, 28 skipped (57 files) |
 
 Six of the failures come from the simulator or its settings: 3 the CPU load or the watchdog, 1 a card read that takes time,
 2 in `test_stream_trigger.py`, which sends frames for 4 rows (both pass with `--rows 4`). On a busy
