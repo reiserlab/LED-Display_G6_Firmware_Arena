@@ -2,7 +2,7 @@
 GET_PANEL_IDENTITY 0xDE, SET_PANEL_TRIG_WINDOWS 0xDF, SET_PANEL_INFO 0xD9.
 
 The 20 page bytes belong to the panel firmware (bank_store_logic.h in the panel repository,
-formats 2 and 3). Page 0 (format 1) is read by panel_bank_codec.
+formats 2 and 3), as of release g6-panel-v0.9.0. Page 0 (format 1) is read by panel_bank_codec.
 """
 
 import struct
@@ -21,7 +21,13 @@ TRIG_FLAG_DERIVED = 1 << 3        # no table set: the windows are standard / 3
 TRIG_FLAG_STORE_FAILED = 1 << 4
 
 INFO_FLAG_LABEL_VALID = 1 << 1
+INFO_FLAG_TYPE_KNOWN = 1 << 2    # the type in the label has a table in this firmware; if not, the panel shows PE06, no frame
+INFO_FLAG_TYPE_TABLE = 1 << 3    # always set from g6-panel-v0.9.0 on
 INFO_FLAG_STORE_FAILED = 1 << 4
+
+# Type code of the label -> dead times of the four LED types, ns (panel_types.h of the panel repository).
+# 103 single-color v0.3, 204 four-color v0.4, 205 four-color v0.5, 900 development.
+DEAD_NS = {103: (39, 25, 26, 13), 204: (37, 23, 26, 20), 205: (39, 25, 26, 13), 900: (0, 0, 0, 0)}
 
 # 0xDE record state bits.
 STATE_PAGE0, STATE_PAGE1, STATE_PAGE2 = 1, 2, 4
@@ -44,11 +50,13 @@ def crc16_ccitt_false(data: bytes) -> int:
     return c
 
 
-def config_checksum(mode: int, std_ns, trig_derived: bool, trig_ns) -> int:
+def config_checksum(mode: int, std_ns, trig_derived: bool, trig_ns, edge: int, dead_ns) -> int:
     """The panel's configuration checksum: CRC-16/CCITT-FALSE over scan mode, the four standard
-    windows, 0 (Triggered table derived) or 1 (set), the four Triggered windows."""
+    windows, one byte of Triggered state (bit 0: a table is set; from bit 1 on: the trigger flags
+    in use), the four Triggered windows, the four dead times."""
     return crc16_ccitt_false(bytes([mode]) + struct.pack("<4H", *std_ns)
-                             + bytes([0 if trig_derived else 1]) + struct.pack("<4H", *trig_ns))
+                             + bytes([(0 if trig_derived else 1) | edge << 1])
+                             + struct.pack("<4H", *trig_ns) + struct.pack("<4H", *dead_ns))
 
 
 TRIG_EDGE_RISING = 0x01   # trigger flags bit 0: Triggered fires on the rising edge (0 = falling)
@@ -77,6 +85,21 @@ class Identity:
     chip_id: bytes
     label: Optional[Tuple[int, int, int]]            # (type, serial, date in days since 2000-01-01) or None
     config: int
+
+    @property
+    def type_known(self) -> bool:
+        return bool(self.flags & INFO_FLAG_TYPE_KNOWN)
+
+    @property
+    def dead_ns(self) -> Tuple[int, int, int, int]:
+        """The dead times in use. No page reports them: they follow from the type (0 without a known one)."""
+        if not self.flags & INFO_FLAG_TYPE_TABLE:
+            raise ValueError("the panel firmware is older than g6-panel-v0.9.0: it has no panel types")
+        if not self.type_known:
+            return (0, 0, 0, 0)
+        if self.label is None or self.label[0] not in DEAD_NS:
+            raise ValueError(f"label {self.label}: the panel knows its type, DEAD_NS does not")
+        return DEAD_NS[self.label[0]]
 
 
 def parse_trig_page(page) -> TrigTable:
