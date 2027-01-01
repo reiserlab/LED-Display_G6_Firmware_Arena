@@ -101,7 +101,8 @@ uint32_t simGptCount();
 #define CCM_CCGR_ON 3
 #define CCM_CCGR1_GPT1_BUS(x) 0u
 #define CCM_CCGR1_GPT1_SERIAL(x) 0u
-enum IRQ_NUMBER_t { IRQ_DMA_CH0 = 0, IRQ_DMA_CH15 = 15, IRQ_GPT1 = 100, IRQ_PIT = 122 };
+enum IRQ_NUMBER_t { IRQ_DMA_CH0 = 0, IRQ_DMA_CH15 = 15, IRQ_LPSPI3 = 34, IRQ_LPSPI4 = 35, IRQ_GPT1 = 100, IRQ_SDHC1 = 110, IRQ_USB1 = 113, IRQ_ENET = 114, IRQ_PIT = 122 };
+extern void (*_VectorsRam[])();
 void attachInterruptVector(IRQ_NUMBER_t, void (*)());
 #define NVIC_SET_PRIORITY(irq, p) ((void)0)
 #define NVIC_GET_PRIORITY(irq) 128u

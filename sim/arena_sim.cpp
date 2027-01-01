@@ -13,9 +13,12 @@
 // What is connected (panels, cables, input levels, supply current, card) comes from one
 // settings file: world.txt shows it, world.cpp reads it. Without one, nothing is.
 //
-// Not modeled: a panel firmware update, a trigger or gate signal at the panels, USB-C
-// power negotiation, Qwiic devices, CPU load, watchdog, restart, Ethernet, and how long
-// SPI and SD take.
+// Not modeled: a panel firmware update, frames stored in a panel, a trigger or gate signal
+// at the panels, Qwiic devices, watchdog, restart, Ethernet, and how long SPI and SD take.
+// The CPU load is what the setting says.
+//
+// setup() and loop() are the firmware's own (src/main.cpp). linkage.py names the few firmware
+// files that are written again by hand here, and GitHub's checks say when one of them changed.
 #include "CommandProcessor.h"
 #include "ArenaRows.h"
 #include "Crc.h"
@@ -27,6 +30,7 @@
 #include "QwiicBus.h"
 #include <sstream>
 #include "Telemetry.h"
+#include "usb_c.h"
 #include "world.h"
 #include <EEPROM.h>
 #include <Wire.h>
@@ -74,9 +78,14 @@ static uint64_t gptNext() {
 uint32_t simGptCount() { return (uint32_t)((now_us - gpt_start_us) * 24 % (GPT1_OCR1.v + 1)); }
 void attachInterruptVector(IRQ_NUMBER_t irq, void (*f)()) { if (irq == IRQ_GPT1) gpt_isr = f; }
 
-// A conversion ends at once. An analog input with nothing connected stands at mid-scale.
+// A conversion ends at once. An analog input with nothing connected stands at mid-scale. The supply current
+// has a noise of one count: without it a mean could not be finer than a count, and an LED scan sees less.
 volatile uint32_t ADC1_CFG, ADC2_CFG, ADC1_HC0, ADC2_HC0, ADC1_HS = ADC_HS_COCO0, ADC2_HS = ADC_HS_COCO0, ADC1_R0, ADC2_R0;
-static float imonCounts() { return std::min(4095.f, World::supplyMa() / 1000 * 0.492f / 3.3f * 4095); }   // PowerInput.h
+static float imonCounts() {                  // the scale of src/PowerInput.cpp
+  static uint32_t r = 0;
+  r += 2654435769u;
+  return World::supplyMa() / 1000 * 0.492f / 3.3f * 4095 + (r >> 16) / 65536.f - 0.5f;
+}
 static uint32_t adc(uint32_t channel) {
   float c = 2048;
   if (channel == 15) c = imonCounts();
@@ -199,7 +208,6 @@ volatile uint32_t SCB_AIRCR;
 extern "C" const uint8_t pin_to_channel[42] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 8};   // D14, D15
 uint32_t simCycles() { return micros() * 600u; }
 uint32_t F_CPU_ACTUAL = 600000000;
-volatile bool g_dbg_on = false;
 
 // An output reads the level last written to it; a Digital IO input what arrives at its
 // connector (world.cpp); every other input 0.
@@ -235,11 +243,12 @@ void digitalWrite(uint8_t p, uint8_t v) {
   if (p >= 64 || pin_level[p] == v) return;
   pin_level[p] = v;
   if (isDio(p)) { digitalEdges(); return; }
-  for (const auto &set : AC::panel_sets) if (set.cs_pin == p) chip_select = v ? 0xFF : p;
+  for (const auto &set : AC::panel_sets) if (set.cs_pin == p) { chip_select = v ? 0xFF : p; if (v) World::released(p); break; }
 }
 void digitalWriteFast(uint8_t p, uint8_t v) { digitalWrite(p, v); }
 uint8_t digitalReadFast(uint8_t pin) {
   for (int p = 0; p < 4; ++p) if (pin == kDio[p]) return (uint8_t)arrives(p);
+  if (pin == 38) return 1;                   // power good, from the eFuse
   return pin < 64 && pin_mode[pin] == OUTPUT ? pin_level[pin] : 0;
 }
 uint8_t digitalRead(uint8_t p) { return digitalReadFast(p); }
@@ -305,8 +314,11 @@ bool SDClass::rename(const char *a, const char *b) {
 
 // ---- firmware modules that are mostly hardware --------------------------------
 
-namespace Health {
+namespace Health {                           // the rest is further down: what src/main.cpp calls in each pass
 Stats stats; Load load;
+void begin() { stats.reset_cause = 1; }      // power-on
+void watchdogBegin() { delay(400); }         // it measures the clock of the watchdog
+uint8_t isrEnterLite(uint8_t) { return 0; } void isrExitLite(uint8_t) {}
 void mark(uint8_t, uint8_t) {} void clear() {} void wrapPitVector() {}
 uint8_t isrEnter(uint8_t) { return 0; } void isrExit(uint8_t) {}
 uint8_t slowOp() { return 0; } uint32_t slowUs() { return 0; }
@@ -337,70 +349,15 @@ void poll() {} bool done() { return busy_; } uint8_t status() { return status_; 
 const uint8_t *data() { return data_; } uint8_t dataLen() { return 0; } void release() { busy_ = false; }
 }
 
-// The current monitor reads the supply current of world.cpp. The USB-C power controller
-// answers as in a 5 V, 5 A contract; its commands do nothing.
-namespace PowerInput {
-static float slow_ma_ = -1; static uint64_t slow_us_ = 0;
-bool compiledIn() { return true; } bool present() { return true; }
-float imonCountsToMa(float c) { return c * 3.3f / 4095 / 0.492f * 1000; }
-// The readings since the last call: one every `period` us while it is on.
-struct Readings {
-  bool on = false; uint64_t last = 0; uint32_t n = 0; double sum = 0; uint16_t low = 0xFFFF, high = 0;
-  void start() { on = true; last = now_us; n = 0; sum = 0; low = 0xFFFF; high = 0; }
-  void take(uint32_t period) {
-    const uint32_t k = on ? (uint32_t)((now_us - last) / period) : 0;
-    if (!k) return;
-    const uint16_t c = (uint16_t)(imonCounts() + 0.5f);
-    last += (uint64_t)k * period; n += k; sum += (double)k * imonCounts();   // the mean is finer than a count
-    low = std::min(low, c); high = std::max(high, c);
-  }
-};
-static Readings fast_, window_;
-static uint64_t window_us_ = 0;                        // the last window() call
-void imonFast(bool on) { fast_.start(); fast_.on = on; }
-void imonFastService() { fast_.take(40); }             // about 25 kHz
-void imonFastTake(uint32_t &n, uint32_t &sum) { fast_.take(40); n = fast_.n; sum = (uint32_t)(fast_.sum + 0.5); fast_.n = 0; fast_.sum = 0; }
-uint8_t window(uint8_t *o) {                           // 1 kHz for 2 s after a call
-  window_.take(1000);
-  if (!window_.on) window_.start();
-  const uint32_t n = window_.n, sum = (uint32_t)(window_.sum + 0.5);
-  const uint16_t low = n ? window_.low : 0, high = window_.high;
-  memcpy(o, &n, 4); memcpy(o + 4, &sum, 4); memcpy(o + 8, &low, 2); memcpy(o + 10, &high, 2);
-  window_.n = 0; window_.sum = 0; window_.low = 0xFFFF; window_.high = 0;
-  window_us_ = now_us;
-  return 12;
-}
-void service() {                                       // a reading every 100 ms, filtered 1/4
-  window_.take(1000);
-  if (now_us - window_us_ >= 2000000) window_.on = false;
-  if (slow_ma_ >= 0 && now_us - slow_us_ < 100000) return;
-  slow_us_ = now_us;
-  slow_ma_ = slow_ma_ < 0 ? World::supplyMa() : slow_ma_ + (World::supplyMa() - slow_ma_) / 4;
-}
-const char *pdStart(uint16_t) { return nullptr; } const char *pdStop(bool) { return nullptr; }
-const char *pdRequest(uint8_t, uint16_t) { return nullptr; } const char *pdHardReset() { return nullptr; }
-uint8_t status(uint8_t *o) {
-  memset(o, 0, 28);
-  if (slow_ma_ < 0) service();
-  const float ma = std::min(slow_ma_, 6000.f);         // the range of the current monitor
-  auto u16 = [o](int at, uint32_t v) { o[at] = (uint8_t)v; o[at + 1] = (uint8_t)(v >> 8); };
-  o[0] = kStatusVersion; o[1] = kFlagChip | kFlagPg | kFlagImon | kFlagVbusOk | kFlagContract | kFlagPdOn | kFlagCaps;
-  o[2] = kPdContract; o[3] = 1; o[4] = 3; o[5] = 0x91;
-  u16(6, (uint32_t)(ma / 1000 * 0.492f / 3.3f * 4095 * 16)); u16(8, (uint32_t)(ma + 0.5f));
-  u16(10, 5000); u16(12, 5000); o[14] = o[15] = 1; o[16] = 12; o[23] = 0x61;
-  const uint32_t offer = 0x000191F4; memcpy(o + 24, &offer, 4);   // 5 V, 5 A
-  return 28;
-}
-uint8_t registers(uint8_t *) { return 0; } uint8_t traceDump(uint8_t *) { return 0; }
-}
+// ---- the controller: src/main.cpp ------------------------------------------------
 
-// ---- the controller, started and looped as in src/main.cpp ----------------------
-
-struct Controller {
-  NetworkManager net; SerialManager serial; SpiManager spi; SdManager sd;
-  CommandProcessor cmd{net, serial, spi, sd};
-};
-static Controller *arena = nullptr;
+extern SerialManager serial;
+extern CommandProcessor cmdProc;
+void setup();
+void loop();
+void (*_VectorsRam[176])();                  // no driver has an interrupt here
+extern "C" void unused_interrupt_vector() {}
+static bool started = false;
 // Set by the reset command (0x01). A restart is not modeled: the controller stays silent from then on.
 bool sim_was_reset = false;
 
@@ -430,6 +387,8 @@ static std::deque<uint8_t> log_;             // each: request number, opcode, bo
 static int stop_skip = 0, stop_refuse = 0;
 static uint64_t paused_until = 0;            // `host-pause MS`: until then the host takes no byte
 static bool hostTakes() { return now_us >= paused_until; }
+static uint64_t busy_until = 0;              // `busy MS`: until then the main loop stands still
+static int load_busy = -1, load_isr = 0;     // `load PERCENT [PERCENT]` in permille; -1: no load is reported
 static bool settled = false;                 // the last pass found no input, no whole frame and no waiting reply
 static bool refuseStop(uint8_t opcode) {
   if (opcode != AC::STOP_DISPLAY_CMD) return false;
@@ -438,55 +397,72 @@ static bool refuseStop(uint8_t opcode) {
   --stop_refuse;
   return true;
 }
-static void takeCommand() {                  // serviceUsb(), processCommand()
-  SerialManager &usb = arena->serial;
-  const size_t had = Serial.rx.size();
-  usb.serviceUsb();
-  settled = had == 0 && !usb.hasCommand() && usb.lastResponseStatus() == 0xFF && usb.*reach(UsbAt()) == usb.*reach(UsbLen())
-      && !(arena->cmd.*reach(I2cPending()));   // its reply is still to come
-  if (!usb.hasCommand()) return;
-  const ParsedCommand c = usb.command();
-  const std::vector<uint8_t> body(c.body, c.body + (log_on ? c.body_len : 0));
-  const uint32_t before = usb.framesRun() + usb.refused();
-  const bool refuse = !usb.commandTooLong() && refuseStop(c.cmd);
-  if (refuse) {
-    DioPair::hostActivity();
-    usb.startCommand();
-    usb.sendResponse(c.cmd, 1, "refused");
-    usb.commandConsumed();
-  } else {
-    arena->cmd.processCommand();
+// The load of the last second as the setting says: a tenth in each section, the rest in the display.
+static void publishLoad(uint32_t us, uint32_t loops) {
+  Health::Load &l = Health::load;
+  for (uint16_t &s : l.section_permille) s = (uint16_t)(load_busy / 10);
+  l.section_permille[Health::LOAD_DISPLAY] = (uint16_t)(load_busy - load_busy / 10 * (Health::LOAD_SECTION_COUNT - 1));
+  l.busy_permille = (uint16_t)load_busy; l.busy_permille_max = std::max(l.busy_permille_max, l.busy_permille);
+  l.isr_permille = (uint16_t)load_isr;
+  l.loops_per_s = (uint32_t)(loops * 1000000ull / us);
+  l.window_ms = (uint16_t)std::min(us / 1000, 65535u);
+  if (l.windows != 0xFFFF) ++l.windows;
+}
+// src/main.cpp calls these in each pass of its loop(): loopTick() first, then loadMark() at the end of
+// each section. What is added to the firmware (log, refused Stop, `settled`) hangs on them.
+void Health::loopTick() {                    // src/Health.cpp, and the load that `load` sets
+  static uint32_t loops_before = 0;
+  const uint32_t now = micros(), since = now - stats.loop_win_start_us;
+  if (stats.loop_count != 0) {
+    const uint32_t dt = now - stats.loop_last_entry_us;
+    stats.loop_max_us = std::max(stats.loop_max_us, dt);
+    stats.loop_win_max_us = std::max(stats.loop_win_max_us, dt);
   }
-  if (!log_on || usb.framesRun() + usb.refused() == before) return;
-  for (int b : {(int)(usb.*reach(RequestNumber())), (int)c.cmd, c.body_len & 255, c.body_len >> 8}) log_.push_back((uint8_t)b);
-  log_.insert(log_.end(), body.begin(), body.end());
+  stats.loop_last_entry_us = now;
+  ++stats.loop_count;
+  if (since >= 1000000u) {
+    stats.loop_max_1s_us = stats.loop_win_max_us;
+    stats.loop_win_max_us = 0;
+    stats.loop_win_start_us = now;
+    if (load_busy >= 0 && stats.loop_max_1s_us < load_max_section_ms * 1000) publishLoad(since, stats.loop_count - loops_before);
+    else if (load_busy >= 0) ++load.windows_dropped;   // one section ran too long to be counted
+    loops_before = stats.loop_count;
+  }
+  watchdogKick();
+  settled = Serial.rx.empty();
+}
+void Health::loadMark(uint8_t section) {
+  static std::vector<uint8_t> entry;         // the command of this pass, for the log
+  static uint32_t run = 0, dropped = 0;
+  const auto runs = [] { return serial.framesRun() + serial.refused(); };
+  if (section == LOAD_INPUT) {               // after serviceUsb()
+    const bool pending = cmdProc.*reach(I2cPending());   // its reply is still to come
+    settled = settled && !serial.hasCommand() && serial.lastResponseStatus() == 0xFF && serial.*reach(UsbAt()) == serial.*reach(UsbLen()) && !pending;
+    run = runs();
+    entry.clear();
+    if (!serial.hasCommand() || pending) return;
+    const ParsedCommand &c = serial.command();
+    if (log_on) {
+      for (int b : {(int)(serial.*reach(RequestNumber())), (int)c.cmd, c.body_len & 255, c.body_len >> 8}) entry.push_back((uint8_t)b);
+      entry.insert(entry.end(), c.body, c.body + c.body_len);
+    }
+    if (!serial.commandTooLong() && refuseStop(c.cmd)) {   // the loop then finds no command
+      DioPair::hostActivity();
+      serial.startCommand();
+      serial.sendResponse(c.cmd, 1, "refused");
+      serial.commandConsumed();
+    }
+  } else if (section == LOAD_COMMANDS) {     // after processCommand()
+    if (runs() != run) log_.insert(log_.end(), entry.begin(), entry.end());
+  } else if (section == LOAD_BACKGROUND) {
+    dropped = serial.repliesDropped();
+  } else if (section == LOAD_OUTPUT) {       // after flushResponses(), one reply at a time: a dropped one is of the last command
+    if (log_on && serial.repliesDropped() != dropped) log_.insert(log_.end(), 4, 0);
+  }
 }
 static void loopOnce() {
   if (sim_was_reset) { Serial.available(); Serial.rx.clear(); return; }   // what the host sends is lost
-  static uint32_t last_us = micros(), win_us = last_us, win_max = 0;   // as Health::loopTick()
-  const uint32_t t = micros(), gap = t - last_us;
-  last_us = t;
-  ++Health::stats.loop_count;
-  Health::stats.loop_max_us = std::max(Health::stats.loop_max_us, gap);
-  win_max = std::max(win_max, gap);
-  Health::watchdogKick();
-  if (t - win_us >= 1000000u) { Health::stats.loop_max_1s_us = win_max; win_max = 0; win_us = t; }
-  takeCommand();
-  arena->cmd.serviceDisplay();
-  PowerInput::service();
-  arena->cmd.serviceAnalogIn();
-  DioPair::service();
-  PanelReply::service();
-  Telemetry::service();
-  arena->cmd.serviceFiles();
-  arena->cmd.serviceI2c();
-  arena->cmd.serviceLateBootBlank();
-  arena->cmd.serviceLedScan();
-  arena->cmd.serviceInventory();
-  arena->cmd.serviceIdentity();
-  const uint32_t dropped = arena->serial.repliesDropped();
-  arena->serial.flushResponses();            // one reply at a time: a dropped one is of the last command
-  if (log_on && arena->serial.repliesDropped() != dropped) log_.insert(log_.end(), 4, 0);
+  if (now_us >= busy_until) loop();
 }
 
 // Put a pattern on the card. Before sim_begin().
@@ -509,11 +485,11 @@ API const char *sim_setting(const char *line) {
   if (word == "rows") {
     std::string rest;
     const bool ok = is >> n && n > 0 && n < 256 && !(is >> rest);
-    const char *e = arena ? "set it before the start" : ok ? ArenaRows::store((uint8_t)n) : "one number is needed";
+    const char *e = started ? "set it before the start" : ok ? ArenaRows::store((uint8_t)n) : "one number is needed";
     err = e ? std::string("rows: ") + e : "";
   } else if (word == "card") {               // `card FILE` is read by settingsFile()
     std::string what, rest;
-    err = arena ? "card: set it before the start" : is >> what && what == "none" && !(is >> rest) ? "" : "card: only \"none\" here";
+    err = started ? "card: set it before the start" : is >> what && what == "none" && !(is >> rest) ? "" : "card: only \"none\" here";
     if (err.empty()) SD.none = true;
   } else if (word == "stop-fault") {
     int skip = 0, refuse = 0; std::string rest;
@@ -523,34 +499,41 @@ API const char *sim_setting(const char *line) {
   } else if (word == "host-pause") {
     std::string rest;
     const bool ok = is >> n && n >= 0 && !(is >> rest);
-    err = !arena ? "host-pause: only while the controller runs" : ok ? "" : "host-pause: a number of ms is needed";
+    err = !started ? "host-pause: only while the controller runs" : ok ? "" : "host-pause: a number of ms is needed";
     if (err.empty()) paused_until = now_us + n * 1000ull;
+  } else if (word == "power") {
+    err = UsbC::set(is, started);
+  } else if (word == "load") {
+    float busy = -1, isr = 0; std::string rest;
+    const bool ok = is >> busy && ((is >> std::ws).eof() || is >> isr) && !(is >> rest) && busy >= 0 && busy <= 100 && isr >= 0 && isr <= 100;
+    err = ok ? "" : "load: the percent busy, then (if wanted) the percent in interrupts";
+    if (ok) { load_busy = (int)std::lround(busy * 10); load_isr = (int)std::lround(isr * 10); }
+  } else if (word == "busy") {
+    std::string rest;
+    const bool ok = is >> n && n >= 0 && n <= 60000 && !(is >> rest);
+    err = !started ? "busy: only while the controller runs" : ok ? "" : "busy: a number of ms is needed, at most 60000";
+    if (err.empty()) busy_until = now_us + n * 1000ull;
   } else {
     err = World::set(line);
-    if (arena && err.empty()) digitalEdges();
+    if (started && err.empty()) digitalEdges();
   }
   return err.c_str();
 }
 // The panels and connections as they are now, as JSON.
 API const char *sim_state() { static std::string s; s = World::json(); return s.c_str(); }
 API void sim_begin() {
-  if (arena) return;
+  if (started) return;
   for (auto &p : digital_pin_to_info_PGM) p.pad = &pad_;
   SD.d["/patterns"] = true;
-  arena = new Controller;
-  Health::stats.reset_cause = 1;             // power-on
-  Telemetry::begin();
-  ArenaRows::begin();
-  arena->cmd.initAnalogOut();
-  arena->serial.begin();
-  arena->cmd.begin();
-  arena->spi.begin();
-  Metronome::begin();
-  arena->sd.begin();
-  arena->cmd.blankPanelsAtBoot();
-  delay(400);                                // the watchdog measurement
-  arena->cmd.blankPanelsAtBoot();
+  started = true;
+  const bool answers = UsbC::cable.answers;
+  UsbC::cable.answers = true;                // `power no-answer`: the chip stops after the start
+  setup();
+  UsbC::cable.answers = answers;
+  if (!UsbC::cable.speaks) UsbC::apply();    // `power no-contract`: PD is on, without a contract
 }
+constexpr size_t kUsbAhead = 4096;           // bytes that the USB buffers take while the firmware reads none
+API uint32_t sim_room() { return (uint32_t)(kUsbAhead - std::min(kUsbAhead, Serial.rx.size())); }
 API void sim_write(const uint8_t *bytes, uint32_t n) { Serial.rx.insert(Serial.rx.end(), bytes, bytes + n); }
 static void runUntil(uint64_t end) { while (now_us < end) { loopOnce(); advance(50); } }
 // Run the main loop for `us` of virtual time, one pass every 50 us.
@@ -573,12 +556,13 @@ API uint32_t sim_millis() { return (uint32_t)(now_us / 1000); }
 API double sim_us() { return (double)now_us; }
 // The commands accepted since the last call, in order; the first call starts the log.
 API uint32_t sim_log(uint8_t *out, uint32_t max) { log_on = true; return drain(log_, out, max); }
+API uint32_t sim_busy() { return now_us < busy_until; }   // the setting `busy` holds the main loop
 // 2: all input was read, no command or reply waits, and there is no unfinished frame.
 // 1: the same, but the start of a frame waits for its rest. 0: busy. 3: it was reset and is silent.
 API uint32_t sim_quiet() {
   if (sim_was_reset) return Serial.tx.empty() ? 3 : 0;
   if (!settled || !Serial.rx.empty() || !Serial.tx.empty()) return 0;
-  return arena->serial.*reach(Frames()).*reach(FrameLen()) == 0 ? 2 : 1;
+  return serial.*reach(Frames()).*reach(FrameLen()) == 0 ? 2 : 1;
 }
 // Stops that `stop-fault` still lets pass (0) or refuses (1).
 API uint32_t sim_stop_left(uint32_t which) { return (uint32_t)(which ? stop_refuse : stop_skip); }
@@ -603,10 +587,10 @@ API uint32_t sim_command(const uint8_t *c, uint32_t n, uint8_t *out, uint32_t ma
   const ParsedCommand cmd = {c[0], b.data() + 2, (uint16_t)(n - 1), brief ? b.data() : nullptr, (uint16_t)(brief ? n + 1 : 0)};
   DioPair::hostActivity();                   // first, also for a command that is refused
   if (!large && !brief) direct.sendResponse(c[0], 1, "Command too long");
-  else if ((arena->cmd.*reach(Upload())).open() && !runsDuringUpload(c[0])) direct.sendResponse(c[0], AC::constants::CE_UPLOAD_OPEN, "An upload is open: commit or cancel it first");
+  else if ((cmdProc.*reach(Upload())).open() && !runsDuringUpload(c[0])) direct.sendResponse(c[0], AC::constants::CE_UPLOAD_OPEN, "An upload is open: commit or cancel it first");
   else if (refuseStop(c[0])) direct.sendResponse(c[0], 1, "refused");
   else {
-    CommandProcessor &p = arena->cmd;
+    CommandProcessor &p = cmdProc;
     p.*reach(Source()) = &direct;
     (p.*reach(StopScan()))(cmd);
     (p.*(c[0] == AC::STREAM_FRAME_CMD ? reach(RunStream()) : large ? reach(RunChunk()) : reach(RunBinary())))(cmd);
@@ -737,7 +721,6 @@ int simUsbRoom() { return usbRoom(); }
 // ---- live mode: a pseudo-terminal -----------------------------------------------
 
 static int pty = -1;
-constexpr size_t kUsbAhead = 4096;           // bytes that the USB buffers take while the firmware reads none
 static void usbFlush() {
   uint8_t b[1024];
   while (hostTakes() && !Serial.tx.empty()) {
@@ -750,8 +733,8 @@ static void usbFlush() {
 }
 void simUsbPoll() {
   uint8_t b[kUsbAhead];
-  if (!live || Serial.rx.size() >= kUsbAhead) return;
-  const ssize_t n = ::read(pty, b, kUsbAhead - Serial.rx.size());
+  if (!live || !sim_room()) return;
+  const ssize_t n = ::read(pty, b, sim_room());
   if (n > 0) Serial.rx.insert(Serial.rx.end(), b, b + n);
 }
 int simUsbRoom() {
@@ -783,10 +766,10 @@ static int servePort() {
     usbFlush();
     simUsbPoll();
     fd_set in;
-    FD_ZERO(&in); if (Serial.rx.size() < kUsbAhead) FD_SET(pty, &in); FD_SET(0, &in);
+    FD_ZERO(&in); if (sim_room()) FD_SET(pty, &in); FD_SET(0, &in);
     fd_set out;                              // replies that the host has not taken yet
     FD_ZERO(&out); if (hostTakes() && !Serial.tx.empty()) FD_SET(pty, &out);
-    const bool waits = Serial.rx.empty() || arena->serial.lastResponseStatus() != 0xFF;   // for input, or for the host to read
+    const bool waits = Serial.rx.empty() || now_us < busy_until || serial.lastResponseStatus() != 0xFF;   // for input, or for the host to read
     timeval wait = {0, waits && realUs() < now_us + 100 ? 50 : 0};   // us
     // The standard input takes settings while the controller runs, one a line, and "state".
     static std::string line;

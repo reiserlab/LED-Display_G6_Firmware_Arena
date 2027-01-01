@@ -1,6 +1,7 @@
 # Simulated controller, built from the firmware (trial, LAB-399)
 
-The firmware's own command code (16 files of `src/`, build `arena-10-10-v2`), with stand-ins for the hardware.
+The firmware's own code (18 of the 21 files of `src/`, with `setup()` and `loop()`; board and flags of the build `arena-10-10-v2`
+in `platformio.ini`), with stand-ins for the hardware.
 No firmware file is edited. One source, two builds: a program for Python and the firmware tests, and a WebAssembly
 file for the web page. **This is a trial.**
 
@@ -9,12 +10,40 @@ marker `F5` is sent as `F6 01` and `F6` as `F6 02`), because the firmware does. 
 parser with the spec.
 
     python3 sim/build.py native             # Mac or Linux: needs clang++
-    python3 sim/build.py web --emcc PATH    # needs Emscripten (tried with 7.0.5)
+    python3 sim/build.py web --emcc PATH    # needs Emscripten (tried with 7.0.5); also makes the folder sim/build/arena-sim-web
     python3 sim/build.py asan               # finds memory errors
 
 GitHub's checks (`.github/workflows/ci.yml`) build it on Linux for every pull request and run its tests:
 `pixi run sim-build`, `pixi run sim-test`, and on the web build `node sim/test-page.js`. They run neither the
 firmware's controller tests on the simulator nor the comparison of the builds.
+
+## When the firmware changes
+
+What is in `FILES` in `build.py` is the firmware itself: a change there is in the simulator with the next build. The
+checks on a pull request fail when something else has to be done:
+
+| What changed | What fails | What to do |
+|---|---|---|
+| A function or a name that the simulator needs, or one of six expressions that `build.py` replaces | The build | Change the stand-in, in the same pull request |
+| A new file in `src/` | `test_linkage.py` | Add it to `FILES`; if it cannot run without the hardware, write a stand-in and add it to `BY_HAND` in `linkage.py` |
+| `Health.cpp`, `QwiicBus.cpp` or `DmaCache.cpp`, which the simulator has in a short form of its own | `test_linkage.py` | Compare the two, change the stand-in where needed, then `python3 sim/linkage.py --reviewed` |
+| The message, table or reply code of the panel firmware on its `main` | "Panel model follows the panel firmware" | Compare it with `world.cpp`, then `python3 sim/linkage.py --panel DIR --reviewed` (a checkout of the panel repository), which also copies the files of `sim/panel/` again |
+
+`linkage.json` holds the versions that were compared last. The checks see that a file changed, not whether the model is
+right: that is the work of whoever notes the comparison. The last check looks at the panel firmware as it is today, so it
+can fail on a pull request that has nothing to do with it: then the comparison comes first, in a pull request of its own.
+
+## Get the web build without Emscripten
+
+Each run of GitHub's checks keeps the folder `arena-sim-web` for 90 days: the WebAssembly file, `arena-sim-page.js`,
+`world.txt`, and `built-from.json` with the firmware commit and the SHA-256 of each file. A project that uses the
+simulator in a page gets the newest one from `main` into a new folder with
+
+    gh run download -R reiserlab/LED-Display_G6_Firmware_Arena -n arena-sim-web -D NEW_FOLDER "$(gh run list \
+      -R reiserlab/LED-Display_G6_Firmware_Arena -w ci.yml -b main -e push -s success -L 1 --json databaseId -q '.[0].databaseId')"
+
+and keeps the four files in its own repository. Take it from `main` only: on a pull request the checks run on a
+merge commit that is in no branch, and `built-from.json` names that one.
 
 ## Use it from Python
 
@@ -51,12 +80,25 @@ A setting that is refused changes nothing. A second cable on a port adds to the 
 
     node sim/run-web.js --world sim/world.txt $P < sim/commands.txt    # the same settings on the web build
 
-Without a settings file nothing is connected: no panel answers, and the inputs stand still.
+Without a settings file nothing is connected: no panel answers, and the inputs stand still. USB-C power is then a 5 V,
+5 A contract, and no CPU load is reported.
+
+Three settings are for the failure paths of a program:
+
+- `power …` says what the USB-C power supply does: contract, no contract, no PD, nothing on the cable, or a power chip that
+  does not answer. The firmware's own `PowerInput.cpp` finds that out through a model of the chip (`usb_c.cpp`), so its states,
+  times, registers and trace (0x9A, 0x9B) are real; they follow within milliseconds to 2 s.
+- `busy MS` stops the main loop: no command is taken and no reply is made. USB still takes 4096 bytes; then a write waits,
+  in a page as well (`port.writable`). A real controller restarts when its main loop stands still for 2 s; this one does not.
+- `load PERCENT` is the CPU load that the health record (0xCA) then reports, once a second. It does not follow what the controller does.
 
 | File | What it is |
 |---|---|
 | `arena_sim.cpp` | The stand-ins, the start-up and main loop, the software serial port, the functions both builds offer |
 | `world.txt`, `world.cpp`, `world.h` | The settings file with every setting explained; the panel model, cables and supply behind it |
+| `usb_c.cpp`, `usb_c.h` | The USB-C power chip (FUSB302) and the supply on the cable, as the firmware sees them |
+| `panel/` | Exact copies of the files of the panel firmware that need no hardware; `world.cpp` compiles them |
+| `linkage.py`, `linkage.json`, `test_linkage.py` | Say when firmware that is written again by hand here has changed (above) |
 | `stub/` | Headers in place of the Teensy core, SD, SPI, Wire, EEPROM and Ethernet libraries |
 | `build.py` | The builds. Copies of two files get six expressions replaced: fixed Teensy addresses, the reset loop, and one function that the simulator asks too |
 | `sim_port.py` | Starts the program and gives its port to a command, or to a Python `with` block |
@@ -72,45 +114,56 @@ Without a settings file nothing is connected: no panel answers, and the inputs s
 
 ## What it cannot do
 
-- **Panels** answer, hold their tables and show frames, but the model is written by hand from the message formats: it
-  is not the panel's firmware. A panel firmware update, frames stored in the panel, and trigger or gate signals are
+- **Panels** answer, hold their tables and show frames. Their message lengths, tables with checks and answers, diagnostics
+  record and reply tail are the panel firmware's own code (`sim/panel/`, from its `main` of 2027-01-01, `8f89854`). The rest is
+  a model written by hand after it. An error glyph is a dark panel that takes only queries for 3 s. A panel firmware update, frames stored in the panel, and trigger or gate signals are
   missing. The light is a sum over pixels and range, with no color and no timing.
 - **Supply current** is computed from that light, and with a fixed number of mA for an LED held on in an LED scan.
   The numbers in `world.txt` are examples, not measurements. The Qwiic bus is empty.
-- **The web page does not read `world.txt`.** `arena-sim-page.js` turns the older simulator's options into the same lines.
+- **The web page does not read `world.txt` by itself.** `arena-sim-page.js` turns the older simulator's options into the same
+  lines, or takes the text of a settings file as the option `world`, which then alone says what is connected. Patterns
+  come from the option `patterns`; a line `card FILE` names one of them.
 - **A web page that does not read** never stops the controller: its stream takes every reply. With `--port` it does stop, as USB would, and drops a reply after 1 s.
   The setting `host-pause MS` (while it runs) makes any host, a page too, take nothing for that long: the controller then drops replies, and
   the host gets the start of a cut one.
 - **SD and SPI take no time.** The simulator cannot prove timing.
-- **USB-C power** always reports a 5 V, 5 A contract. **CPU load and watchdog** are not modeled. The feature list (0xC2) still names them.
+- **The USB-C supply** is a simple one: 5, 9, 12 and 15 V, it takes every request that it can meet, and it keeps the 5 V on
+  after a hard reset (0x9A 3), where a real one may restart the controller. **The CPU load** is what the setting says.
+  **The watchdog** is not modeled.
+- **The feature list (0xC2)** is the firmware's. Each bit says how the controller takes commands, and that is true here.
+  Two of them do less than on an arena: the Qwiic bus answers as one with nothing plugged in, and a frame stored in the
+  panels (0x3A) is accepted but no panel shows it.
 - **After a reset (0x01) the controller stays silent.** `tests/test_panel_inventory.py` restarts it and cannot run.
 - **Fault paths of the hardware** never run: the DAC always answers, the card is never full, interrupt masks and
   priorities do nothing.
 - With `--port` the controller has already run for 15 s: the panel checks after power-on are over.
-- `loopOnce()` and `sim_begin()` in `arena_sim.cpp` repeat the order of `src/main.cpp` by hand: a change there must
-  be made here too.
 
 **Comparing two builds shows that they agree with each other, not with a real controller.** `replay_recording.py`
 does the second, for recordings from before the command frame. Its card files come from the recording, so file blocks
 agreed by construction; 0x8C has other arguments since the frame.
 
-## Results on the command frame, version 2 (2026-12-31, firmware `9884f90`)
+## Results (2027-01-01, firmware `5e2178d`)
 
 All on the simulator, none on a controller.
 
 | Check | Result |
 |---|---|
-| `pytest sim` (parser, vectors, files, panels, cables), with `FRAME_SEEDS=50` | 205 passed |
-| of these, broken traffic (cut, split, damaged frames, noise): firmware against `frame.py`: request number and opcode of the commands answered, and the link counters (not what a command did) | 2,000 sequences, none differs |
-| `node sim/test-page.js` | 37 passed (one needs `WEB_DISPLAY_TOOLS`) |
-| Native, WebAssembly and memory-checked builds on five command lists, without and with `world.txt` | same bytes, no memory error |
-| The firmware's own controller tests, unchanged, with `world.txt` and the switches below; at `7b4ba96`, not repeated (the commit after it changes only USB-C code that is not built here) | 528 passed, 7 failed, 28 skipped (57 files) |
+| `pytest sim` (parser, vectors, files, panels, cables, power, load, the link to the firmware) | 227 passed |
+| `node sim/test-page.js` | 42 passed (one needs `WEB_DISPLAY_TOOLS`) |
+| Native, WebAssembly and memory-checked builds on six command lists, without and with `world.txt` | same bytes, no memory error |
+| The same with g++ 15 and for an x86 processor (four of the lists) | same bytes |
+| The firmware's own controller tests, unchanged, each file on a simulator of its own, with `world.txt` and the switches below | 535 passed, 6 failed, 36 skipped (55 files) |
 
-Six of the failures come from the simulator or its settings: 3 the CPU load or the watchdog, 1 a card read that takes time,
-2 in `test_stream_trigger.py`, which sends frames for 4 rows (both pass with `--rows 4`). On a busy
-computer a test of a PWM frequency can fail too (970 instead of 1000 Hz, one run of three): probably because the
-simulator's clock stands still when the computer holds it up. The seventh here, `test_m10_samples_continuous[all-on]`, is
-probably the same: it counts samples against the computer's clock, the computer was busy, and it passed five times of five afterwards.
+The six failures come from the simulator, its settings or the computer's clock:
+
+- `test_health.py`: the CPU load does not follow the frames, and there is no watchdog (2).
+- `test_stream_trigger.py` sends frames for 4 rows (2; both pass with `--rows 4`).
+- `test_telemetry.py`: a frame goes to the panels in less than 1 us of the computer's clock, and the test wants more than 0;
+  and a test that counts records allows for 10 others, where 20 panels have just reported their temperatures (2; the version before
+  fails in the same way when the two tests run first).
+
+The tests of one file can take away a pattern that another file needs: give each file its own simulator. On a busy computer tests that
+compare the simulator with the computer's clock can fail as well (a PWM frequency, samples without a gap).
 
 **The simulator does not show:** a restart (a commit sent again after one), a reply that comes later from the Qwiic bus, debug text
 (the build has none), and the exact edge of the 30 s of an upload (tested 20 ms on either side). The 1 s of a reply is shown to
@@ -146,11 +199,7 @@ number of lost replies differs there: the board loses a few of 100 to 2000, the 
 
 - Give the controller's state a place in `arena_sim.cpp`: `arena-sim-page.js` copies the whole memory for each look at
   it. (The request log and the refused Stop are behind the firmware's parser already.)
-- Take the supply readings from the firmware's own sampling (`src/PowerInput.cpp`). Here they are taken every 1 ms or 40 us,
-  not weighted as in the firmware, and an LED scan does not take the converter from the metronome.
 - Show it when two outputs drive one cable. Now the high one wins.
-- Take the start-up and main-loop order from the firmware, not from a copy.
 - A restart (0x01).
-- Compile the panel's own table and reply code (`bank_store_logic.h`, `diag_logic.h` of the panel repo need no
-  Arduino) in the place of the hand-written model.
-- Correct the feature list (0xC2) for what is not modeled.
+- Compile more of the panel: its order of checks and errors (`messenger.cpp`) is still written again in `world.cpp`. That
+  needs a file without Arduino in the panel repository.

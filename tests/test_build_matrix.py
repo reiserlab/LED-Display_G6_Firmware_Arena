@@ -101,10 +101,18 @@ def test_ci_builds_every_board_and_runs_the_checks():
     assert runs == {"host": ["pixi run check-commands", "pixi run test-host"],
                     "build": ["pixi run build-${{ matrix.board }}"],
                     "sim": ["pixi run sim-build", "pixi run sim-test"],
-                    "sim_web": ["python3 sim/build.py web --emcc em++", "node sim/test-page.js"]}
+                    "sim_web": ["python3 sim/build.py web --emcc em++", "node sim/test-page.js"],
+                    "panel_model": ["python3 sim/linkage.py --panel panel-firmware"]}
+    assert re.search(r"repository: reiserlab/LED-Display_G6_Firmware_Panel\n          ref: main\n          path: panel-firmware$", jobs["panel_model"], re.M)
     assert len(re.findall(r"\brun:", code)) == sum(map(len, runs.values()))
     assert re.search(r"^    container: emscripten/emsdk:\d+\.\d+\.\d+$", jobs["sim_web"], re.M)
     assert "run: |" not in code and "shell:" not in code
+    # the one thing that CI keeps: the simulator for web pages, after its tests passed, with its commit in it
+    kept = "actions/upload-artifact@"
+    assert code.count(kept) == 1 and jobs["sim_web"].index("node sim/test-page.js") < jobs["sim_web"].index(kept)
+    assert re.search(r"^          name: arena-sim-web\n          path: sim/build/arena-sim-web\n          if-no-files-found: error\n          retention-days: 90$",
+                     jobs["sim_web"], re.M)
+    assert "GIT_CONFIG_KEY_0: safe.directory" in jobs["sim_web"]
     # a pull request's newer push replaces its run; a run on main is never dropped
     assert "group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}" in code
     assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in code
@@ -116,4 +124,4 @@ def test_ci_builds_every_board_and_runs_the_checks():
         assert word not in code, word
     # CI never uploads firmware and never runs a task that talks to a controller
     for word in ("deploy-", "test-serial", "upload", "--transport=serial"):
-        assert word not in code, word
+        assert word not in code.replace(kept, ""), word

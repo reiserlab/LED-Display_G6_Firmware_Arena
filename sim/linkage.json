@@ -1,0 +1,28 @@
+{
+  "firmware": {
+    "src/Health.cpp": "86f9f3d325080437ad2a8be14ec3ce661882e421",
+    "src/QwiicBus.cpp": "cc6e803bd819505055b70150037da197b3005e09",
+    "src/DmaCache.cpp": "bdd0fac6dd5a833eb9a6e269ac0e05fc41d86945"
+  },
+  "panel": {
+    "repository": "reiserlab/LED-Display_G6_Firmware_Panel",
+    "commit": "8f898548f1e9864f3b328c1b0a191005c360c55e",
+    "files": {
+      "panel/src/bank_logic.h": "1a9aef5cd408ba2985fa96268c8a602fec01ad30",
+      "panel/src/bank_store.cpp": "7fd4c257ba71eec032ccd05c6b518ae6f363ef15",
+      "panel/src/bank_store_logic.h": "f782061459b1a23ddf36291c850160c4e50281e9",
+      "panel/src/constants.cpp": "b71c77ee52dd1a9731a3da55e638576e05348eec",
+      "panel/src/diag.cpp": "fc8e18ce16282e4dcc5b99df511fd12a9c897721",
+      "panel/src/diag_logic.h": "ef6d205944beb078d5c55f20bdae6dd8d5c06d5b",
+      "panel/src/isp.cpp": "cee61726eb9b04c6768790f62131e93044bf73b0",
+      "panel/src/isp_logic.h": "d6eb4de05d1a0bb243c6d7a4123ac0915fe61bc6",
+      "panel/src/message.cpp": "b96f99f1da0d4a4497e6f07cba9857f60a0cabc2",
+      "panel/src/messenger.cpp": "3b710ae59b6b9cfca45dedda14ab9b1d36e164b5",
+      "panel/src/panel_spi_custom.cpp": "cc49aeafe24bd1b38b8185b13200d9341e962790",
+      "panel/src/protocol.cpp": "9e99c057bcc897e6a170d04ed511907b7d89a35e",
+      "panel/src/protocol.h": "1af34295ce02a24146d1e4cab3264d984ac44711",
+      "panel/src/reply_tail_logic.h": "5192c014aef5990c698285f68d111b552e17e10a",
+      "panel/src/single_led_logic.h": "b8f1759616b392a8015a05e2ef7cbd4269e94b2c"
+    }
+  }
+}

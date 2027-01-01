@@ -1,17 +1,16 @@
 // The panels, cables and supply of the simulated arena. See world.h; world.txt shows the
 // settings. TRIAL (LAB-399).
 //
-// The panel model answers as the panel firmware does on the SPI bus: the confirmation of
-// the previous message (PanelReply.h), the temperature in its tail (PanelTail.h), the
-// window tables and the identity (G6PanelProtocol.h), and the two firmware-check messages
-// (IspController.cpp). It does not model the panel's own timing, the scan of the LEDs,
-// a firmware update, or pattern frames stored in the panel.
+// The panel model answers as the panel firmware does on the SPI bus. sim/panel/ holds the files of that firmware
+// that need nothing of the processor (exact copies): the lengths of the messages, the window tables and the
+// identity with their checks and answers, the temperature record, and what the tail of a confirmation carries.
+// The order of the checks, the errors and the confirmations are written here after the rest of it; sim/linkage.py
+// names those files, and GitHub's checks say when one of them changed. Not modeled: the panel's own timing, the scan of
+// the LEDs, a firmware update, and pattern frames stored in the panel.
 #include "world.h"
 #include "ArenaConfig.h"
 #include "Crc.h"
 #include "G6PanelProtocol.h"
-#include "IspController.h"
-#include "PanelTail.h"
 #include "constants.h"
 #undef volatile   // as in arena_sim.cpp
 #undef __asm__
@@ -21,35 +20,49 @@
 #include <cstring>
 #include <map>
 #include <sstream>
+#include <unordered_map>
 #include <vector>
+
+namespace PanelFw {
+#include "panel/bank_store_logic.h"
+#include "panel/diag_logic.h"
+#include "panel/isp_logic.h"
+#include "panel/protocol.cpp"
+#include "panel/reply_tail_logic.h"
+#include "panel/single_led_logic.h"
+}  // namespace PanelFw
 
 namespace World {
 namespace {
-using Table = std::array<uint16_t, 4>;
+using namespace PanelFw;
 constexpr int kPanels = AC::constants::panel_count_per_frame;
-constexpr Table kV05 = {7700, 9900, 16100, 11300};
+constexpr BankStore::Config kV05 = {1, {7700, 9900, 16100, 11300}};   // counted scan with the window table
 constexpr uint32_t kFlashUs = 200000;        // a panel is deaf this long while it stores a table
+constexpr uint32_t kGlyphUs = 3000000;       // constants.cpp of the panel: an error glyph shows this long
+constexpr uint32_t kGlyphPauseUs = 5000000;  // and no second one sooner
+constexpr uint32_t kSampleUs = 100000;       // diag.cpp: a new temperature at most this often
 constexpr uint32_t kFrameHoldUs = 20000;     // a one-shot frame that is not repeated goes dark
 
-struct Stored { bool valid = false; uint8_t mode = 0; Table w{}; };
 struct Panel {
-  bool present = false;
+  bool present = false, clocked = false;     // clocked: since its chip select went down
   uint32_t fw = 0x0B0B0005;
   float temp = 31;
-  uint8_t mode = 1;                          // 1 = counted scan with the window table
-  Table build = kV05, now = kV05;
-  Stored std_;                               // the stored standard table
-  bool trig_set = false; uint8_t trig_edge = 0; Table trig{};
-  Stored trig_stored;                        // .mode holds the edge flags
-  bool label = false; uint8_t label_[8] = {};
-  std::vector<uint8_t> reply;                // what the next transaction clocks out
-  uint64_t deaf_until = 0;
+  BankStore::State bank;
+  BankStore::TrigState trig;
+  BankStore::Info info; bool info_valid = false;
+  uint8_t confirmation[3] = {0x81, 0, 0};    // what the next transaction clocks out first
+  uint16_t tail_word = 0;                    // and then
+  Tail::Scheduler tail; bool tail_allowed = false;
+  std::vector<uint8_t> reply;                // the answer to a query: the next transaction only reads it
+  uint64_t deaf_until = 0, sampled_at = 0;
   uint32_t nonce = 0;
   // the last frame
   uint8_t cmd = 0, range = 0; float lit = 0; uint32_t crc = 0, frames = 0, rejected = 0; uint64_t at = 0;
-  uint32_t tails = 0;
+  uint64_t glyph_until = 0, raised_at = 0; uint8_t glyph = 0;   // the error glyph, the last error
+  uint32_t messages = 0, errors = 0, samples = 0;
   uint64_t held_until = 0;                   // one LED is held on (LED scan)
   std::map<std::string, int> faults;         // name -> how many times more; below 0: always
+  Panel() { bank.active = bank.build_default = kV05; bank.applied = trig.applied = true; }
   bool fault(const char *name) {
     auto i = faults.find(name);
     if (i == faults.end() || i->second == 0) return false;
@@ -72,150 +85,156 @@ float noise_mv = 0;
 auto &panel = st.panel; auto &analog = st.analog; auto &wire = st.wire; auto &fixed_level = st.fixed_level;
 auto &supply = st.supply; auto &led_ma = st.led_ma; auto &noise_mv = st.noise_mv; auto &dio_high_mv = st.dio_high_mv;
 
-uint16_t u16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
-uint32_t u32(const uint8_t *p) { return u16(p) | (uint32_t)u16(p + 2) << 16; }
-void put16(std::vector<uint8_t> &v, uint16_t x) { v.push_back((uint8_t)x); v.push_back((uint8_t)(x >> 8)); }
-void putTable(std::vector<uint8_t> &v, const Table &t) { for (uint16_t x : t) put16(v, x); }
-Table table(const uint8_t *p) { return {u16(p), u16(p + 2), u16(p + 4), u16(p + 6)}; }
-Table trigNow(const Panel &p) {
-  if (p.trig_set) return p.trig;
-  Table t; for (int i = 0; i < 4; ++i) t[i] = (uint16_t)((p.now[i] + 1) / 3);
-  return t;
-}
-void withCrc(Panel &p, std::vector<uint8_t> v) { v.push_back(G6::crc8_autosar(v.data(), v.size())); p.reply = v; }
-
-// Confirms the message (3 bytes) and adds the temperature: at most 10 times a second in
-// the firmware; here in every 4th reply.
-void confirm(Panel &p, const uint8_t *m, size_t n) {
+uint8_t checkOf(const uint8_t *m, size_t n) { // without the parity bit
   std::vector<uint8_t> v(m, m + n);
   v[0] &= 0x7F;
-  const uint8_t head = v[0], chk = G6::crc8_autosar(v.data(), n);
-  const uint8_t ones = (uint8_t)(__builtin_popcount(head) + __builtin_popcount(m[1]) + __builtin_popcount(chk));
-  uint16_t tail = 0;
-  if (++p.tails % 4 == 0) {
-    const uint16_t t = (uint16_t)std::max(0.f, std::min(1022.f, p.temp * 10 + 0.5f));
-    tail = (uint16_t)(0x8000u | t << 5);
-    tail |= (uint16_t)(PanelTail::crc3((uint16_t)(tail >> 5)) << 2);
-  }
-  p.reply = {(uint8_t)(head | (ones & 1) << 7), m[1], chk, (uint8_t)(tail >> 8), (uint8_t)tail};
+  return G6::crc8_autosar(v.data(), n);
 }
+void confirm(Panel &p, uint8_t version, uint8_t cmd, uint8_t check) {
+  const int ones = __builtin_popcount(version) + __builtin_popcount(cmd) + __builtin_popcount(check);
+  p.confirmation[0] = (uint8_t)(version | (ones & 1) << 7); p.confirmation[1] = cmd; p.confirmation[2] = check;
+}
+void raise(Panel &p, uint8_t slot) {         // 1 to 5: PE01 to PE05
+  const uint64_t now = simNowUs();
+  const bool shows = !p.raised_at || now - p.raised_at >= kGlyphPauseUs;
+  p.raised_at = now;
+  if (!shows) return;
+  p.glyph_until = now + kGlyphUs; p.glyph = slot; ++p.errors;
+  p.tail.note_error(slot);
+}
+// Status, payload, check.
+void answer(Panel &p, std::vector<uint8_t> v) { v.push_back(G6::crc8_autosar(v.data(), v.size())); p.reply = v; }
 
-void page(Panel &p, uint8_t n) {
-  std::vector<uint8_t> v = {0};              // the panel's status
-  if (n == G6::bank_page_trig) {
-    const bool same = p.trig_set && p.trig_stored.valid && p.trig == p.trig_stored.w && p.trig_edge == p.trig_stored.mode;
-    v.insert(v.end(), {G6::trig_reply_format, (uint8_t)(1 | p.trig_stored.valid << 1 | same << 2 | !p.trig_set << 3), p.trig_edge});
-    putTable(v, trigNow(p));
-    v.push_back(p.trig_stored.valid ? p.trig_stored.mode : 0xFF);
-    putTable(v, p.trig_stored.w);
-  } else if (n == G6::bank_page_identity) {
-    const uint8_t i = (uint8_t)(&p - panel);
-    v.insert(v.end(), {G6::identity_reply_format, (uint8_t)(1 | p.label << 1)});
-    v.insert(v.end(), {0xE6, 0x61, 0x38, 0x52, 0x83, 0x00, (uint8_t)((i + 1) * 37), (uint8_t)(i + 1)});   // the chip's number
-    v.insert(v.end(), p.label_, p.label_ + 8);
-    std::vector<uint8_t> set = {p.mode};      // the configuration checksum (tests/panel_identity_codec.py)
-    putTable(set, p.now);
-    set.push_back(p.trig_set);
-    putTable(set, trigNow(p));
-    put16(v, G6::crc16_ccitt_false(set.data(), set.size()));
+void trigNow(Panel &p) {
+  if (!p.trig.set) { BankStore::derive_trig(p.bank.active.window_ns, BankStore::kTrigDerivedScale, p.trig.active); p.trig.flags = 0; }
+}
+bool page(Panel &p, uint8_t n) {             // bank_store.cpp, arm_reply()
+  if (n > BankStore::kPageInfo) return false;
+  const uint8_t i = (uint8_t)(&p - panel), chip[8] = {0xE6, 0x61, 0x38, 0x52, 0x83, 0x00, (uint8_t)((i + 1) * 37), (uint8_t)(i + 1)};
+  trigNow(p);
+  p.reply.resize(BankStore::kReplyLen);
+  if (n == BankStore::kPageStd) BankStore::pack_reply(p.bank, 0, p.reply.data());
+  else if (n == BankStore::kPageTrig) BankStore::pack_trig_reply(p.trig, 0, p.reply.data());
+  else BankStore::pack_info_reply(chip, true, p.info_valid, p.info, false,
+                                  BankStore::config_crc(p.bank.active.mode, p.bank.active.window_ns, p.trig.set, p.trig.active, p.trig.flags), 0, p.reply.data());
+  return true;
+}
+// 0x05, 0x07, 0x08: sets, stores or erases. False: refused, and nothing changed.
+bool setRecord(Panel &p, uint8_t cmd, const uint8_t *payload) {
+  uint8_t action, flags = 0;
+  uint16_t w[Bank::kNumBanks] = {};
+  BankStore::Config c = p.bank.build_default;
+  BankStore::Info info;
+  if (cmd == CMD_ID_SET_BANK_WINDOWS ? !BankStore::parse_set(payload, action, c)
+      : cmd == CMD_ID_SET_TRIG_WINDOWS ? !BankStore::parse_set_trig(payload, action, w, flags)
+                                       : !BankStore::parse_set_info(payload, action, info)) return false;
+  if (p.fault("keeps-table")) return true;
+  const bool store = action == BankStore::kActionStore, keep = action == BankStore::kActionApply;
+  bool writes;                               // storing what is stored writes nothing
+  if (cmd == CMD_ID_SET_BANK_WINDOWS) {
+    writes = store ? !p.bank.stored_valid || !BankStore::same(c, p.bank.stored) : p.bank.stored_valid;
+    p.bank.active = c;
+    if (!keep) { p.bank.stored_valid = store; p.bank.stored = c; }
+  } else if (cmd == CMD_ID_SET_TRIG_WINDOWS) {
+    writes = store ? !p.trig.stored_valid || flags != p.trig.stored_flags || !BankStore::same_windows(w, p.trig.stored) : p.trig.stored_valid;
+    p.trig.set = store || keep; p.trig.flags = flags;
+    std::copy_n(w, 4, p.trig.active);
+    if (!keep) { p.trig.stored_valid = store; p.trig.stored_flags = flags; std::copy_n(w, 4, p.trig.stored); }
   } else {
-    const bool same = p.std_.valid && p.now == p.std_.w && p.mode == p.std_.mode;
-    v.insert(v.end(), {G6::bank_reply_format, (uint8_t)(1 | p.std_.valid << 1 | same << 2 | (p.now == p.build && p.mode == 1) << 3), p.mode});
-    putTable(v, p.now);
-    v.push_back(p.std_.valid ? p.std_.mode : 0xFF);
-    putTable(v, p.std_.w);
+    writes = store ? !p.info_valid || !BankStore::same(info, p.info) : p.info_valid;
+    p.info_valid = store; p.info = info;
   }
-  withCrc(p, v);
+  if (writes && !keep) p.deaf_until = simNowUs() + kFlashUs;
+  return true;
 }
 
-bool validTable(const Table &t) {
+void frame(Panel &p, const uint8_t *m, size_t n) {
+  const bool gray = n == G6::block_byte_count_gs16;
   uint32_t sum = 0;
-  for (uint16_t w : t) { if (w > G6::bank_window_max_ns) return false; sum += w; }
-  return sum <= G6::bank_window_total_max_ns;
+  for (size_t i = 2; i < n - 1; ++i) sum += gray ? (m[i] >> 4) + (m[i] & 15) : __builtin_popcount(m[i]);
+  p.lit = sum / (gray ? 6000.f : 400.f);
+  p.cmd = m[1]; p.range = m[n - 1]; p.at = simNowUs(); ++p.frames;
+  p.crc = G6::crc32_update(0xFFFFFFFFu, m + 2, n - 3) ^ 0xFFFFFFFFu;
 }
 
-void message(Panel &p, const uint8_t *m, size_t n) {
-  const uint8_t version = m[0] & 0x7F, cmd = m[1];
-  if (!G6::validate_parity(m, n)) { ++p.rejected; return; }
-  p.held_until = 0;                          // any message ends a hold
-  if (version == G6::header_version_v3 && cmd == 0x04 && n == 5 && led_ma > 0) {   // hold one LED: row, column, time in 10 ms
-    if (m[2] < 20 && m[3] < 20) p.held_until = simNowUs() + m[4] * 10000ull;
-    p.cmd = 0;
-    confirm(p, m, n);
-    return;
-  }
-  if (version == G6::header_version_v1 && cmd == 0x01) { confirm(p, m, n); return; }   // communication check
-  if (version == G6::header_version_v1 && ((n == G6::block_byte_count_gs2 && (cmd & 0xFC) == G6::cmd_disp_2lvl_oneshot) ||
-                                           (n == G6::block_byte_count_gs16 && (cmd & 0xFC) == G6::cmd_disp_16lvl_oneshot))) {
-    const bool gray = n == G6::block_byte_count_gs16;
-    uint32_t sum = 0;
-    for (size_t i = 2; i < n - 1; ++i) sum += gray ? (m[i] >> 4) + (m[i] & 15) : __builtin_popcount(m[i]);
-    p.lit = sum / (gray ? 6000.f : 400.f);
-    p.cmd = cmd; p.range = m[n - 1]; p.at = simNowUs(); ++p.frames;
-    p.crc = G6::crc32_update(0xFFFFFFFFu, m + 2, n - 3) ^ 0xFFFFFFFFu;
-    confirm(p, m, n);
-    return;
-  }
-  if (version == G6::header_version_v3 && n == G6::block_byte_count_panel_diag) {
-    if (cmd == G6::cmd_panel_get_bank_windows) { if (!p.fault("no-table")) page(p, m[2]); return; }
-    if (cmd == G6::cmd_panel_diag) {         // the temperature (0.1 C), twice; every error count is 0
-      std::vector<uint8_t> v = {0, 1};
-      const uint32_t t = (uint16_t)(int16_t)std::lround(p.temp * 10);   // signed in the record
-      for (uint32_t x : {t, t, std::min(p.frames, 65535u), p.frames, p.frames >> 16}) put16(v, (uint16_t)x);
-      v.resize(21, 0);
-      withCrc(p, v);
-      return;
-    }
-  }
-  if (version == G6::header_version_v3 && n == G6::block_byte_count_set_bank_windows) {
-    const uint8_t action = m[2];
-    const size_t from = cmd == G6::cmd_panel_set_bank_windows ? 2 : 1;
-    if (action <= 2 && G6::crc8_autosar(m + from, 12 - from) == m[12]) {
-      const Table t = table(m + 4);
-      const bool kept = p.fault("keeps-table");
-      bool done = true;
-      if (kept) {}
-      else if (cmd == G6::cmd_panel_set_bank_windows && action == G6::bank_action_erase) { p.std_ = Stored(); p.now = p.build; p.mode = 1; }
-      else if (cmd == G6::cmd_panel_set_bank_windows && validTable(t) && m[3] <= 1) {
-        p.now = t; p.mode = m[3];
-        if (action == G6::bank_action_store) p.std_ = {true, p.mode, t};
-      }
-      else if (cmd == G6::cmd_panel_set_trig_windows && action == G6::bank_action_erase) { p.trig_stored = Stored(); p.trig_set = false; p.trig_edge = 0; }
-      else if (cmd == G6::cmd_panel_set_trig_windows && validTable(t) && !(m[3] & ~G6::trig_edge_flags_mask)) {
-        p.trig = t; p.trig_set = true; p.trig_edge = m[3];
-        if (action == G6::bank_action_store) p.trig_stored = {true, m[3], t};
-      }
-      else if (cmd == G6::cmd_panel_set_info && action != 0) { p.label = action == 1; for (int i = 0; i < 8; ++i) p.label_[i] = p.label ? m[4 + i] : 0; }
-      else done = false;
-      if (done) {
-        if (action) p.deaf_until = simNowUs() + kFlashUs;
-        confirm(p, m, n);
-        return;
-      }
-    }
-  }
-  if (version == G6::header_version_v1 && cmd == AC::ISP_ENTER && n == 22) {
+void isp(Panel &p, const uint8_t *m) {       // isp.cpp, as far as the check of the running firmware needs it
+  const auto u32 = [](const uint8_t *b) { return BankStore::get32(b); };
+  std::vector<uint8_t> v = {1};              // no session: a firmware update is not modeled
+  const auto add = [&](uint32_t x, int bytes) { for (int i = 0; i < bytes; ++i) v.push_back((uint8_t)(x >> 8 * i)); };
+  if (m[1] == CMD_ID_ISP_ENTER && std::memcmp(m + 2, "G6PANELISPENTER\0ISP!", 20) == 0) {
     p.nonce = 0x5A000000u + (uint32_t)(&p - panel);
-    std::vector<uint8_t> v = {0};
-    for (int i = 0; i < 4; ++i) v.push_back((uint8_t)(p.nonce >> 8 * i));
-    v.resize(18, 0);
-    withCrc(p, v);
-    return;
+    v[0] = 0; add(p.nonce, 4); add(Isp::kStageMax, 4); add(Isp::kPageBytes, 2); add(Isp::kSectorBytes, 2); add(0, 4); add(0, 1);
+  } else if (m[1] == CMD_ID_ISP_VERIFY_CRC) {
+    v[0] = u32(m + 8) != p.nonce ? 2 : u32(m + 12) == p.fw ? 0 : 5;
+    if (v[0] != 2) add(p.fw, 4);
+  } else if (m[1] == CMD_ID_ISP_EXIT_REBOOT) return;
+  else ++p.rejected;                         // also an entry without its key
+  answer(p, v);
+}
+
+// messenger.cpp, update(): the checks in their order, the command, the errors, the confirmation.
+void message(Panel &p, const uint8_t *m, size_t n) {
+  const uint8_t version = m[0] & 0x7F, cmd = n > 1 ? m[1] : 0;
+  const bool glyph = simNowUs() < p.glyph_until;
+  const bool no_hold = cmd == CMD_ID_HOLD_SINGLE_LED && led_ma <= 0;   // panel firmware from before this command
+  const auto size = PAYLOAD_SIZE_UMAP.find(cmd);
+  const bool known = size != PAYLOAD_SIZE_UMAP.end() && !no_hold;
+  const uint8_t code = !(n > 1 ? G6::validate_parity(m, n) : __builtin_parity(m[0]) == 0) ? 2 : n < MESSAGE_MINIMUM_SIZE || (known && n != size->second + HEADER_SIZE) ? 3
+                       : version != (no_hold ? CMD_PROTOCOL_V1 : command_protocol_version(cmd)) ? 4 : !known ? 1 : 0;
+  ++p.messages;
+  p.held_until = 0;                          // any message ends a hold
+  p.tail_allowed = (!code || code == 1) && Isp::retires_boot_indicator(cmd);
+  if (code) { ++p.rejected; if (!glyph) raise(p, code); return; }
+  if (glyph && cmd != CMD_ID_QUERY_DIAGNOSTIC && cmd != CMD_ID_GET_BANK_WINDOWS) return;
+
+  const uint8_t *payload = m + HEADER_SIZE;
+  bool same = true;                          // the bytes of a communication check
+  switch (cmd) {
+    case CMD_ID_COMMS_CHECK: for (size_t i = 0; i < PAYLOAD_COMMS_CHECK; ++i) same &= payload[i] == i; break;
+    case CMD_ID_QUERY_DIAGNOSTIC: {
+      ++p.samples; p.sampled_at = simNowUs();
+      Diag::Snapshot s;
+      s.temp_avg = s.temp_last = (int16_t)std::lround(p.temp * 10);
+      s.samples = Diag::sat16(p.samples); s.msg_count = p.messages; s.errors_shown = Diag::sat16(p.errors);
+      p.reply.resize(Diag::kReplyLen);
+      Diag::pack_reply(s, 0, p.reply.data());
+      break;
+    }
+    case CMD_ID_GET_BANK_WINDOWS:
+      if (p.fault("no-table")) p.reply.assign(BankStore::kReplyLen, 0);
+      else if (!page(p, payload[0])) raise(p, 5);
+      break;
+    case CMD_ID_SET_BANK_WINDOWS: case CMD_ID_SET_TRIG_WINDOWS: case CMD_ID_SET_PANEL_INFO:
+      if (!setRecord(p, cmd, payload)) raise(p, 5);
+      break;
+    case CMD_ID_HOLD_SINGLE_LED:
+      if (!SingleLed::position_ok(payload[0], payload[1])) { raise(p, 5); break; }
+      p.cmd = 0; p.held_until = simNowUs() + SingleLed::hold_ms(payload[2]) * 1000ull;
+      break;
+    case CMD_ID_ERROR_DISPLAY: raise(p, payload[1] || payload[2] ? 5 : payload[0]); break;
+    default:
+      if (cmd >= CMD_ID_ISP_ENTER) isp(p, m);
+      else if (DISPLAY_COMMANDS_UMAP.count(cmd)) frame(p, m, n);
+      else { ++p.rejected; p.cmd = 0; }      // a stored pattern frame: not modeled, so the panel is dark
   }
-  if (version == G6::header_version_v1 && cmd == AC::ISP_VERIFY_CRC && n == 16 && u32(m + 8) == p.nonce) {
-    std::vector<uint8_t> v = {(uint8_t)(u32(m + 12) == p.fw ? 0 : 1)};
-    for (int i = 0; i < 4; ++i) v.push_back((uint8_t)(p.fw >> 8 * i));
-    withCrc(p, v);
-    return;
-  }
-  ++p.rejected;
+  if (!p.reply.empty() || glyph) return;
+  if (same) confirm(p, version, cmd, checkOf(m, n)); else confirm(p, version, 0xFF, 0);
+}
+
+// Between two messages: a new temperature, and what the next confirmation says after its three bytes.
+void prepare(Panel &p) {
+  const uint64_t now = simNowUs();
+  if (now - p.sampled_at >= kSampleUs || !p.samples) { ++p.samples; p.sampled_at = now; p.tail.note_temperature((int16_t)std::lround(p.temp * 10)); }
+  Tail::Inputs in;
+  in.now_ms = (uint32_t)(now / 1000); in.error_showing = now < p.glyph_until; in.errors_shown = p.errors;
+  p.tail_word = p.tail_allowed ? p.tail.next(in) : 0;
 }
 
 // The light of one panel now, 0 to 1 (1 = every LED at full level, range 0). A triggered
 // pattern is dark: no trigger is modeled.
 float light(const Panel &p) {
   const uint8_t mode = p.cmd & 3;
-  if (!p.present || !p.cmd || p.range > G6::range_max || mode == 2) return 0;
+  if (!p.present || !p.cmd || p.range > G6::range_max || mode == 2 || simNowUs() < p.glyph_until) return 0;
   if (mode == 0 && simNowUs() - p.at > kFrameHoldUs) return 0;
   return p.lit / (1 << p.range);
 }
@@ -283,10 +302,10 @@ static std::string apply(const std::string &line) {
         if (!number(is, t) || t < -40 || t > 125) return bad;
         for (int i : list) panel[i].temp = t;
       } else if (b == "windows") {           // the table of the panel's build, in ns
-        Table t; int w;
-        for (int k = 0; k < 4; ++k) { char c = 0; if (!(is >> w) || w < 0 || w > 65535 || (t[k] = (uint16_t)w, false) || (k < 3 && !(is >> c && c == ','))) return bad; }
-        if (!validTable(t)) return bad;
-        for (int i : list) panel[i].build = panel[i].now = t;
+        BankStore::Config t = kV05; int w;
+        for (int k = 0; k < 4; ++k) { char c = 0; if (!(is >> w) || w < 0 || w > 65535 || (t.window_ns[k] = (uint16_t)w, false) || (k < 3 && !(is >> c && c == ','))) return bad; }
+        if (!BankStore::valid(t)) return bad;
+        for (int i : list) panel[i].bank.build_default = panel[i].bank.active = t;
       } else return bad;
     } while (is >> b);
     return "";
@@ -352,12 +371,28 @@ void transfer(uint8_t bus, uint8_t cs, const uint8_t *tx, uint8_t *rx, size_t n)
   for (const auto &s : AC::panel_sets) if (s.cs_pin == cs) at = bus ? s.panel_b1 : s.panel_b0;
   if (rx) std::memset(rx, 0, n);
   if (at < 0 || at >= kPanels || !panel[at].present || simNowUs() < panel[at].deaf_until) return;
+  if (n == 0) return;
   Panel &p = panel[at];
-  const bool record = p.reply.size() > 5;    // the answer to a query: this transaction only reads it
-  if (rx) std::copy_n(p.reply.begin(), std::min(n, p.reply.size()), rx);
-  if (n < 3) return;
-  p.reply = {0x81, 0, 0};
-  if (!record && tx) message(p, tx, n);
+  p.clocked = true;
+  if (!p.reply.empty()) {                    // this transaction only reads the answer to a query
+    if (rx) std::copy_n(p.reply.begin(), std::min(n, p.reply.size()), rx);
+    p.reply.clear();
+  } else {
+    const uint8_t out[5] = {p.confirmation[0], p.confirmation[1], p.confirmation[2], (uint8_t)(p.tail_word >> 8), (uint8_t)p.tail_word};
+    if (rx) std::copy_n(out, std::min(n, sizeof out), rx);
+    if (p.tail_allowed && n >= 5) p.tail.sent((uint32_t)(simNowUs() / 1000));
+    if (n >= 3) confirm(p, 1, 0, 0);
+    if (tx) message(p, tx, n);
+  }
+  prepare(p);
+}
+
+// Two panels share a chip select. One that gets no clock in that time drops the answer that it held ready (diag_logic.h).
+void released(uint8_t cs) {
+  for (const auto &s : AC::panel_sets) if (s.cs_pin == cs) for (int at : {(int)s.panel_b0, (int)s.panel_b1}) if (at >= 0 && at < kPanels) {
+    if (!panel[at].clocked) panel[at].reply.clear();
+    panel[at].clocked = false;
+  }
 }
 
 bool analogSet(int in) { return analog[in].set; }
@@ -392,15 +427,17 @@ float supplyMa() {
 
 std::string json() {
   std::ostringstream o;
-  auto tab = [&](const Table &t) { o << '[' << t[0] << ',' << t[1] << ',' << t[2] << ',' << t[3] << ']'; };
+  auto tab = [&](const uint16_t *t) { o << '[' << t[0] << ',' << t[1] << ',' << t[2] << ',' << t[3] << ']'; };
   o << "{\"supply_ma\":" << supplyMa() << ",\"ao_mv\":" << simAnalogOutMv() << ",\"panels\":[";
   for (int i = 0; i < kPanels; ++i) {
-    const Panel &p = panel[i];
-    o << (i ? "," : "") << "{\"panel\":" << i + 1 << ",\"present\":" << (p.present ? "true" : "false") << ",\"mode\":" << (int)p.mode << ",\"windows\":";
-    tab(p.now);
-    o << ",\"stored\":"; if (p.std_.valid) tab(p.std_.w); else o << "null";
-    o << ",\"trig\":"; tab(trigNow(p));
-    o << ",\"trig_stored\":"; if (p.trig_stored.valid) tab(p.trig_stored.w); else o << "null";
+    Panel &p = panel[i];
+    trigNow(p);
+    o << (i ? "," : "") << "{\"panel\":" << i + 1 << ",\"present\":" << (p.present ? "true" : "false") << ",\"mode\":" << (int)p.bank.active.mode << ",\"windows\":";
+    tab(p.bank.active.window_ns);
+    o << ",\"stored\":"; if (p.bank.stored_valid) tab(p.bank.stored.window_ns); else o << "null";
+    o << ",\"trig\":"; tab(p.trig.active);
+    o << ",\"trig_stored\":"; if (p.trig.stored_valid) tab(p.trig.stored); else o << "null";
+    o << ",\"error\":" << (simNowUs() < p.glyph_until ? (int)p.glyph : 0);
     o << ",\"command\":" << (int)p.cmd << ",\"range\":" << (int)p.range << ",\"lit\":" << p.lit << ",\"light\":" << light(p)
       << ",\"image\":" << p.crc << ",\"frames\":" << p.frames << ",\"rejected\":" << p.rejected << "}";
   }
