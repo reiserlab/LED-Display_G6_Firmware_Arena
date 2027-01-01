@@ -483,8 +483,8 @@ def test_the_cpu_load_is_what_was_set(tmp_path):
     busy, most, interrupts, *sections, loops, ms, windows, dropped = load(b)
     assert (busy, most, interrupts, sum(sections), dropped) == (625, 625, 80, 625, 0)
     assert windows in (2, 3) and 1000 <= ms <= 1001 and loops == pytest.approx(20000, rel=0.1)
-    *_, long = [r for r in run(tmp_path, 'rows 2\n', START + 'set load 10\nstep 2100\nset busy 7000\nstep 8000\n01 ca\n') if r]
-    assert load(long)[11] == 1                                    # as src/Health.cpp: a section of 6 s is not counted
+    *_, long = [r for r in run(tmp_path, 'rows 2\n', START + '02 a8 51\nset load 10\nstep 2100\nset busy 7000\nstep 8000\n01 ca\n') if r]
+    assert load(long)[11] == 1                                    # as src/Health.cpp: a section of 6 s is not counted (watchdog off)
     assert load(c)[:3] == (100, 625, 0) and (load(c)[10], load(d)[10]) == (windows + 1, windows + 2)
 
 

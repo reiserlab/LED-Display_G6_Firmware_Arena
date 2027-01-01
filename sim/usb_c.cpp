@@ -5,6 +5,7 @@
 // How a real supply behaves is not shown: this one offers every 150 ms until it is answered,
 // takes every request it can meet, and keeps the 5 V on, also after a hard reset.
 #include "usb_c.h"
+#include "kept.h"
 #include "PowerInput.h"
 #include <algorithm>
 #include <deque>
@@ -141,6 +142,13 @@ std::string set(std::istringstream &is, bool running) {
   cable = c;
   if (running) apply();
   return "";
+}
+// A restart of the controller leaves the chip and the source as they are. Without power the chip starts over as well,
+// and the source sees a new connection.
+void kept(Kept &k, bool power) {
+  k.plain(cable);
+  if (power) return startOver(simNowUs());
+  k.plain(reg); k.plain(at); k.list(rx); k.list(tx); k.list(to_send); k.plain(id); k.plain(answer_by);
 }
 // The source starts over, and the firmware is brought to the state that the setting names.
 void apply() {

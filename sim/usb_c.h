@@ -5,6 +5,7 @@
 #include <sstream>
 #include <string>
 
+struct Kept;
 namespace UsbC {
 struct Cable {
   bool chip = true;       // the board has the PD chip
@@ -21,4 +22,5 @@ size_t i2cRead(uint8_t *b, size_t n);
 // The setting `power ...` after its first word: "" or what is wrong.
 std::string set(std::istringstream &is, bool running);
 void apply();
+void kept(Kept &k, bool power);               // kept.h; `power`: the power was off
 }

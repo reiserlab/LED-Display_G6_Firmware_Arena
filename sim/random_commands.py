@@ -4,8 +4,8 @@ from pathlib import Path
 seed, count = int(sys.argv[1]), int(sys.argv[2])
 r = random.Random(seed)
 text = (Path(__file__).resolve().parent.parent / 'src/commands.h').read_text()
-# 0x01 restarts the controller, which the simulator does not model yet; 0x32 has its own frame layout.
-ops = sorted({int(x, 16) for x in re.findall(r'^\s*\w+_CMD\s*=\s*0x([0-9A-Fa-f]{2})', text, re.M)} - {0x01, 0x32})
+# 0x32 has its own frame layout.
+ops = sorted({int(x, 16) for x in re.findall(r'^\s*\w+_CMD\s*=\s*0x([0-9A-Fa-f]{2})', text, re.M)} - {0x32})
 print(f'# {len(ops)} commands')
 for i in range(count):
     k = r.random()

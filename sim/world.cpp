@@ -12,6 +12,7 @@
 #include "Crc.h"
 #include "G6PanelProtocol.h"
 #include "constants.h"
+#include "kept.h"
 #undef volatile   // as in arena_sim.cpp
 #undef __asm__
 #undef asm
@@ -43,7 +44,7 @@ constexpr uint32_t kGlyphPauseUs = 5000000;  // and no second one sooner
 constexpr uint32_t kSampleUs = 100000;       // diag.cpp: a new temperature at most this often
 constexpr uint32_t kFrameHoldUs = 20000;     // a one-shot frame that is not repeated goes dark
 
-struct Panel {
+struct PanelState {                          // plain data: a restart of the controller keeps all of it
   bool present = false, clocked = false;     // clocked: since its chip select went down
   uint32_t fw = 0x0B0B0005;
   float temp = 31;
@@ -53,16 +54,18 @@ struct Panel {
   uint8_t confirmation[3] = {0x81, 0, 0};    // what the next transaction clocks out first
   uint16_t tail_word = 0;                    // and then
   Tail::Scheduler tail; bool tail_allowed = false;
-  std::vector<uint8_t> reply;                // the answer to a query: the next transaction only reads it
-  uint64_t deaf_until = 0, sampled_at = 0;
+  uint64_t started_at = 0, deaf_until = 0, sampled_at = 0;
   uint32_t nonce = 0;
   // the last frame
   uint8_t cmd = 0, range = 0; float lit = 0; uint32_t crc = 0, frames = 0, rejected = 0; uint64_t at = 0;
   uint64_t glyph_until = 0, raised_at = 0; uint8_t glyph = 0;   // the error glyph, the last error
   uint32_t messages = 0, errors = 0, samples = 0;
   uint64_t held_until = 0;                   // one LED is held on (LED scan)
+  PanelState() { bank.active = bank.build_default = kV05; bank.applied = trig.applied = true; }
+};
+struct Panel : PanelState {
+  std::vector<uint8_t> reply;                // the answer to a query: the next transaction only reads it
   std::map<std::string, int> faults;         // name -> how many times more; below 0: always
-  Panel() { bank.active = bank.build_default = kV05; bank.applied = trig.applied = true; }
   bool fault(const char *name) {
     auto i = faults.find(name);
     if (i == faults.end() || i->second == 0) return false;
@@ -72,8 +75,7 @@ struct Panel {
 };
 struct Analog { bool set = false, ao = false; float mv = 0, gain = 1; };
 constexpr int kAo = 4;                       // Analog Out in `wire`, after the four digital ports
-struct State {                               // everything a setting can change, except the card
-Panel panel[kPanels];
+struct Wiring {
 Analog analog[2];
 bool wire[5][5] = {};                        // a cable between two ports
 float dio_high_mv = 2000;                    // a digital input reads high from here on
@@ -81,7 +83,8 @@ int fixed_level[4] = {0, 0, 0, 0};
 float supply[3] = {0, 0, 0};                 // mA: controller, panels that show frames, each panel with all LEDs at range 0
 float led_ma = 0;                            // one LED held on; 0: panels without that command
 float noise_mv = 0;
-} st;
+};
+struct State : Wiring { Panel panel[kPanels]; } st;   // everything a setting can change, except the card
 auto &panel = st.panel; auto &analog = st.analog; auto &wire = st.wire; auto &fixed_level = st.fixed_level;
 auto &supply = st.supply; auto &led_ma = st.led_ma; auto &noise_mv = st.noise_mv; auto &dio_high_mv = st.dio_high_mv;
 
@@ -226,7 +229,7 @@ void prepare(Panel &p) {
   const uint64_t now = simNowUs();
   if (now - p.sampled_at >= kSampleUs || !p.samples) { ++p.samples; p.sampled_at = now; p.tail.note_temperature((int16_t)std::lround(p.temp * 10)); }
   Tail::Inputs in;
-  in.now_ms = (uint32_t)(now / 1000); in.error_showing = now < p.glyph_until; in.errors_shown = p.errors;
+  in.now_ms = (uint32_t)((now - p.started_at) / 1000); in.error_showing = now < p.glyph_until; in.errors_shown = p.errors;
   p.tail_word = p.tail_allowed ? p.tail.next(in) : 0;
 }
 
@@ -380,7 +383,7 @@ void transfer(uint8_t bus, uint8_t cs, const uint8_t *tx, uint8_t *rx, size_t n)
   } else {
     const uint8_t out[5] = {p.confirmation[0], p.confirmation[1], p.confirmation[2], (uint8_t)(p.tail_word >> 8), (uint8_t)p.tail_word};
     if (rx) std::copy_n(out, std::min(n, sizeof out), rx);
-    if (p.tail_allowed && n >= 5) p.tail.sent((uint32_t)(simNowUs() / 1000));
+    if (p.tail_allowed && n >= 5) p.tail.sent((uint32_t)((simNowUs() - p.started_at) / 1000));
     if (n >= 3) confirm(p, 1, 0, 0);
     if (tx) message(p, tx, n);
   }
@@ -423,6 +426,28 @@ float supplyMa() {
     shows |= p.cmd && simNowUs() - p.at < kFrameHoldUs;
   }
   return supply[0] + (shows ? supply[1] : 0) + supply[2] * sum + held;
+}
+
+// A panel after its power was off: dark, with the tables that it has stored, else those of its build.
+static void startPanel(Panel &p) {
+  PanelState s;
+  s.present = p.present; s.fw = p.fw; s.temp = p.temp; s.started_at = simNowUs();
+  s.bank.build_default = p.bank.build_default;
+  s.bank.stored_valid = p.bank.stored_valid; s.bank.stored = p.bank.stored;
+  s.bank.active = p.bank.stored_valid ? p.bank.stored : p.bank.build_default;
+  s.trig.stored_valid = s.trig.set = p.trig.stored_valid; s.trig.stored_flags = s.trig.flags = p.trig.stored_flags;
+  std::copy_n(p.trig.stored, 4, s.trig.stored); std::copy_n(p.trig.stored, 4, s.trig.active);
+  s.info = p.info; s.info_valid = p.info_valid;
+  static_cast<PanelState &>(p) = s;
+  p.reply.clear();
+}
+void kept(Kept &k, bool power) {
+  k.plain(static_cast<Wiring &>(st));
+  for (Panel &p : panel) {
+    k.plain(static_cast<PanelState &>(p)); k.list(p.reply);
+    k.names(p.faults, [&](int &times) { k.plain(times); });
+    if (power && k.reading) startPanel(p);
+  }
 }
 
 std::string json() {

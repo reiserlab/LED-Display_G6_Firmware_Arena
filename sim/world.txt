@@ -4,7 +4,7 @@
 #   arena-sim --world world.txt        the same file for Python programs, tests and web pages
 #
 # The lines also work while the controller runs (see README.md), except `rows`, `card` and `power no-chip`;
-# `host-pause` and `busy` work only then.
+# `host-pause`, `busy` and `power-cycle` work only then.
 
 rows 2                        # rows the controller drives (as SET_ACTIVE_ROWS stores it)
 
@@ -35,7 +35,7 @@ power contract 5000           # it offers this many mA at 5 V (and 9, 12, 15 V),
 # power no-contract           # it ends the contract and answers no more: 2 s of waiting for an offer, then PD state 5
 # power off                   # 5 V, PD off: a supply that knows no PD; in a run as after the command 0x9A 0 A5
 # power no-source             # 5 V, PD off, and no source on either CC line
-# power no-answer             # the power controller chip (FUSB302) stops to answer; before the start: right after it
+# power no-answer             # the power controller chip (FUSB302) stops to answer; before a start with power-on: right after it
 # power no-chip               # a board without that chip
 load 5 1                      # CPU load in percent, and the part in interrupts: always this, whatever the controller
                               # does (an example, not a measurement); leave out: no load is reported
@@ -45,5 +45,6 @@ load 5 1                      # CPU load in percent, and the part in interrupts:
 # fault LIST none
 # host-pause MS              # only while it runs: from now on the host takes no reply for this long; after 1 s they are dropped
 # busy MS                    # only while it runs: the main loop stands still for this long. No command is taken and
-                              # no reply is made; after 4096 bytes a write of the host waits
+                              # no reply is made; after 4096 bytes a write of the host waits. After 2 s the watchdog restarts it
+# power-cycle                # only while it runs: power off and on. The controller and the panels start again
 # stop-fault SKIP REFUSE      # let SKIP Stops pass, then refuse REFUSE of them (status 1); a display goes on

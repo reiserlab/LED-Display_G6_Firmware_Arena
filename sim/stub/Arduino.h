@@ -50,7 +50,11 @@ int analogRead(uint8_t); void analogReadResolution(unsigned); void analogReadAve
 inline void __disable_irq(){} inline void __enable_irq(){}
 inline void noInterrupts(){} inline void interrupts(){}
 void attachInterrupt(uint8_t, void(*)(), int); void detachInterrupt(uint8_t);
-extern uint32_t F_CPU_ACTUAL; extern volatile uint32_t SCB_AIRCR, SRC_SRSR;
+extern uint32_t F_CPU_ACTUAL; extern volatile uint32_t SRC_SRSR;
+// The reset register: the value that restarts the chip (arena_sim.cpp).
+struct ResetRegister { void operator=(uint32_t x); }; extern ResetRegister SCB_AIRCR;
+// The end of the OCRAM, which a reset does not clear: what the firmware has at a fixed address there (build.py).
+uint8_t *simRam(uint32_t address);
 #ifndef F_CPU
 #define F_CPU 600000000
 #endif
@@ -76,7 +80,24 @@ struct String { const char*s=""; String(const char*c=""):s(c){} const char*c_str
 #define IOMUXC_PAD_PUS(x) 0
 #define IOMUXC_PAD_HYS 0
 struct PinInfo{volatile uint32_t*pad;}; extern PinInfo digital_pin_to_info_PGM[64];
-#define SRC_SRSR_WDOG3_RST_B 0x80
+// Causes of a reset: bits of SRC_SRSR.
+#define SRC_SRSR_IPP_RESET_B 0x01         // power-on
+#define SRC_SRSR_LOCKUP_SYSRESETREQ 0x02  // by software
+#define SRC_SRSR_WDOG3_RST_B 0x80         // the watchdog
+
+// The watchdog, WDOG3 (arena_sim.cpp).
+struct WatchdogCount { operator uint32_t() const; void operator=(uint32_t x); };
+struct WatchdogControl { uint32_t v = 0x2520; operator uint32_t() const { return v; } void operator=(uint32_t x); };
+extern WatchdogCount WDOG3_CNT; extern WatchdogControl WDOG3_CS; extern volatile uint32_t WDOG3_TOVAL, WDOG3_WIN, CCM_CCGR5;
+#define CCM_CCGR5_WDOG3(x) ((x) << 4)
+#define WDOG_CS_UPDATE 0x0020u
+#define WDOG_CS_INT 0x0040u
+#define WDOG_CS_EN 0x0080u
+#define WDOG_CS_CLK(x) ((uint32_t)(x) << 8)
+#define WDOG_CS_RCS 0x0400u
+#define WDOG_CS_PRES 0x1000u
+#define WDOG_CS_CMD32EN 0x2000u
+struct arm_fault_info_struct { uint32_t len, ipsr, cfsr, hfsr, mmfar, bfar, ret, xpsr; float temp; uint32_t time, crc; };   // of the Teensy core
 
 // Registers that DioPair.cpp and Metronome.cpp use (arena_sim.cpp).
 uint32_t simCycles();
@@ -101,7 +122,7 @@ uint32_t simGptCount();
 #define CCM_CCGR_ON 3
 #define CCM_CCGR1_GPT1_BUS(x) 0u
 #define CCM_CCGR1_GPT1_SERIAL(x) 0u
-enum IRQ_NUMBER_t { IRQ_DMA_CH0 = 0, IRQ_DMA_CH15 = 15, IRQ_LPSPI3 = 34, IRQ_LPSPI4 = 35, IRQ_GPT1 = 100, IRQ_SDHC1 = 110, IRQ_USB1 = 113, IRQ_ENET = 114, IRQ_PIT = 122 };
+enum IRQ_NUMBER_t { IRQ_DMA_CH0 = 0, IRQ_DMA_CH15 = 15, IRQ_LPSPI3 = 34, IRQ_LPSPI4 = 35, IRQ_RTWDOG = 93, IRQ_GPT1 = 100, IRQ_SDHC1 = 110, IRQ_USB1 = 113, IRQ_ENET = 114, IRQ_PIT = 122 };
 extern void (*_VectorsRam[])();
 void attachInterruptVector(IRQ_NUMBER_t, void (*)());
 #define NVIC_SET_PRIORITY(irq, p) ((void)0)

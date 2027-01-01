@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 NOTE = ROOT / 'sim/linkage.json'
 # File of this repository -> where the simulator has it.
 BY_HAND = {
-    'src/Health.cpp': 'sim/arena_sim.cpp, namespace Health',
+    'src/Health.cpp': 'sim/arena_sim.cpp (the watchdog of the chip, and the CPU load) and PATCHES in sim/build.py; the rest is compiled',
     'src/QwiicBus.cpp': 'sim/arena_sim.cpp, namespace QwiicBus (an empty bus)',
     'src/DmaCache.cpp': 'nowhere: it sets up the memory of the processor',
 }

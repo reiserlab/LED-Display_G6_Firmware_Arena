@@ -191,11 +191,11 @@ test it on every pull request. **A firmware change that breaks it, or that makes
 it wrong, brings the change of `sim/` in the same pull request**:
 
 - A new `src/*.cpp` goes into `FILES` in `sim/build.py`.
-- `src/Health.cpp`, `src/QwiicBus.cpp` and `src/DmaCache.cpp` are mostly
-  hardware, and the simulator has its own short form of them. After a change
-  there, `sim/test_linkage.py` fails until someone has compared the two and
-  noted it with `python3 sim/linkage.py --reviewed`. Never note it without
-  comparing.
+- `src/QwiicBus.cpp` and `src/DmaCache.cpp` are mostly hardware, and the
+  simulator has its own short form of them, as of the watchdog and the CPU load
+  of `src/Health.cpp`. After a change there, `sim/test_linkage.py` fails until
+  someone has compared the two and noted it with
+  `python3 sim/linkage.py --reviewed`. Never note it without comparing.
 - The panels follow the panel firmware (another repository): `sim/panel/` holds
   exact copies of its files that need no hardware, the rest is a model. Never
   edit the copies here. The check "Panel model follows the panel firmware"
