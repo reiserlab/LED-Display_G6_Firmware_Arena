@@ -8,9 +8,13 @@ It speaks the command frame, version 2 of 2026-12-31 (`F5`, length, request numb
 marker `F5` is sent as `F6 01` and `F6` as `F6 02`), because the firmware does. `test_frame.py` compares the firmware's
 parser with the spec.
 
-    python3 sim/build.py native             # Mac: needs clang++
+    python3 sim/build.py native             # Mac or Linux: needs clang++
     python3 sim/build.py web --emcc PATH    # needs Emscripten (tried with 7.0.5)
     python3 sim/build.py asan               # finds memory errors
+
+GitHub's checks (`.github/workflows/ci.yml`) build it on Linux for every pull request and run its tests:
+`pixi run sim-build`, `pixi run sim-test`, and on the web build `node sim/test-page.js`. They run neither the
+firmware's controller tests on the simulator nor the comparison of the builds.
 
 ## Use it from Python
 

@@ -69,6 +69,8 @@ def main():
     a = ap.parse_args()
     obj = OUT / a.target
     obj.mkdir(parents=True, exist_ok=True)
+    out = OUT / {'native': 'arena-sim', 'asan': 'arena-sim-asan', 'web': 'arena-sim-wasm.js'}[a.target]
+    out.unlink(missing_ok=True)             # a build that fails leaves no older program to test
     src = [ROOT / 'src' / f'{f}.cpp' for f in FILES] + [ROOT / 'sim/arena_sim.cpp', ROOT / 'sim/world.cpp']
     for i, p in enumerate(src):
         if p.stem in PATCHES:
@@ -93,7 +95,6 @@ def main():
     bad = [r.stderr for _, r in res if r.returncode]
     if bad:
         sys.exit('\n'.join(bad))
-    out = OUT / ({'native': 'arena-sim', 'asan': 'arena-sim-asan', 'web': 'arena-sim-wasm.js'}[a.target])
     link = [cxx, '-O2', *extra, *[str(o) for o, _ in res], '-o', str(out)] + (WEB if a.target == 'web' else [])
     r = subprocess.run(link, capture_output=True, text=True)
     if r.returncode:

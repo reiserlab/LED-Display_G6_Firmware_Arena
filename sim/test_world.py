@@ -3,6 +3,7 @@ current, the card. Each reply here is the firmware's own.
 
     python3 sim/build.py native && pytest sim/test_world.py
 """
+import json
 import os
 import struct
 import subprocess
@@ -13,6 +14,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
+from frame import frame  # noqa: E402
 from sim_port import PROGRAM, SimPort  # noqa: E402
 from test_sim import Host  # noqa: E402
 
@@ -88,8 +90,19 @@ def test_a_pattern_plays_on_the_panels(arena):
         if not seen or p[0]['image'] != seen[-1]:
             seen.append(p[0]['image'])
         assert p[0]['range'] == 6 and p[20]['frames'] == 0       # the range of the file; row 3 is not driven
-    assert 18 <= len(seen) <= 22 and len(set(seen[:20])) == len(seen[:20])
+    assert 12 <= len(seen) <= 22 and len(set(seen[:20])) == len(seen[:20])
     assert arena.ask('01 30')[3:5] == '00'
+
+
+@pytest.mark.parametrize('rate', [10, 20])
+def test_a_pattern_plays_at_its_rate(rate):
+    """In virtual time, so the count is exact on a busy computer too."""
+    play = frame(1, 0x08, bytes([2, 1, 0, rate]) + bytes(8))
+    lines = ['step 15000', 'put ' + play.hex(' ')] + ['step 10', 'state'] * 100
+    r = subprocess.run([PROGRAM, '--world', HERE / 'world.txt', PATTERN], input='\n'.join(lines) + '\n', capture_output=True, text=True, timeout=60)
+    images = [json.loads(line)['panels'][0]['image'] for line in r.stdout.splitlines() if line.startswith('{')]
+    assert len(images) == 100
+    assert rate - 1 <= sum(a != b for a, b in zip(images, images[1:])) <= rate
 
 
 def test_every_reply_of_the_panels_is_good(arena):

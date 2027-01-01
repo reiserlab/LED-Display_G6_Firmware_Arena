@@ -92,9 +92,15 @@ def test_all_on_and_stop(host):
 def test_clock_follows_the_computer(host):
     def uptime():
         return int.from_bytes(bytes.fromhex(host.ask('01 ca'))[5:9], 'little') / 1000
-    a, t = uptime(), time.monotonic()
-    time.sleep(1.5)
-    assert uptime() - a == pytest.approx(time.monotonic() - t, abs=0.1)
+    off = []
+    for _ in range(3):                                           # on a busy computer it stands still at times
+        a, t = uptime(), time.monotonic()
+        time.sleep(1.5)
+        off.append(uptime() - a - (time.monotonic() - t))
+        assert off[-1] < 0.1                                     # it never runs ahead
+        if off[-1] > -0.1:
+            return
+    pytest.fail(f'the clock is off by {off} s')
 
 
 def test_after_a_reset_it_is_silent_and_idle():

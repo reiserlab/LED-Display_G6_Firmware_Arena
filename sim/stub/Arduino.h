@@ -8,7 +8,17 @@
 #include <math.h>
 #include <stdarg.h>
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <deque>
 #include <functional>
+#include <map>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
+// Every system header that src/ or sim/ uses before the #undef lines of arena_sim.cpp and world.cpp is
+// listed above: the macros at the end of this file would break those of Linux, which use __asm__.
 using std::min; using std::max;
 typedef bool boolean; typedef uint8_t byte;
 #define HIGH 1
@@ -50,7 +60,6 @@ struct Print { virtual ~Print()=default; virtual size_t write(uint8_t){return 1;
  template<class T> size_t println(T v){return print(v)+println();} template<class T> size_t println(T v,int){return print(v)+println();} size_t println(){return print("\r\n");}
  int printf(const char*f,...){char b[512];va_list a;va_start(a,f);int n=vsnprintf(b,sizeof b,f,a);va_end(a);print(b);return n;} };
 struct Stream: Print { virtual int available(){return 0;} virtual int read(){return -1;} virtual int peek(){return -1;} size_t readBytes(char*,size_t){return 0;} size_t readBytes(uint8_t*,size_t){return 0;} void setTimeout(unsigned){} void flush(){} int availableForWrite(){return 4096;} };
-#include <deque>
 // Live mode (arena_sim.cpp): takes in what the host sent; room left for replies.
 void simUsbPoll(); int simUsbRoom();
 struct usb_serial_class: Stream { std::deque<uint8_t> rx, tx; int available()override{if(rx.empty())simUsbPoll();return rx.size();} int availableForWrite(){return simUsbRoom();} int read()override{if(rx.empty())return -1;int c=rx.front();rx.pop_front();return c;} size_t readBytes(char*b,size_t n){size_t i=0;for(;i<n&&rx.size();i++)b[i]=read();return i;} size_t readBytes(uint8_t*b,size_t n){return readBytes((char*)b,n);} size_t write(uint8_t c)override{tx.push_back(c);return 1;} size_t write(const uint8_t*p,size_t n)override{for(size_t i=0;i<n;i++)tx.push_back(p[i]);return n;} void begin(long){} operator bool(){return true;} bool dtr(){return true;} void send_now(){} };

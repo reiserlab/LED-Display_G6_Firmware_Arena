@@ -3,12 +3,16 @@
 #   host    the command check (firmware opcodes and feature bits against
 #           tests/commands.py) and the tests that need no controller
 #   build   the firmware for the two boards (platformio.ini)
+#   sim     the simulated controller (sim/, LAB-399), built from src/, and its tests
+#   sim_web the same simulator as WebAssembly, and the tests of its page file
 #
 # Nothing here talks to hardware. The same steps run on a desk:
 #   pixi run check-commands
 #   pixi run test-host
 #   pixi run build-10-10-v2   (and build-10-14)
-# tests/test_build_matrix.py pins the board list below against platformio.ini.
+#   pixi run sim-build        (needs clang++), then  pixi run sim-test
+# sim/README.md has the two commands of sim_web, which need Emscripten.
+# tests/test_build_matrix.py pins the jobs and commands below.
 #
 # The built .hex files are not kept: a pull request is built at GitHub's merge
 # commit, which is in no branch, so its build record would name a commit nobody
@@ -73,3 +77,33 @@ jobs:
           key: platformio-${{ runner.os }}-${{ hashFiles('platformio.ini', 'scripts/patch_usb_strings.py') }}
       - name: Build
         run: pixi run build-${{ matrix.board }}
+
+  sim:
+    name: Simulator and its tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: prefix-dev/setup-pixi@v0.11.4
+        with:
+          pixi-version: v0.83.0
+          locked: true
+          cache: true
+      # clang++ comes with GitHub's Ubuntu image.
+      - name: Build
+        run: pixi run sim-build
+      - name: Tests
+        run: pixi run sim-test
+
+  sim_web:
+    name: Simulator for web pages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Emscripten with its Python and Node. The version the simulator was tried with.
+    container: emscripten/emsdk:7.0.5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: python3 sim/build.py web --emcc em++
+      - name: Tests
+        run: node sim/test-page.js

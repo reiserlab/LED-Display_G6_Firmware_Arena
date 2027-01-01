@@ -1735,13 +1735,14 @@ On any SD/CRC/parameter fault the controller shows a **"CE / NN" error glyph** o
 
 ## Checks without a controller (CI)
 
-Three checks need no controller and open no serial port. `.github/workflows/ci.yml`
+Four checks need no controller and never open its serial port. `.github/workflows/ci.yml`
 runs them on every pull request and on every push to `main`:
 
 ```sh
 pixi run check-commands   # the firmware's opcodes and feature bits against tests/commands.py
 pixi run test-host        # every test of tests/ that needs no controller
 pixi run build-10-10-v2   # the two builds (also build-10-14)
+pixi run sim-build && pixi run sim-test   # the simulated controller, built from src/ (Mac or Linux, needs clang++)
 ```
 
 - **Command check** (`scripts/check_commands.py`): every opcode of `src/commands.h` and
@@ -1757,6 +1758,10 @@ pixi run build-10-10-v2   # the two builds (also build-10-14)
   program started by a test inherits), so the tests and bench tools that use them cannot
   open a controller's port even with an arena attached. A `--transport` given after the
   flag does not undo it. A script that opens a serial port by other means is not covered.
+- **Simulated controller** ([`sim/`](sim/README.md)): it is compiled from `src/`, so a change there
+  can stop its build or change its replies. Then the simulator needs the change too. CI also
+  builds it for web pages (WebAssembly) and runs `sim/test-page.js`. A pass is no proof for a
+  controller: `sim/README.md` lists what the simulator cannot show.
 
 ## Hardware-in-the-loop tests
 

@@ -13,9 +13,12 @@
 #include "IspController.h"
 #include "PanelTail.h"
 #include "constants.h"
-#undef volatile
+#undef volatile   // as in arena_sim.cpp
+#undef __asm__
+#undef asm
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <sstream>
 #include <vector>
