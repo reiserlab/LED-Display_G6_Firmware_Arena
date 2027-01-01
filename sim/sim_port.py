@@ -17,6 +17,10 @@ A setting can change while it runs, and the state of the panels can be read:
     with sim as port:
         sim.set('panel 7 absent')
         sim.state()['panels'][0]['light']
+
+The port has a name of its own, a link to the software port. After a restart (0x01, the watchdog, the setting
+"power-cycle") the software port is another one behind the same name; for 0.3 s there is none. With "--cold" the
+port comes as USB does after power-on, 0.3 s after it, and the controller is silent until its start-up is over.
 """
 import json
 import select
@@ -28,7 +32,7 @@ from pathlib import Path
 PROGRAM = Path(__file__).resolve().parent / 'build' / 'arena-sim'
 START_S = 20
 ANSWER_S = 10
-# macOS: the command may not open USB serial ports (the simulator's own is /dev/ttysNNN).
+# macOS: the command may not open USB serial ports (the simulator's own is a link to /dev/ttysNNN).
 NO_REAL_PORT = r'(version 1)(allow default)(deny file-read* file-write* (regex #"^/dev/(cu|tty)\..*"))'
 
 
@@ -44,14 +48,27 @@ class SimPort:
         if not port:
             self.__exit__()
             raise RuntimeError('the simulator did not start')
+        self._port = Path(port)
         return port
+
+    def _kill(self):
+        self._p.kill()
+        self._p.wait()
+        self._clean()
+
+    def _clean(self):
+        port = getattr(self, '_port', None)                  # a program that was killed leaves its link
+        if port and port.is_symlink():
+            port.unlink()
+        if port and port.parent.is_dir() and not any(port.parent.iterdir()):
+            port.parent.rmdir()
 
     def _tell(self, line):
         with self._lock:
             self._p.stdin.write(line.replace('\n', ' ') + '\n')
             self._p.stdin.flush()
             if not select.select([self._p.stdout], [], [], ANSWER_S)[0]:
-                self._p.kill()                               # a late answer would be taken for the next one
+                self._kill()                                 # a late answer would be taken for the next one
                 raise RuntimeError('the simulator does not answer')
             return self._p.stdout.readline().strip()
 
@@ -70,10 +87,10 @@ class SimPort:
         try:
             self._p.wait(5)
         except subprocess.TimeoutExpired:
-            self._p.kill()
-            self._p.wait()
+            self._kill()
         self._p.stdout.close()
         if self._p.returncode:
+            self._clean()
             raise RuntimeError(f'the simulator failed (exit {self._p.returncode})')
 
 

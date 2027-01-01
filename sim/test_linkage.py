@@ -19,7 +19,8 @@ def test_the_simulator_was_compared_with_this_firmware():
 def test_a_change_is_noticed():
     now = linkage.firmware_now()
     sources = {f'src/{p.name}' for p in (ROOT / 'src').glob('*.cpp')}
-    assert 'src/Health.cpp changed' in linkage.firmware_problems(NOTE, {**now, 'src/Health.cpp': '0'})[0]
+    for f in linkage.BY_HAND:
+        assert [x.split()[:2] for x in linkage.firmware_problems(NOTE, {**now, f: '0'})] == [[f, 'changed.']]
     assert 'src/New.cpp: new' in linkage.firmware_problems(NOTE, now, sources | {'src/New.cpp'})[0]
     assert 'src/Metronome.cpp: gone' in linkage.firmware_problems(NOTE, now, sources - {'src/Metronome.cpp'})[0]
     panel = NOTE['panel']['files']

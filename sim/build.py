@@ -7,8 +7,8 @@
 
     python3 sim/build.py asan            -> sim/build/arena-sim-asan (finds memory errors)
 
-No firmware file is edited. Two files use fixed addresses of the Teensy's memory, so the
-build compiles copies of them with six expressions replaced (PATCHES), and stops if one
+No firmware file is edited. Three files use fixed addresses of the Teensy's memory, so the
+build compiles copies of them with a few expressions replaced (PATCHES), and stops if one
 of the expressions is no longer there.
 """
 import argparse, configparser, contextlib, hashlib, io, json, os, runpy, shutil, subprocess, sys
@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'sim' / 'build'
 FILES = ('main CommandProcessor SdManager Telemetry ArenaRows ErrorGlyph SerialManager FileUpload PanelReply '
-         'PanelInventory PanelIdentity SpiManager IspController AinSampler LedScan DioPair Metronome PowerInput').split()
+         'PanelInventory PanelIdentity SpiManager IspController AinSampler LedScan DioPair Metronome PowerInput Health').split()
 # The board and the parts of the firmware come from platformio.ini, as in a real build.
 _ini = configparser.ConfigParser(interpolation=None)
 _ini.read(ROOT / 'platformio.ini')
@@ -26,22 +26,30 @@ FLAGS = '-std=gnu++17 -O2 -w -DARDUINO_TEENSY41 -D__IMXRT1062__'.split() + _ini[
 # The firmware reads the interrupt mask with an ARM instruction that is removed here, which
 # leaves that variable unset. Without this flag the optimizer turns the use of it into a trap.
 FLAGS.append('-ftrivial-auto-var-init=zero')
-# Two files use fixed addresses of the Teensy's memory: file -> [(text, replacement)].
+# Three files use fixed addresses of the Teensy's memory: file -> [(text, replacement)]. simRam() is that memory.
 PATCHES = {
     'Telemetry': [
-        ('RingHeader *const hdr  = reinterpret_cast<RingHeader *>(kRingBase);',
-         'alignas(32) static uint8_t sim_ring[kRingSize];\nRingHeader *const hdr  = reinterpret_cast<RingHeader *>(sim_ring);'),
-        ('reinterpret_cast<uint8_t *>(kRingBase + kHeaderSize)', 'sim_ring + kHeaderSize'),
+        ('reinterpret_cast<RingHeader *>(kRingBase)', 'reinterpret_cast<RingHeader *>(simRam(kRingBase))'),
+        ('reinterpret_cast<uint8_t *>(kRingBase + kHeaderSize)', 'simRam(kRingBase + kHeaderSize)'),
         ('(uint32_t)__brkval', '(uint32_t)(uintptr_t)__brkval'),
     ],
     'CommandProcessor': [
         ('static bool runsDuringUpload(', 'bool runsDuringUpload('),   # sim_command() asks it too
-        # no crash is recorded
-        ('memcpy(payload, reinterpret_cast<const void *>(Health::crashreport_addr), sizeof(payload));',
-         'memset(payload, 0, sizeof(payload));'),
-        # The reset command ends in an endless loop until the chip restarts.
-        ('__asm__ volatile("dsb" ::: "memory");\n      for (;;) {}',
-         '{ extern bool sim_was_reset; sim_was_reset = true; return; }'),
+        ('reinterpret_cast<const void *>(Health::crashreport_addr)', 'simRam(Health::crashreport_addr)'),
+    ],
+    'Health': [
+        ('reinterpret_cast<volatile Breadcrumb *>(0x2027FF40)', 'reinterpret_cast<volatile Breadcrumb *>(simRam(0x2027FF40))'),
+        ('reinterpret_cast<volatile IsrRecord *>(0x2027FEC0)', 'reinterpret_cast<volatile IsrRecord *>(simRam(0x2027FEC0))'),
+        ('reinterpret_cast<volatile uint32_t *>(0x2027FF20)', 'reinterpret_cast<volatile uint32_t *>(simRam(0x2027FF20))'),
+        ('reinterpret_cast<uint32_t *>(crashreport_addr)', 'reinterpret_cast<uint32_t *>(simRam(crashreport_addr))'),
+        # The interrupt of the watchdog: an endless loop until the reset, and a few ARM instructions that find
+        # the address where the program hung. There is none here: it reads 51515151.
+        ('sizeof(IsrRecord) - 32);  // lines 1-2: counts\n  for (;;) {}', 'sizeof(IsrRecord) - 32);'),
+        ('__attribute__((naked)) void rtwdogISR() {\n  asm volatile("mrs r0, msp\\n\\tmov r1, lr\\n\\tb health_rtwdog_isr_c");',
+         'void rtwdogISR() {\n  uint32_t frame[8] = {0, 0, 0, 0, 0, 0x51515151, 0x51515151, 0};\n  health_rtwdog_isr_c(frame, 0xFFFFFFF9);'),
+        # arena_sim.cpp puts itself before these two (log, refused Stop), and has its own CPU load.
+        ('void loopTick() {', 'void firmwareLoopTick() {'),
+        ('void loadMark(uint8_t section) {', 'void firmwareLoadMark(uint8_t section) {'),
     ],
 }
 
@@ -107,6 +115,8 @@ def main():
             src[i].write_text(text)
     cxx = a.emcc if a.target == 'web' else 'clang++'
     extra = ['-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all'] if a.target == 'asan' else []
+    if a.target == 'web':
+        extra = ['-fwasm-exceptions']                # a reset is thrown through the firmware
     FLAGS.extend(version_flags())
     inc = [f'-I{ROOT}/sim/stub', f'-I{ROOT}/src']
 
