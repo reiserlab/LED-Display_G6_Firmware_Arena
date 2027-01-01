@@ -6,22 +6,27 @@
   },
   "panel": {
     "repository": "reiserlab/LED-Display_G6_Firmware_Panel",
-    "commit": "8f898548f1e9864f3b328c1b0a191005c360c55e",
+    "commit": "7950e1ab2fc323273bd475591e005e9bb5c8686c",
     "files": {
-      "panel/src/bank_logic.h": "1a9aef5cd408ba2985fa96268c8a602fec01ad30",
-      "panel/src/bank_store.cpp": "7fd4c257ba71eec032ccd05c6b518ae6f363ef15",
-      "panel/src/bank_store_logic.h": "f782061459b1a23ddf36291c850160c4e50281e9",
+      "panel/src/bank_logic.h": "1bef145346082e7d8c8363db60c4ab89c9daa3e4",
+      "panel/src/bank_store.cpp": "744e8e1dd0d8d1db6961681921f1cb67e767fd21",
+      "panel/src/bank_store_logic.h": "380c85f661649683445ff434af16f6cb1c1ce177",
       "panel/src/constants.cpp": "b71c77ee52dd1a9731a3da55e638576e05348eec",
       "panel/src/diag.cpp": "fc8e18ce16282e4dcc5b99df511fd12a9c897721",
       "panel/src/diag_logic.h": "ef6d205944beb078d5c55f20bdae6dd8d5c06d5b",
+      "panel/src/display.cpp": "9600ab003667481a57994b3b1602f2754ddf10d3",
       "panel/src/isp.cpp": "cee61726eb9b04c6768790f62131e93044bf73b0",
       "panel/src/isp_logic.h": "d6eb4de05d1a0bb243c6d7a4123ac0915fe61bc6",
       "panel/src/message.cpp": "b96f99f1da0d4a4497e6f07cba9857f60a0cabc2",
-      "panel/src/messenger.cpp": "3b710ae59b6b9cfca45dedda14ab9b1d36e164b5",
+      "panel/src/messenger.cpp": "434a439e5cd40237ad95a1cf1e4e73ff2ff567e1",
       "panel/src/panel_spi_custom.cpp": "cc49aeafe24bd1b38b8185b13200d9341e962790",
+      "panel/src/panel_types.h": "da6b4c48ef9f1d6a3f47c43eefb51b7758005921",
+      "panel/src/pattern.cpp": "149cf06ee6fab548d43bfda4c20ba48025011cea",
       "panel/src/protocol.cpp": "9e99c057bcc897e6a170d04ed511907b7d89a35e",
       "panel/src/protocol.h": "1af34295ce02a24146d1e4cab3264d984ac44711",
       "panel/src/reply_tail_logic.h": "5192c014aef5990c698285f68d111b552e17e10a",
+      "panel/src/scan_config.h": "2fb10ca49502a5dcba8b84c71e06f61dbd131d60",
+      "panel/src/scan_logic.h": "53ab87941b9aba6bd92971246da16debaf18219d",
       "panel/src/single_led_logic.h": "b8f1759616b392a8015a05e2ef7cbd4269e94b2c"
     }
   }

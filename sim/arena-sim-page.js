@@ -24,6 +24,11 @@
  *
  * `ctl.state`, `ctl.panels` and `ctl.supplyLevelMa()` are read from the firmware (by its own
  * queries) and from the panel model when they are asked for; nothing is kept twice.
+ * A reset (the command 0x01, `ctl.setting('power-cycle')`, or `busy` for more than 2 s, which brings the watchdog)
+ * restarts the controller as on the board: nothing is answered until its start-up is over, about 4 s later. The port of
+ * a page is lost, as over USB, and is back after 0.3 s (installFakeSerial). `ctl.onUsb(there)` tells it to others.
+ * The option `coldStart` hands the controller out at power-on, at the moment when its USB port appears.
+ *
  * `state.inject` makes faults: at the panels where the panel model has them, else at the
  * Stop behind the parser, or on the reply (WIRE below).
  */
@@ -90,6 +95,23 @@
         throw new Error('not one command in the short layout (length, opcode, arguments): ' + Array.from(b.slice(0, 12), (x) => x.toString(16)).join(' '));
     }
 
+    /**
+     * For a restart of the simulator `m`, made before anything is set in it: the function that is returned starts the
+     * program again from the memory as it is now, with what a reset keeps (keep() in arena_sim.cpp).
+     */
+    function restarter(m) {
+        const first = m.HEAPU8.slice();
+        return () => {
+            const size = m._sim_leave(), from = m._sim_leave_bytes(), kept = m.HEAPU8.slice(from, from + size);
+            m.HEAPU8.set(first);
+            m.HEAPU8.fill(0, first.length); // the memory may have grown, and stays so
+            const at = m._malloc(size);
+            m.HEAPU8.set(kept, at);
+            m._sim_resume(at, size);
+            m._free(at);
+        };
+    }
+
     /** The options of the older simulator (and of the bring-up's sim_server.js) as settings. */
     function settingsOf(o) {
         // `world`: the text of a settings file (world.txt). It alone says what is connected, and nothing is calibrated;
@@ -104,7 +126,7 @@
         const lines = [], commands = [], untranslated = [];
         const rows = o.rows || 2, n = rows * (o.cols || 10);
         lines.push(`rows ${rows}`, `panel 1-${n} present`, 'reference 0b0b0005', `supply 180 60 ${4200 / n}`, 'led 2', 'noise 3');
-        if (!o.uniform) lines.push(`panel ${n / 2 + 1}-${n} firmware 0a11ce04 windows 3200,4500,10200,29900`);
+        if (!o.uniform) lines.push(`panel ${n / 2 + 1}-${n} firmware 0a11ce04 type 204`);
         for (let p = 1; p <= n; p++) lines.push(`panel ${p} temp ${31 + (p % 7) * 0.6}`);
         for (const p of o.absent || []) if (p <= n) lines.push(`panel ${p} absent`);
         const kit = o.kit === 'plain', calibrated = o.calibrated === undefined ? o.cal !== 'none' : o.calibrated;
@@ -140,7 +162,12 @@
         const o = opts || {};
         const now = o.now || (() => performance.now());
         const set = settingsOf(o);
-        const ctl = { patterns: o.patterns || [], untranslated: set.untranslated, m: null, onData: null };
+        // Analog Out and the PWM are off after a start with power-on; the calibration is stored.
+        if (o.coldStart) {
+            set.commands = set.commands.filter((c) => c === 'calibrate');
+            for (const k of ['aoStartMv', 'aoMode', 'pwmPeriodUs']) if (o[k]) set.untranslated.push(k);
+        }
+        const ctl = { patterns: o.patterns || [], untranslated: set.untranslated, m: null, onData: null, onUsb: null };
         let m, buf, start, from = 0; // real ms and virtual us at which the two clocks were set equal
         let pending = []; // commands the firmware accepted, with no reply yet: {number, cmd, body}
         let part = new Uint8Array(0); // the start of a reply: a large one leaves the controller in pieces
@@ -158,17 +185,46 @@
         }
         function step(us) {
             m._sim_step(us); // a pass of the main loop may end a little later
+            if (m._sim_restart_due()) restarted();
         }
+        const pageUs = () => from + (now() - start) * 1000; // the page's clock, as the controller counts
+        let restart, readyAt = 0; // until then the start-up runs: nothing is answered
+        let usb = true, restarts = 0;
+        const starting = () => pageUs() < readyAt;
+        function restarted() {
+            collect(); // what it sent before the reset
+            send(part);
+            part = new Uint8Array(0);
+            pending = [];
+            restart();
+            restarts++;
+            buf = m._malloc(SPACE);
+            readyAt = m._sim_us(); // the start-up ran at once: now the page's clock has to get there
+            if (pageUs() < m._sim_boot_us()) start = now() - (m._sim_boot_us() - from) / 1000; // it was reset while it started
+            late = 0;
+            seen.pattern = 0;
+            if (!usb) return; // it was gone already
+            usb = false;
+            tellUsb(false);
+        }
+        function checkUsb() {
+            if (usb || pageUs() < m._sim_usb_us()) return;
+            usb = true;
+            tellUsb(true);
+        }
+        let told = true; // what the page knows: it changes with the event, so the two never contradict each other
+        const tellUsb = (there) => outbox.push(() => { told = there; if (ctl.onUsb) ctl.onUsb(there); });
+        ctl.usb = () => told;
         // The page may write from inside its onData: the replies go out in their order, after the
         // bookkeeping of all of them. What such a write brings comes with the next run(), so that a
         // page that answers every reply with a command does not hold up its own event loop.
-        const outbox = [];
+        const outbox = []; // bytes, and functions that tell what happened between them
         let sending = false;
         const send = (bytes) => { if (bytes.length) outbox.push(bytes); };
         function deliver() {
             if (sending) return;
             sending = true;
-            try { for (let n = outbox.length; n > 0; n--) { const b = outbox.shift(); if (ctl.onData) ctl.onData(b); } } finally { sending = false; }
+            try { for (let n = outbox.length; n > 0; n--) { const b = outbox.shift(); if (typeof b === 'function') b(); else if (ctl.onData) ctl.onData(b); } } finally { sending = false; }
         }
         function read(from) {
             const parts = [];
@@ -204,7 +260,6 @@
                 wireOut(f, request);
             }
             const quiet = m._sim_quiet();
-            if (quiet === 3) pending = []; // a reset: no more replies
             if (quiet) { send(part); part = new Uint8Array(0); } // no rest comes: the reply was dropped
         }
         function take() { collect(); deliver(); }
@@ -214,6 +269,7 @@
             if (behind > 200) { start += behind - 200; behind = 200; }
             if (behind > 0) step(behind * 1000);
             collect();
+            checkUsb();
         }
         function run() { catchUp(); deliver(); }
         function write(bytes) {
@@ -226,11 +282,13 @@
             const { cmd, body } = fromOld(Uint8Array.from(request));
             run();
             const began = m._sim_us();
-            while (m._sim_busy()) { step(100); take(); }
-            from += m._sim_us() - began; // the page's clock did not move: it must not wait for this time later
-            for (let i = 0; i < 20000 && !m._sim_quiet(); i++) { step(100); take(); } // the whole frames that the page wrote come first
+            while (m._sim_busy() && !starting()) { step(100); take(); } // longer than 2 s: the watchdog restarts it
+            if (!starting()) from += m._sim_us() - began; // the page's clock did not move: it must not wait for this time later
+            for (let i = 0; i < 20000 && !m._sim_quiet() && !starting(); i++) { step(100); take(); } // the whole frames that the page wrote come first
+            if (starting()) return new Uint8Array(0); // also when one of those was a reset
             if (!m._sim_quiet()) throw new Error('handle(): the commands written before are not done');
             const reply = command(cmd, body);
+            if (m._sim_restart_due()) { restarted(); deliver(); }
             if (!reply.length || onReply(cmd, body, reply) === null) return new Uint8Array(0);
             return Uint8Array.from([(reply.length + 1) & 255, reply[0], cmd, ...reply.subarray(1)]);
         }
@@ -245,8 +303,9 @@
         function ask(cmd, ...args) {
             const before = m.HEAPU8.slice();
             try {
+                m._sim_hold_watchdog();
                 const reply = command(cmd, args);
-                if (!reply.length) throw new Error('the controller answers no query (it was reset)');
+                if (!reply.length) throw new Error('the controller answers no query');
                 return reply[0] === 0 ? reply.slice(1) : new Uint8Array(0);
             } finally { m.HEAPU8.set(before); }
         }
@@ -289,17 +348,19 @@
             if (delay === null) return;
             const out = encodeFrame(f.number, f.cmd, f.body); // the same bytes when nothing was changed
             if (!delay) { send(out); return; }
-            const to = ctl.onData; // a connection opened in between does not get it
+            const to = ctl.onData, run_ = restarts; // a connection opened in between does not get it
             late++;
-            setTimeout(() => { late--; if (to && to === ctl.onData) { send(out); deliver(); } }, delay);
+            setTimeout(() => { if (run_ !== restarts) return; late--; if (to && to === ctl.onData) { send(out); deliver(); } }, delay);
         }
         let late = 0; // replies that a fault holds back
         ctl.write = (data) => {
             catchUp(); // first the time that has passed: the command arrives now, not earlier; the page gets no reply
                        // before its command is in, else a write from its onData would overtake this one
-            write(Uint8Array.from(data));
-            if (!m._sim_busy()) step(100); // many small writes must not end the setting `busy` sooner
+            const there = usb;
+            if (there) write(Uint8Array.from(data));
+            if (!m._sim_busy() && !starting()) step(100); // many small writes must not end the setting `busy` sooner
             take();
+            return there; // false: there was no port, and the bytes are lost
         };
         /** True when every command has its reply, no unfinished input waits, and the two clocks agree.
          *  `ended`: no more input comes, so the start of a frame does not count. */
@@ -338,7 +399,7 @@
         ctl.handle = handle;
         ctl.run = run;
         ctl.room = () => { run(); return m._sim_room(); }; // bytes that it takes now
-        ctl.setting = (line) => { catchUp(); setting(line); deliver(); }; // from now on, and before the page can write again
+        ctl.setting = (line) => { catchUp(); setting(line); if (m._sim_restart_due()) restarted(); deliver(); }; // from now on, and before the page can write again
 
         // A command of the start-up: the options are not met when the firmware refuses it.
         function must(request) {
@@ -359,6 +420,7 @@
         }
         ctl.ready = (createSim || root.createArenaSim)().then((module) => {
             m = ctl.m = module;
+            restart = restarter(m);
             buf = m._malloc(SPACE);
             for (const line of set.lines) setting(line);
             for (const p of ctl.patterns) {
@@ -370,6 +432,7 @@
             }
             m._sim_begin();
             if (before.some((n) => n)) setStops(...before);
+            if (o.coldStart && !set.commands.length) { coldFrom(0); return; }
             m._sim_step(HEAD_START_MS * 1000);
             start = now();
             from = m._sim_us();
@@ -378,7 +441,20 @@
             seen.log.length = 0; // the options are no requests of the page
             start = now();
             from = m._sim_us();
+            if (!o.coldStart) return;
+            setting('power-cycle'); // it had to run before, to store the calibration
+            restarted();
+            outbox.length = 0; // nobody saw that
+            usb = true;
+            coldFrom(from);
         });
+        // The page's clock begins when the USB port appears; the start-up, which ran at once, ends later.
+        function coldFrom(us) {
+            from = us;
+            start = now() - (m._sim_usb_us() - us) / 1000;
+            readyAt = m._sim_us();
+            take(); // starts the log
+        }
         return ctl;
     }
 
@@ -393,36 +469,84 @@
         async function usbWrite(b, mine, signal) {
             for (let at = 0; at < b.length; ) {
                 if (signal && signal.aborted) throw signal.reason;
-                if (mine !== opened) throw new DOMException('the port was closed', 'NetworkError');
+                if (mine !== opened) throw gone();
                 const n = Math.min(ctl.room(), b.length - at);
-                if (n) { ctl.write(b.subarray(at, at + n)); at += n; continue; }
+                if (n) { if (!ctl.write(b.subarray(at, at + n))) throw new DOMException(LOST, 'NetworkError'); at += n; continue; }
                 await new Promise((go) => setTimeout(go, 2));
             }
         }
+        // As Chrome: after a reset the page reads what came before it, then read() and write() fail, and the port is closed.
+        // `disconnect` and `connect` go to who listens at the port and at navigator.serial.
+        const LOST = 'The device has been lost.';
+        const lostStreams = new WeakSet();
+        let lost = false, source = null, sink = null; // the two streams of the open port
+        const gone = () => new DOMException(lost ? LOST : 'the port was closed', 'NetworkError');
+        const listeners = () => {
+            const all = { connect: new Set(), disconnect: new Set() };
+            return {
+                addEventListener(type, f) { if (all[type]) all[type].add(f); },
+                removeEventListener(type, f) { if (all[type]) all[type].delete(f); },
+                tell(event) {
+                    for (const f of [this['on' + event.type], ...all[event.type]]) {
+                        // A listener that fails keeps the others and the controller going.
+                        try { if (f) (f.handleEvent || f).call(f.handleEvent ? f : this, event); } catch (e) { setTimeout(() => { throw e; }); }
+                    }
+                }
+            };
+        };
+        ctl.onUsb = (there) => {
+            lost = !there;
+            if (lost && isOpen) {
+                isOpen = false;
+                opened++;
+                ctl.onData = null;
+                end = () => {};
+                if (source && source.desiredSize > 0) source.error(gone()); else if (source) lostStreams.add(source); // after the last read: pull()
+                if (sink) sink.error(gone());
+                port.readable = port.writable = null;
+            }
+            const event = { type: there ? 'connect' : 'disconnect', target: port };
+            port.tell(event);
+            serial.tell(event);
+        };
         const port = {
+            ...listeners(),
+            get connected() { return ctl.usb(); },
             readable: null,
             writable: null,
             getInfo: () => ({ usbVendorId: 0x16c0, usbProductId: 0x0483 }),
             async open() {
                 if (isOpen) throw new DOMException('The port is already open.', 'InvalidStateError'); // or an open() is under way
                 isOpen = true;
+                source = sink = null;
                 const mine = ++opened;
                 try { await ctl.ready; } catch (e) { isOpen = false; throw e; }
+                if (mine === opened && !ctl.usb()) isOpen = false;
+                if (!ctl.usb()) throw new DOMException('Failed to open serial port.', 'NetworkError');
                 if (mine !== opened) throw new DOMException('the port was closed', 'AbortError');
                 port.readable = new ReadableStream({
-                    start(c) { ctl.onData = (b) => c.enqueue(b); end = () => c.close(); },
+                    start(c) { source = c; ctl.onData = (b) => c.enqueue(b); end = () => c.close(); },
+                    pull(c) { if (lostStreams.has(c)) c.error(new DOMException(LOST, 'NetworkError')); },
                     cancel() { if (mine === opened) { ctl.onData = null; end = () => {}; } } // replies that were not read keep an old stream alive
                 });
                 // The bytes are taken when the write has its turn, as in Chrome: until then the page leaves its buffer alone.
-                port.writable = new WritableStream({ write: (b, c) => usbWrite(ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength).slice() : new Uint8Array(b).slice(), mine, c.signal) });
+                port.writable = new WritableStream({ start(c) { sink = c; }, write: (b, c) => usbWrite(ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength).slice() : new Uint8Array(b).slice(), mine, c.signal) });
             },
             async close() { isOpen = false; opened++; ctl.onData = null; end(); end = () => {}; port.readable = port.writable = null; }
         };
-        const serial = { simulated: true, requestPort: async () => port, getPorts: async () => [port], addEventListener() {}, removeEventListener() {} };
+        const serial = {
+            ...listeners(),
+            simulated: true,
+            async requestPort() {
+                if (!ctl.usb()) throw new DOMException('No port selected by the user.', 'NotFoundError');
+                return port;
+            },
+            getPorts: async () => (ctl.usb() ? [port] : [])
+        };
         Object.defineProperty(navigator, 'serial', { value: serial, configurable: true });
         return serial;
     }
-    if (typeof module !== 'undefined' && module.exports) module.exports = { createController, installFakeSerial, encodeFrame, frameAt };
+    if (typeof module !== 'undefined' && module.exports) module.exports = { createController, installFakeSerial, encodeFrame, frameAt, restarter };
     // The page's own test patterns come from its older simulator file.
     else root.G6StudioSim = Object.assign({}, root.G6StudioSim, { createController, installFakeSerial });
 })(typeof window !== 'undefined' ? window : globalThis);

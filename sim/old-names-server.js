@@ -35,12 +35,15 @@ const ctl = createController({ ...o, patterns, calibrated: !!o.cal }, require('.
 if (ctl.untranslated.length) process.stderr.write('not simulated: ' + ctl.untranslated.join(', ') + '\n');
 const early = [];
 process.stdin.on('data', (b) => (ctl.m && ctl.onData ? ctl.write(b) : early.push(b)));
-let last = Date.now(); // of the last bytes in or out
+let last = Date.now(), ending = false; // last: of the last bytes in or out
 process.stdin.on('end', () => {
     const ended = Date.now(); // the replies under way come first
     setInterval(() => {
         const quiet = Date.now() - Math.max(last, ended);
-        if (ctl.m && ctl.onData && ctl.idle(true) ? quiet > 50 : quiet > 5000) process.stdout.end(() => process.exit(ctl.m && ctl.idle(true) ? 0 : 1));
+        const idle = !!(ctl.m && ctl.onData && ctl.idle(true));
+        if (ending || !(idle ? quiet > 50 : quiet > 15000)) return; // 15 s: a start-up after a reset, and its scan
+        ending = true;
+        process.stdout.end(() => process.exit(idle ? 0 : 1));
     }, 20);
 });
 ctl.ready.then(() => {

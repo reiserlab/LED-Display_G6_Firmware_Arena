@@ -25,8 +25,12 @@ class Host:
     request = 0
 
     def __init__(self, port):
-        assert port.startswith('/dev/ttys') or port.startswith('/dev/pts/')
-        self.fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        self.port = port
+        self.open()
+
+    def open(self):
+        assert os.path.realpath(self.port).startswith(('/dev/ttys', '/dev/pts/'))
+        self.fd = os.open(self.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
 
     def ask(self, text, wait=2.0):
         _, opcode, *args = bytes.fromhex(text)
@@ -101,14 +105,6 @@ def test_clock_follows_the_computer(host):
         if off[-1] > -0.1:
             return
     pytest.fail(f'the clock is off by {off} s')
-
-
-def test_after_a_reset_it_is_silent_and_idle():
-    with SimPort() as port:
-        h = Host(port)
-        assert 'rebooting'.encode().hex(' ') in h.ask('01 01')
-        assert h.ask('01 d2', wait=0.3) == ''
-        os.close(h.fd)
 
 
 def test_the_command_cannot_reach_a_real_port():

@@ -158,19 +158,138 @@ const tests = {
         await new Promise((done) => setTimeout(done, 60));
         assert.strictEqual(c.got.length, 0);
     },
-    async 'after a reset the controller is silent, and idle'() {
-        const c = await start();
+    async 'after a reset nothing is answered until the start-up is over'() {
+        const c = await start(), told = [];
+        c.onUsb = (there) => told.push([there, clock - began]);
+        c.say(0x16, 100, 0);
+        let began = clock;
         assert.strictEqual(c.say(0x01)[0], 0);
-        clock += 1;
-        assert.strictEqual(c.idle(), true);
-        assert.strictEqual(c.say(0x30), null);
+        assert.deepStrictEqual([told.length, told[0][0], c.usb(), c.idle()], [1, false, false, false]);
+        assert.strictEqual(c.say(0x17), null); // lost: there is no port
+        c.wait(300);
+        assert(told.length === 2 && told[1][0] && told[1][1] >= 300 && told[1][1] <= 310, JSON.stringify(told));
+        assert.deepStrictEqual([c.say(0x17), [...c.handle([1, 0x17])], c.idle()], [null, [], false]);
+        c.got = Buffer.alloc(0);
+        while (!c.got.length) { c.wait(5); assert(clock - began < 8000, 'no answer'); }
+        assert(clock - began > 3000, `answered after ${clock - began} ms`);
+        c.wait(300); // the main loop's first pass is long
+        const f = c.frames();
+        assert.deepStrictEqual(f.map((x) => [x.cmd, x.body[1] | x.body[2] << 8]), [[0x17, 400]]); // the one sent while it started, with the rate of a new start
+        c.wait(5000);
+        assert.deepStrictEqual([c.handle([1, 0x17])[1], c.say(0x80)[1], c.idle() || (clock++, c.idle())], [0, 1, true]); // the card is there
+        // In the middle of its start-up, and by the other ways.
+        for (const again of [() => c.handle([1, 0x01]), () => { c.wait(1000); c.setting('power-cycle'); }, () => c.setting('power-cycle')]) {
+            again();
+            began = clock;
+            c.wait(2500);
+            assert.strictEqual(c.say(0x17), null);
+            c.wait(3000);
+        }
+        assert.strictEqual(c.say(0xca)[1 + 46], 1); // the cause: power-on
+        c.setting('busy 5000');
+        c.wait(1900); assert(c.usb());
+        c.wait(200); assert(!c.usb());
+        c.wait(6000);
+        assert.strictEqual(c.say(0xca)[1 + 46], 0x80); // the watchdog
+        c.setting('busy 5000');
+        assert.deepStrictEqual([...c.handle([1, 0x17])], []); // it bites while handle() waits
+        assert.strictEqual(c.say(0x17), null);
+        c.wait(6000);
+        assert.strictEqual(c.say(0x17)[0], 0);
     },
-    async 'also behind replies that were still to come'() {
+    async 'handle() does nothing when a reset waits before it, and tells at once that the port is gone'() {
+        const c = await start(), told = [];
+        c.onUsb = (there) => told.push([there, c.usb()]);
+        c.setting('busy 1');
+        c.write([...encodeFrame(1, 0x17, []), ...encodeFrame(2, 0x01, [])]);
+        assert.strictEqual(c.handle([3, 0x16, 100, 0]).length, 0);
+        assert.deepStrictEqual([told, c.frames().map((f) => f.number)], [[[false, false]], [1, 2]]);
+        c.wait(6000);
+        assert.strictEqual(c.say(0x17)[1] | c.say(0x17)[2] << 8, 400); // not 100
+        assert.strictEqual(c.handle([1, 0x01])[1], 0);
+        assert.deepStrictEqual(told.slice(1), [[true, true], [false, false]]);
+        c.wait(6000);
+        // The watchdog cuts off a command: no reply, and the page does not wait for one.
+        c.say(0xa8, 0x31); c.wait(1940);
+        c.got = Buffer.alloc(0);
+        c.write(encodeFrame(9, 0xdd, [1, 10, 1, 1, ...[1000, 2000, 3000, 4000].flatMap((v) => le(v, 2))]));
+        c.wait(8000); clock += 1;
+        assert.deepStrictEqual([c.got.length, c.idle(), c.state.log.at(-1)], [0, true, 0xdd]);
+    },
+    async 'the watchdog in the same moment as a direct command, and as a look at the state'() {
+        // A new controller whose main loop stood still for `ms`. All of them go the same way.
+        const after = async (ms) => {
+            const c = await start(), began = clock;
+            c.told = [];
+            c.onUsb = (there) => c.told.push(there);
+            c.setting('busy 5000'); c.wait(1950);
+            clock = began + ms; c.run();
+            return c;
+        };
+        const bites = (await after(2050)).m._sim_boot_us(), early = 1950 + (bites - (await after(1950)).m._sim_us()) / 1000 - 0.3;
+        for (let left = 1; left <= 8; left++) { // us until it bites
+            const c = await after(early), us = () => bites - c.m._sim_us();
+            c.setting('busy 0');
+            while (us() > left) c.handle([1, (us() - left) % 4 ? 0xca : 0x17]); // they take 5 and 4 us
+            assert.strictEqual(us(), left);
+            const at = { ...c.panels[0] };
+            assert.deepStrictEqual([c.state.displayActive, c.state.allOnRange, c.usb(), c.told, us()], [false, 2, true, [], left]);
+            assert.deepStrictEqual(c.panels[0], at);
+            assert(c.handle([1, 0x01]).length < 20); // it ends, with or without its reply
+            assert.deepStrictEqual([c.usb(), c.told], [false, [false]]);
+        }
+    },
+    async 'what a restart ends in a page'() {
+        const c = await start(), told = [];
+        c.onUsb = (there) => { assert.strictEqual(c.usb(), there); told.push(there); };
+        c.say(0x08, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        c.state.inject.windowLate = { panel: 1, ms: 60000 };
+        c.write(encodeFrame(50, 0xdc, [1])); c.wait(20);
+        assert.strictEqual(c.idle(), false);
+        c.setting('power-cycle'); c.wait(100); c.setting('power-cycle'); // gone once, not twice
+        c.wait(9000); clock += 1;
+        assert.deepStrictEqual([told, c.idle(), c.state.pattern], [[false, true], true, 0]); // nobody waits for the old reply
+        c.setting('power-cycle'); clock += 350; c.setting('power-cycle'); // back and gone again before the page looked
+        assert.deepStrictEqual([told.slice(2), c.usb()], [[false, true, false], false]);
+    },
+    async 'a cold start'() {
+        const c = await start({ coldStart: true, cal: 'both', absent: [7] }), began = clock;
+        c.onUsb = () => assert.fail('the port was there from the start');
+        assert.deepStrictEqual([c.usb(), c.say(0xca)], [true, null]);
+        c.write(encodeFrame(9, 0xd1, []));
+        while (c.frames().length < 2) { c.wait(5); assert(clock - began < 8000, 'no answer'); }
+        const [h, scan] = c.frames().map((f) => f.body);
+        assert(h[1 + 46] === 1 && clock - began > 2500);
+        assert.strictEqual(scan[3] & 0x20, 0x20); // a panel is missing: one more scan is to come
+        c.wait(8000);
+        assert.deepStrictEqual([c.say(0xd1)[3] & 0x20, c.say(0x80)[1], c.state.log.slice(0, 2)], [0, 1, [0xca, 0xd1]]);
+        const cal = c.say(0xa7); assert.deepStrictEqual([cal[3], cal[5]], [1, 3]); // the options that are stored hold: both inputs are calibrated
+        for (const [fault, state] of [['no-answer', 7], ['no-contract', 5]]) { // as without coldStart
+            const d = await start({ coldStart: true, world: `power ${fault}` });
+            d.wait(9000);
+            assert.strictEqual(d.say(0x9b)[3], state);
+        }
+        const e = await start({ coldStart: true, cal: 'both', aoStartMv: 3000, pwmPeriodUs: 12345 });
+        assert.deepStrictEqual(e.untranslated, ['aoStartMv', 'pwmPeriodUs']); // both are off after power-on
+        // It is one start: the scan of each start meets this fault twice, and once is left.
+        const f = await start({ coldStart: true, world: 'panel 1-20 present\nfault 1 no-table 3' });
+        f.wait(12000);
+        assert.deepStrictEqual([f.say(0xdc, 1)[0] === 0, f.say(0xdc, 1)[0] === 0], [false, true]);
+    },
+    async 'a reset behind replies that were still to come, and a fault that holds one back'() {
         const c = await start();
-        c.write([...encodeFrame(1, 0x17, []), ...encodeFrame(2, 0x17, []), ...encodeFrame(3, 0x8c, [1, 0, 0, 0, 0, 0, 0, 16]), ...encodeFrame(4, 0x01, [])]);
+        c.state.inject.windowLate = { panel: 1, ms: 30 };
+        c.write([...encodeFrame(1, 0x17, []), ...encodeFrame(2, 0xdc, [1]), ...encodeFrame(3, 0x17, []), ...encodeFrame(4, 0x01, [])]);
         c.wait(3000);
-        clock += 1;
+        await new Promise((done) => setTimeout(done, 60));
+        assert.deepStrictEqual(c.frames().map((f) => f.number), [1, 3, 4]);
+        c.wait(5000); clock += 1;
         assert.strictEqual(c.idle(), true);
+        // Two large replies fill USB, so the one to the reset is lost. Nobody waits for it afterwards.
+        c.got = Buffer.alloc(0);
+        c.write([1, 2].flatMap((n) => [...encodeFrame(n, 0x8c, [1, 0, 0, 0, 0, 0, 0, 16])]).concat(...encodeFrame(3, 0x01, [])));
+        c.wait(9000); clock += 1;
+        assert.deepStrictEqual([c.frames().map((f) => f.number), c.idle()], [[1, 2], true]);
     },
     async 'a frame that was cut hides no later command'() {
         const c = await start();
@@ -276,10 +395,10 @@ const tests = {
         assert.strictEqual(c.handle([1, 0x17])[1], 0);
         assert.deepStrictEqual(c.frames().map((f) => f.number), [1, 2]);
         const before = c.m._sim_us();
-        c.setting('busy 3000'); c.handle([1, 0x17]);
-        assert(c.m._sim_us() - before >= 3000000);
+        c.setting('busy 1500'); c.handle([1, 0x17]);
+        assert(c.m._sim_us() - before >= 1500000);
         const after = c.m._sim_us();
-        c.wait(50); // and the page does not wait for those 3 s again
+        c.wait(50); // and the page does not wait for those 1.5 s again
         assert(c.m._sim_us() - after >= 40000); // less what the two commands took
         c.setting('busy 50');
         for (let n = 1; n <= 1000; n++) c.write([0]); // 1000 writes at the same time of the page's clock
@@ -306,6 +425,75 @@ const tests = {
         assert.strictEqual(await mv(), low);
         assert.deepStrictEqual([d.handle([1, 0x30])[1], d.handle([1, 0x30])[1], d.handle([3, 0x88, 1, 0])[1]], [1, 0, 0]);
         await assert.rejects(async () => start({ world: 'card b.pat' }), /b\.pat/);
+    },
+    async 'a port of a page is lost by a reset, and comes back'() {
+        const timers = [], every = global.setInterval;
+        global.setInterval = (...a) => { const t = every(...a); timers.push(t); return t; };
+        try {
+            const c = createController({ patterns: [], uniform: true, cal: 'none' }, createSim); // the computer's clock
+            const serial = installFakeSerial(c), [port] = await serial.getPorts(), told = [];
+            await c.ready;
+            const note = (who) => (e) => told.push([who, e.type, e.target === port, port.connected]), gone = note('removed');
+            for (const type of ['connect', 'disconnect']) { serial.addEventListener(type, note('serial')); port.addEventListener(type, note('port')); }
+            serial.addEventListener('disconnect', gone); serial.removeEventListener('disconnect', gone);
+            const until = async (what) => { for (const end = Date.now() + 9000; !what(); ) { assert(Date.now() < end, 'too late'); await new Promise((go) => setTimeout(go, 5)); } };
+            await port.open();
+            let r = port.readable.getReader(), w = port.writable.getWriter();
+            const waiting = r.read(); // one read waits, and more replies than that come before the reset
+            await w.write(Uint8Array.from([...encodeFrame(1, 0xd2, []), ...encodeFrame(2, 0xd2, []), ...encodeFrame(3, 0x01, [])]));
+            await until(() => told.length);
+            const got = [...(await waiting).value];
+            await assert.rejects(async () => { for (;;) got.push(...(await r.read()).value); }, { name: 'NetworkError', message: /lost/ });
+            const numbers = []; for (let at = 0, f; (f = frameAt(got, at)); at = f.end) numbers.push(f.number);
+            assert.deepStrictEqual(numbers, [1, 2, 3]); // what came before it can still be read
+            await assert.rejects(w.write(encodeFrame(4, 0xd2, [])), { name: 'NetworkError', message: /lost/ });
+            assert.deepStrictEqual([port.readable, port.writable, await serial.getPorts()], [null, null, []]);
+            await assert.rejects(serial.requestPort(), { name: 'NotFoundError' });
+            await assert.rejects(port.open(), { name: 'NetworkError' });
+            await port.close(); // G6 Studio closes it before it opens it again
+            await until(() => port.connected);
+            assert.deepStrictEqual(told, [['port', 'disconnect', true, false], ['serial', 'disconnect', true, false], ['port', 'connect', true, true], ['serial', 'connect', true, true]]);
+            assert.strictEqual((await serial.getPorts())[0], port);
+            await port.open();
+            const began = Date.now();
+            r = port.readable.getReader(); w = port.writable.getWriter();
+            await w.write(encodeFrame(5, 0xd2, []));
+            const first = (await r.read()).value;
+            assert(frameAt(first, 0).number === 5 && Date.now() - began > 2000, `${Date.now() - began} ms`);
+            // With nothing to read and a write that waits for room.
+            const end = r.read().then(() => 'read', (e) => e.name);
+            c.setting('busy 400');
+            const late = w.write(new Uint8Array(9000)).then(() => 'written', (e) => e.name);
+            await new Promise((go) => setTimeout(go, 50));
+            c.setting('power-cycle');
+            assert.deepStrictEqual([await end, await late], ['NetworkError', 'NetworkError']);
+            await until(() => port.connected);
+            await port.open(); // also without a close()
+            // Lost with nothing to do; then while it opens.
+            w = port.writable.getWriter();
+            const ended = w.closed.then(() => 'closed', (e) => e.name);
+            c.setting('power-cycle');
+            assert.strictEqual(await ended, 'NetworkError');
+            await until(() => port.connected);
+            const opens = port.open().then(() => 'open', (e) => e.name);
+            c.setting('power-cycle');
+            assert.strictEqual(await opens, 'NetworkError');
+            await until(() => port.connected);
+            await port.open();
+            // Lost in the moment of a write: room() and write() let time pass.
+            for (const moment of ['room', 'write']) {
+                const was = c[moment];
+                c[moment] = (...a) => { c[moment] = was; c.setting('power-cycle'); return was(...a); };
+                w = port.writable.getWriter();
+                await assert.rejects(w.write(encodeFrame(6, 0xd2, [])), { name: 'NetworkError', message: /lost/ });
+                await until(() => port.connected);
+                await port.open();
+            }
+            await port.close();
+        } finally {
+            global.setInterval = every;
+            timers.forEach(clearInterval);
+        }
     },
     async 'a port of a page: a write waits while the controller is busy, and can be aborted'() {
         const timers = [], every = global.setInterval;
@@ -527,6 +715,8 @@ const tests = {
         assert.strictEqual(r.status, 0, String(r.stderr));
         const f = frameAt(r.stdout, 0); // a stored table takes 0.4 s
         assert.deepStrictEqual([r.status, f.cmd, frameAt(r.stdout, f.end).cmd], [0, 0xdd, 0xd2]);
+        const reset = spawnSync('node', [path.join(__dirname, 'old-names-server.js'), web, '{}'], { input: Buffer.from(encodeFrame(1, 0x01, [])), timeout: 30000 });
+        assert.deepStrictEqual([reset.status, frameAt(reset.stdout, 0).cmd], [0, 0x01], String(reset.stderr));
     }
 };
 process.exitCode = 1; // also when a promise never settles and Node ends before the last test

@@ -13,25 +13,27 @@
 // (test/test_bank_store_logic/): keep it free of Arduino, pico-sdk and Eigen.
 //
 // The scan configuration is per panel: which LEDs a panel carries decides its
-// window table. It used to be fixed at build time (BANK_WINDOWS_NS and
-// SCAN_BANK_WINDOWS_DEFAULT); a stored record now overrides the build default,
-// so one firmware image serves panels with different tables. The record lives
-// in the panel's LittleFS region, which a firmware update (ISP or USB) leaves
-// alone.
+// scan mode, window table and dead times. One firmware image serves every
+// panel: the type code of the stored panel-info record selects a row of
+// panel_types.h ("the row of the type" below), and a stored scan record
+// overrides the row's mode and table. A panel with no known type shows no
+// frame (PE06; panel_types.h). The records live in the panel's LittleFS
+// region, which a firmware update (ISP or USB) leaves alone.
 //
 // WIRE PROTOCOL (the controller side must match).
 //
 //   SET_BANK_WINDOWS  0x05, v3 header, 11-byte payload (13 bytes in all):
 //     [0]     action   0 = apply now, do not store (lost at the next reboot)
 //                      1 = apply now and store
-//                      2 = erase the stored record and return to the build
-//                          default now (bytes 1..9 are ignored)
+//                      2 = erase the stored record and return to the row of
+//                          the type now (bytes 1..9 are ignored)
 //     [1]     mode     0 = one LED type on the whole panel, 1 = one LED
 //                      type per column (bank windows); scan_logic.h
 //     [2..9]  window   4 x uint16 little-endian, ns a bank is lit per
-//                      row at gray level 15 and range 0: bank 0 (violet), 1 (blue), 2 (green),
-//                      3 (yellow-orange). Limits: bank_logic.h (one window at
-//                      most 45000, the four together at most 48000).
+//                      row at gray level 15 and range 0, banks 0..3 (the LED
+//                      colors of a bank depend on the panel type). Limits:
+//                      bank_logic.h (one window at most 45000, the four
+//                      together at most 48000).
 //     [10]    check    CRC-8/AUTOSAR over payload bytes 0..9. The message
 //                      parity bit alone would let a two-bit error turn a
 //                      store into an erase; this command changes flash, so it
@@ -46,9 +48,12 @@
 //     stored writes nothing.) The new record replaces the old one in one
 //     step: a power loss during a store leaves the old record or the new one.
 //     A stored record outlives firmware updates in both directions: erase it
-//     (action 2) to get a panel back to its build default. Erase touches
+//     (action 2) to get a panel back to the row of its type. Erase touches
 //     this record only: a stored Triggered table or panel-info record stays
 //     (erase those with 0x07 and 0x08).
+//     A panel with no known type refuses actions 0 and 1 (PE05): it runs
+//     the neutral scan only. Its stored record is kept and applies once the
+//     panel has a type; action 2 is accepted. The same holds for 0x07.
 //     Store or erase only with the display stopped: the flash write parks
 //     the scan, so a Triggered display would miss or delay trigger edges.
 //
@@ -66,9 +71,12 @@
 //       [1]      flags  bit 0 the scan runs the active configuration
 //                       bit 1 a valid stored record exists
 //                       bit 2 active configuration == stored record
-//                       bit 3 active configuration == build default
-//                       bit 4 the last store or erase failed; what the
-//                             flash holds is then not known for certain
+//                       bit 3 active configuration == the row of the type
+//                             (the neutral scan on a panel with no known type)
+//                       bit 4 the last store or erase failed, or the stored
+//                             record was there at boot and did not read as
+//                             valid; what the flash holds is then not known
+//                             for certain
 //       [2]      active mode (0 one type, 1 bank windows)
 //       [3..10]  active windows, 4 x uint16 little-endian, ns
 //       [11]     stored mode, kNoStoredMode (0xFF) if there is no record
@@ -290,6 +298,7 @@ inline void pack_reply(const State &s, uint8_t status, uint8_t *out) {
 //                       bit 2 a table is set and equals the stored one
 //                       bit 3 no table is set: the active one is derived
 //                       bit 4 the last store or erase of this table failed
+//                             (or its stored record did not read at boot)
 //       [2]      active trigger flags, as byte [1] of SET_TRIG_WINDOWS
 //                (0 if no table is set)
 //       [3..10]  active Triggered windows. If none is set these are the
@@ -302,8 +311,14 @@ inline void pack_reply(const State &s, uint8_t status, uint8_t *out) {
 //
 // PANEL IDENTITY. The chip's unique 64-bit id (the same bytes as the USB
 // serial number) needs no storage. The panel-info record is a label written
-// when a panel is commissioned; the firmware stores and reports it and gives
-// it no meaning. The host defines the codes.
+// when a panel is commissioned. Its TYPE CODE selects the panel's row of
+// panel_types.h (scan mode, standard table, dead times); the codes are listed
+// there. Serial and date are stored and reported and have no meaning to the
+// firmware. A store or erase that changes the type takes effect when the
+// flash work is done, as a reboot would: the row of the new type, then the
+// stored 0x05 and 0x07 records; tables set for the session only are dropped.
+// Store or erase with the display stopped. The command is accepted while an
+// error glyph shows, so a panel that shows PE06 can be given its type.
 //
 //   SET_PANEL_INFO  0x08, v3 header, 11-byte payload (13 bytes in all):
 //     [0]     action   1 = store, 2 = erase (bytes 1..9 are ignored)
@@ -320,17 +335,30 @@ inline void pack_reply(const State &s, uint8_t status, uint8_t *out) {
 //       [1]      flags  bit 0 the scan runs the configuration the checksum
 //                             describes (a change is applied within one frame)
 //                       bit 1 a valid panel-info record exists
-//                       bit 4 the last store or erase of the record failed
+//                       bit 2 the type is known: the scan uses a row of
+//                             panel_types.h and the panel shows frames.
+//                             Clear: no label, or a type code without a row
+//                             in this firmware; frames get PE06.
+//                       bit 3 always set: this firmware has the type table,
+//                             so bit 2 means what it says and the checksum
+//                             covers 26 bytes. Firmware from before the type
+//                             table sets neither bit 2 nor bit 3.
+//                       bit 4 the last store or erase of the record failed,
+//                             or a stored label was there at boot and did
+//                             not read as valid: the panel then has no type,
+//                             and it is not a new panel
 //       [2..9]   chip id, 8 bytes, in the order of the USB serial string
 //       [10..11] type, [12..15] serial, [16..17] date (0 if no record)
-//       [18..19] configuration checksum, uint16 LE: CRC-16/CCITT-FALSE over 18
+//       [18..19] configuration checksum, uint16 LE: CRC-16/CCITT-FALSE over 26
 //                bytes: the active scan mode, the active standard windows
 //                (8 bytes), one byte of Triggered state (bit 0: a table is
 //                set, 0 = derived; bits 1..7: the active trigger flags
 //                shifted left by one, so bit 1 = rising edge), and the
 //                active Triggered windows (8 bytes), all as pages 0 and 1
-//                report them. With the falling edge this byte is 0 or 1, as
-//                it was before the edge could be set. A quick way to compare panels
+//                report them, and the four dead times in use (8 bytes, uint16
+//                LE, ns: the type's, which no page reports). Firmware from
+//                before the type table covered the first 18 bytes only, so
+//                its values differ. A quick way to compare panels
 //                and to log a configuration; a 16-bit value can collide, so
 //                read pages 0 and 1 where the exact tables matter.
 //
@@ -343,6 +371,8 @@ constexpr uint8_t kPageInfo   = 2;
 constexpr uint8_t kFormatTrig = 2;
 constexpr uint8_t kFormatInfo = 3;
 constexpr uint8_t kFlagDerived = 1u << 3;   // page 1: no Triggered table set
+constexpr uint8_t kFlagTypeKnown = 1u << 2; // page 2: the type has a row; the panel shows frames
+constexpr uint8_t kFlagTypeTable = 1u << 3; // page 2: always set by firmware that has the type table
 constexpr size_t  kChipIdLen  = 8;
 
 inline uint32_t get32(const uint8_t *p) {
@@ -519,25 +549,28 @@ inline bool unpack_info_record(const uint8_t *in, size_t len, Info &i) {
   return true;
 }
 
-// The configuration checksum of page 2.
+// The configuration checksum of page 2: everything the scan uses.
+constexpr size_t kConfigCrcLen = 2 + 6 * Bank::kNumBanks;
 inline uint16_t config_crc(uint8_t mode, const uint16_t std_ns[Bank::kNumBanks],
                            bool trig_set, const uint16_t trig_ns[Bank::kNumBanks],
-                           uint8_t trig_flags = 0) {
-  uint8_t b[2 + 4 * Bank::kNumBanks];
+                           uint8_t trig_flags, const uint16_t dead_ns[Bank::kNumBanks]) {
+  uint8_t b[kConfigCrcLen];
   b[0] = mode;
   for (int k = 0; k < Bank::kNumBanks; k++) put16(b + 1 + 2 * k, std_ns[k]);
   b[9] = (uint8_t)((trig_set ? 1 : 0) | (trig_flags << 1));
   for (int k = 0; k < Bank::kNumBanks; k++) put16(b + 10 + 2 * k, trig_ns[k]);
+  for (int k = 0; k < Bank::kNumBanks; k++) put16(b + 18 + 2 * k, dead_ns[k]);
   return crc16(b, sizeof(b));
 }
 
 inline void pack_info_reply(const uint8_t chip_id[kChipIdLen], bool applied, bool info_valid,
-                            const Info &info, bool store_failed, uint16_t cfg_crc,
-                            uint8_t status, uint8_t *out) {
+                            const Info &info, bool type_known, bool store_failed,
+                            uint16_t cfg_crc, uint8_t status, uint8_t *out) {
   out[0] = status;
   uint8_t *p = out + 1;
   p[0] = kFormatInfo;
   p[1] = (uint8_t)((applied ? kFlagApplied : 0) | (info_valid ? kFlagStoredValid : 0)
+                   | (type_known ? kFlagTypeKnown : 0) | kFlagTypeTable
                    | (store_failed ? kFlagStoreFailed : 0));
   for (size_t k = 0; k < kChipIdLen; k++) p[2 + k] = chip_id[k];
   put16(p + 10, info_valid ? info.type : (uint16_t)0);

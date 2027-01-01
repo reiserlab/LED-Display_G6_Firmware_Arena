@@ -2,7 +2,9 @@
 // Same input, same output: node sim/run-web.js [--world FILE] [pattern files] < commands
 const fs = require('fs');
 const path = require('path');
+const { restarter } = require('./arena-sim-page.js');
 require('./build/arena-sim-wasm.js')().then((m) => {
+    const restart = restarter(m);
     const put = (bytes) => {
         const p = m._malloc(bytes.length || 1);
         m.HEAPU8.set(bytes, p);
@@ -34,11 +36,13 @@ require('./build/arena-sim-wasm.js')().then((m) => {
         }
     }
     m._sim_begin();
-    for (const line of fs.readFileSync(0, 'utf8').split('\n')) {
-        const p = m.stringToNewUTF8(line);
+    const lines = fs.readFileSync(0, 'utf8').split('\n').reverse();
+    while (lines.length) {
+        const p = m.stringToNewUTF8(lines.pop());
         const out = m.UTF8ToString(m._sim_line(p));
         m._free(p);
         if (out.startsWith('error:')) { console.error(out); process.exitCode = 1; return; }
         if (out) console.log(out);
+        if (m._sim_restart_due()) { restart(); lines.push('+'); } // goes on with a step that was interrupted
     }
 });
