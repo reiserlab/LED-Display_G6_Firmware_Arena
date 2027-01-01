@@ -12,6 +12,7 @@ namespace World {
 std::string set(const std::string &line);
 
 // A transaction on a panel bus (0 or 1) while chip select `cs` is low; rx may be null.
+void released(uint8_t cs);                    // the chip select of a pair of panels goes back up
 void transfer(uint8_t bus, uint8_t cs, const uint8_t *tx, uint8_t *rx, size_t n);
 
 float analogMv(int input);         // input 0 or 1 (Analog In 1, 2)

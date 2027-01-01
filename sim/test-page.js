@@ -1,11 +1,12 @@
 // Tests of arena-sim-page.js on the web build: node sim/test-page.js
 'use strict';
 const assert = require('assert');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { spawnSync } = require('child_process');
-const { createController, encodeFrame, frameAt } = require('./arena-sim-page.js');
+const { createController, installFakeSerial, encodeFrame, frameAt } = require('./arena-sim-page.js');
 const createSim = require('./build/arena-sim-wasm.js');
 const PATTERN = path.join(__dirname, '../tests/data/G6_2x10_grating_rotation_20px_range6.pat');
 const file = fs.readFileSync(PATTERN);
@@ -262,6 +263,132 @@ const tests = {
         assert.strictEqual(c.got.length, 0);
         c.wait(40);
         assert.strictEqual(c.frames().length, 1);
+    },
+    async 'a busy controller takes no command; handle() waits for it'() {
+        const c = await start();
+        c.setting('busy 300');
+        c.write(encodeFrame(1, 0xd2, [])); c.wait(290);
+        assert.deepStrictEqual([c.got.length, c.idle()], [0, false]);
+        c.wait(20);
+        assert.deepStrictEqual(c.frames().map((f) => f.number), [1]);
+        c.setting('busy 300');
+        c.write(encodeFrame(2, 0x30, []));
+        assert.strictEqual(c.handle([1, 0x17])[1], 0);
+        assert.deepStrictEqual(c.frames().map((f) => f.number), [1, 2]);
+        const before = c.m._sim_us();
+        c.setting('busy 3000'); c.handle([1, 0x17]);
+        assert(c.m._sim_us() - before >= 3000000);
+        const after = c.m._sim_us();
+        c.wait(50); // and the page does not wait for those 3 s again
+        assert(c.m._sim_us() - after >= 40000); // less what the two commands took
+        c.setting('busy 50');
+        for (let n = 1; n <= 1000; n++) c.write([0]); // 1000 writes at the same time of the page's clock
+        assert.strictEqual(c.m._sim_busy(), 1);
+    },
+    async 'the power state and the load of a page'() {
+        const c = await start();
+        assert.deepStrictEqual([c.say(0x9b)[3], c.say(0xca).at(-4)], [4, 0]);
+        c.setting('power off'); c.setting('load 30');
+        c.wait(1100);
+        const health = c.say(0xca);
+        assert.deepStrictEqual([c.say(0x9b)[3], health.at(-26) | health.at(-25) << 8], [0, 300]);
+    },
+    async 'the settings file in the place of the options'() {
+        const c = await start({ world: fs.readFileSync(path.join(__dirname, 'world.txt'), 'utf8').replace('panel 1-20 present', 'panel 1-9 present') });
+        assert.deepStrictEqual([c.panels.filter((p) => p.present).length, c.say(0xd2)[1]], [9, 2]);
+        await assert.rejects(start({ world: 'rows 2\npower on\n' }), /power/);
+        // Nothing of the page's own defaults: no calibration with its cables and noise, and the file's own faults.
+        const d = createController({ world: 'rows 2\nnoise 0\ncard x/a.pat # the option has it\nstop-fault 0 1\n', patterns: [{ name: 'a.pat', bytes: file }], now: () => clock }, createSim);
+        await d.ready;
+        const mv = async () => { for (const end = clock + 100; clock < end; clock += 5) d.run(); return d.handle([1, 0xa5]).slice(3).join(); };
+        d.handle([3, 0xa0, ...le(0, 2)]); const low = await mv();
+        d.handle([3, 0xa0, ...le(2500, 2)]);
+        assert.strictEqual(await mv(), low);
+        assert.deepStrictEqual([d.handle([1, 0x30])[1], d.handle([1, 0x30])[1], d.handle([3, 0x88, 1, 0])[1]], [1, 0, 0]);
+        await assert.rejects(async () => start({ world: 'card b.pat' }), /b\.pat/);
+    },
+    async 'a port of a page: a write waits while the controller is busy, and can be aborted'() {
+        const timers = [], every = global.setInterval;
+        global.setInterval = (...a) => { const t = every(...a); timers.push(t); return t; };
+        try {
+            const c = createController({ patterns: [], uniform: true, cal: 'none' }, createSim); // the computer's clock
+            const [port] = await installFakeSerial(c).getPorts();
+            await port.open();
+            const got = [], reader = port.readable.getReader();
+            (async () => { for (let r; !(r = await reader.read()).done; ) got.push(...r.value); })();
+            const until = async (what) => { for (const end = Date.now() + 5000; !what(); ) { assert(Date.now() < end, 'too late'); await new Promise((go) => setTimeout(go, 5)); } };
+            const soon = (promise) => Promise.race([promise, new Promise((_, no) => setTimeout(no, 5000, new Error('too late')))]);
+            const count = () => { let n = 0; for (let at = 0, f; (f = frameAt(got, at)); at = f.end) n++; return n; };
+            const query = encodeFrame(7, 0xd2, []), many = (n) => Uint8Array.from(new Array(n).fill([...query]).flat());
+            const timed = async (bytes, w) => { const began = Date.now(); await w.write(bytes); return Date.now() - began; };
+            let w = port.writable.getWriter();
+            c.setting('busy 400');
+            const small = await timed(many(1), w); // USB takes it at once
+            const bytes = many(1000), sent = timed(bytes, w);
+            bytes.fill(0); // its turn came at once: the bytes are taken
+            const large = await sent;
+            assert(small < 200 && large > 200, `${small} ms, ${large} ms`);
+            await until(() => count() === 1001);
+            // Aborted: what USB had taken still arrives, the rest never does.
+            c.setting('busy 400');
+            const lost = w.write(many(1000)).then(() => 'written', (e) => e.message);
+            await new Promise((go) => setTimeout(go, 50));
+            await w.abort(new Error('given up'));
+            assert.strictEqual(await lost, 'given up');
+            await until(() => count() === 1001 + Math.floor(4096 / query.length));
+            await new Promise((go) => setTimeout(go, 50));
+            assert.strictEqual(count(), 1001 + Math.floor(4096 / query.length));
+            // Replies that the page does not take hold up a write in the same way.
+            await reader.cancel(); await port.close();
+            await port.open();
+            w = port.writable.getWriter();
+            c.setting('host-pause 300');
+            assert(await timed(many(3000), w) > 200);
+            // A port that is closed ends a write that waits.
+            c.setting('busy 400');
+            const open = w.write(many(1000)).then(() => 'written', (e) => e.name);
+            await new Promise((go) => setTimeout(go, 50));
+            await port.close();
+            assert.strictEqual(await open, 'NetworkError');
+            // The streams of an earlier connection reach nothing in the next one.
+            await new Promise((go) => setTimeout(go, 400));
+            await port.open();
+            const old = { w: port.writable.getWriter(), r: port.readable.getReader() };
+            await assert.rejects(port.open(), { name: 'InvalidStateError' }); // it is open, and stays as it is
+            await port.close(); await port.open();
+            const next = port.readable.getReader();
+            await assert.rejects(old.w.write(encodeFrame(1, 0x30, [])), { name: 'NetworkError' });
+            assert.deepStrictEqual(await soon(old.r.read()), { value: undefined, done: true }); // and a read() ends with the port
+            await old.r.cancel();
+            await next.cancel(); await port.close();
+            // Closed while it opens: it stays closed.
+            const opening = port.open().then(() => 'open', (e) => e.name);
+            await port.close();
+            assert.deepStrictEqual([await opening, port.readable, port.writable], ['AbortError', null, null]);
+            // A stream that still holds replies, and is given up after the next open().
+            await port.open();
+            const full = port.readable.getReader();
+            await port.writable.getWriter().write(encodeFrame(3, 0xd2, []));
+            await new Promise((go) => setTimeout(go, 50));
+            await port.close(); await port.open();
+            const last = port.readable.getReader();
+            await full.cancel();
+            await port.writable.getWriter().write(encodeFrame(2, 0xd2, []));
+            assert.strictEqual(frameAt((await soon(last.read())).value, 0).number, 2);
+        } finally {
+            global.setInterval = every;
+            timers.forEach(clearInterval);
+        }
+    },
+    async 'the folder for web pages names its commit'() {
+        const folder = path.join(__dirname, 'build/arena-sim-web'), from = JSON.parse(fs.readFileSync(path.join(folder, 'built-from.json')));
+        assert.deepStrictEqual(Object.keys(from.files).concat('built-from.json').sort(), fs.readdirSync(folder).sort());
+        for (const name in from.files) assert.strictEqual(crypto.createHash('sha256').update(fs.readFileSync(path.join(folder, name))).digest('hex'), from.files[name]);
+        for (const [name, source] of [['arena-sim-wasm.js', 'build/arena-sim-wasm.js'], ['arena-sim-page.js', 'arena-sim-page.js'], ['world.txt', 'world.txt']])
+            assert(fs.readFileSync(path.join(folder, name)).equals(fs.readFileSync(path.join(__dirname, source))), name + ': build it again');
+        const version = String.fromCharCode(...(await start()).say(0xcb));
+        if (process.env.GITHUB_SHA) assert.deepStrictEqual([from.commit, from.changed_since], [process.env.GITHUB_SHA, false]);
+        if (from.commit !== 'unknown') assert(version.includes(from.commit.slice(0, 8)), version);
     },
     async 'handle() takes the two commands that can have 133 or 224 bytes'() {
         const c = await start();

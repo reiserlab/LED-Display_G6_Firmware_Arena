@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
-from frame import frame  # noqa: E402
+from frame import LARGEST_REPLY, Reader, frame  # noqa: E402
 from sim_port import PROGRAM, SimPort  # noqa: E402
 from test_sim import Host  # noqa: E402
 
@@ -209,14 +209,18 @@ def test_a_negative_temperature(tmp_path):
     assert r[1] == 0 and struct.pack('<h', -50) * 2 in r
 
 
+START = 'step 15000\n'                                          # past the panel checks after power-on
+
+
 def test_the_supply_window(tmp_path):
-    first, _, second = run(tmp_path, 'supply 1000 0 0\n', '02 9b 02\nstep 500\n02 9b 02\n')
+    _, first, _, second = run(tmp_path, 'supply 1000 0 0\n', START + '02 9b 02\nstep 500\n02 9b 02\n')
     assert struct.unpack_from('<I', first, 3)[0] == 0
     n, total, low, high = struct.unpack_from('<2I2H', second, 3)
-    assert n == pytest.approx(500, abs=5) and total / n == pytest.approx(610.5, abs=0.5) and low == high == 611
+    # Means of 1 ms, counted with their conversions: two in every seventh one (src/Metronome.cpp).
+    assert n == pytest.approx(500 * 8 / 7, abs=6) and total / n == pytest.approx(610.5, abs=0.5) and 610 <= low <= high <= 611
     change = '02 9b 02\nstep 250\nset supply 2000 0 0\nstep 250\n02 9b 02\n'
-    n, total, low, high = struct.unpack_from('<2I2H', run(tmp_path, 'supply 1000 0 0\n', change)[-1], 3)
-    assert (low, high) == (611, 1221) and total / n == pytest.approx(916, abs=10)
+    n, total, low, high = struct.unpack_from('<2I2H', run(tmp_path, 'supply 1000 0 0\n', START + change)[-1], 3)
+    assert low in (610, 611) and high in (1221, 1222) and total / n == pytest.approx(916, abs=10)
 
 
 def test_a_refused_setting_changes_nothing(arena):
@@ -238,7 +242,9 @@ def test_fewer_panels_draw_less(arena):
 
 @pytest.mark.parametrize('line', ['panel 41 present', 'panel 0 absent', 'panel 5-2 absent', 'panel 1', 'panel 1 blue',
                                   'cable ao dio5', 'cable dio1 dio1', 'card', 'card none 2', 'dio-high', 'input ai1', 'supply 1 2', 'fault 1 smoke',
-                                  'panel 1 windows 1,2,3', 'panel 1 windows 45000,45000,0,0', 'rows 9', 'nonsense', 'noise 3 4', 'host-pause 100'])
+                                  'panel 1 windows 1,2,3', 'panel 1 windows 45000,45000,0,0', 'rows 9', 'nonsense', 'noise 3 4', 'host-pause 100',
+                                  'busy 100', 'power', 'power on', 'power contract 5005', 'power contract 50', 'power contract x', 'power off 1',
+                                  'load', 'load 101', 'load -1', 'load 5 101', 'load 5 1 1', 'load x', 'load 5 x', 'load +', 'load 1e', 'load 5 +'])
 def test_a_wrong_setting_stops_the_start(tmp_path, line):
     f = tmp_path / 'w.txt'
     f.write_text('# one wrong line\n' + line + '\n')
@@ -258,3 +264,286 @@ def test_no_card(tmp_path):
     r = subprocess.run([PROGRAM, '--world', tmp_path / 'w.txt'], input='01 cd\n', capture_output=True, text=True, timeout=10)
     reply = bytes.fromhex(r.stdout.split('<')[1])
     assert reply[:4] == b'\x20\x01\xcd\x01' and reply[4] & 1 == 0    # refused, and "mounted" is 0
+
+
+def power(reply):
+    """The fields of the status record (src/PowerInput.h) that a host shows."""
+    r = reply[3:]
+    assert reply[1] == 0 and len(r) == 24 + 4 * r[15]
+    names = {0x01: 'chip', 0x02: 'good', 0x04: 'current', 0x08: '5V', 0x10: 'contract', 0x20: 'on', 0x40: 'offer'}
+    return {names[b] for b in names if r[1] & b} - {'good', 'current'}, r[2], r[3], u16(r, 10), u16(r, 12)
+
+
+CONTRACT = ({'chip', '5V', 'contract', 'on', 'offer'}, 4, 1, 5000, 5000)
+NO_ANSWER_TO_PD = ({'chip', '5V', 'on'}, 5, 1, 0, 0)
+PD_OFF = ({'chip', '5V'}, 0, 1, 0, 0)
+
+
+@pytest.mark.parametrize('line, want', [
+    ('', CONTRACT),
+    ('power contract', CONTRACT),
+    ('power contract 3000', CONTRACT[:4] + (3000,)),
+    ('power no-contract', NO_ANSWER_TO_PD),
+    ('power off', PD_OFF),
+    ('power no-source', ({'chip', '5V'}, 0, 0, 0, 0)),
+    ('power no-answer', ({'chip', '5V'}, 7, 1, 0, 0)),
+    ('power no-chip', (set(), 0, 0, 0, 0)),
+])
+def test_the_usb_c_power_as_it_was_set_before_the_start(tmp_path, line, want):
+    assert power(run(tmp_path, line + '\n', START + '01 9b\n')[-1]) == want
+
+
+def test_the_usb_c_power_changes_during_a_run(arena):
+    def now():
+        return power(bytes.fromhex(arena.ask('01 9b')))
+    assert now() == CONTRACT
+    arena.sim.set('power no-contract')
+    time.sleep(0.1)
+    assert now() == ({'chip', '5V', 'on'}, 1, 1, 0, 0)            # it waits for an offer of the source
+    time.sleep(2.1)
+    assert now() == NO_ANSWER_TO_PD
+    assert arena.bytes('01 9b')[19] == 1                          # one hard reset
+    for line, want in (('power no-answer', 7), ('power off', 0), ('power contract 1500', 4)):
+        arena.sim.set(line)
+        time.sleep(0.5)
+        assert now()[1] == want, line
+    assert now()[3:] == (5000, 1500)
+    with pytest.raises(ValueError):
+        arena.sim.set('power no-chip')
+    assert now()[3:] == (5000, 1500)
+
+
+@pytest.mark.parametrize('ms', [0, 1, 2, 3, 5, 10, 30, 60, 100])
+def test_the_source_changes_in_the_middle_of_a_request(tmp_path, ms):
+    r = run(tmp_path, '', START + f'05 9a 02 01 d0 07\nstep {ms}\nset power no-contract\nstep 2500\n01 9b\n05 9a 02 01 d0 07\n')
+    assert power(r[-2]) == NO_ANSWER_TO_PD and refused(r[-1]) == 'no Source_Capabilities received yet'
+
+
+def refused(reply):
+    assert reply[1] == 1
+    return reply[3:].decode()
+
+
+def test_the_power_commands_follow_the_state(tmp_path):
+    def ask(world, *lines):
+        replies = [r for r in run(tmp_path, world + '\n', START + '\n'.join(lines) + '\n')[1:] if r]
+        return replies if len(replies) > 1 else replies[0]
+    # Stop: refused while the source is in a session, unless forced. Start: the contract is back.
+    a, b, c, d = ask('power contract 3000', '02 9a 00', '03 9a 00 a5', '02 9a 01', 'step 300', '01 9b')   # it asks for the offer after 200 ms
+    assert 'add A5 to force' in refused(a)
+    assert power(b) == (PD_OFF[0] | {'offer'},) + PD_OFF[1:]
+    assert power(c)[1] == 1 and power(d) == CONTRACT[:4] + (3000,)
+    assert 'request an object' in refused(ask('', '02 9a 01'))
+    # A request for less than the offer, and for more.
+    a, b, c = ask('power contract 3000', '05 9a 02 01 d0 07', 'step 100', '01 9b', '05 9a 02 02 d0 07')
+    assert power(a)[1] == 2 and power(b) == CONTRACT[:4] + (2000,) and 'object is not a fixed supply of 4.75' in refused(c)   # 9 V
+    assert refused(ask('', '05 9a 02 05 d0 07')) == 'no such source object'
+    assert power(ask('power contract 3000', '05 9a 02 01 88 13', 'step 100', '01 9b')[1])[4] == 3000
+    # After a hard reset the firmware negotiates again, for what it wants itself.
+    *_, r = ask('power contract 3000', '05 9a 02 01 d0 07', 'step 100', '03 9a 03 a5', 'step 300', '01 9b')
+    assert power(r) == CONTRACT[:4] + (3000,)
+    # A source without PD.
+    a, b, c = ask('power no-contract', '05 9a 02 01 d0 07', '02 9a 00', '02 9a 01')
+    assert 'no Source_Capabilities' in refused(a) and power(b) == PD_OFF and power(c)[1] == 1
+    assert 'no source on CC1 or CC2' in refused(ask('power no-source', '02 9a 01'))
+    assert 'I2C error' in refused(ask('power no-answer', '02 9a 01'))
+    assert refused(ask('power no-chip', '02 9a 01')) == 'no FUSB302 on this board'
+
+
+def panel_message(panel, read, *body):
+    """0xD7: one message to a panel, with its parity, and `read` bytes back."""
+    body = bytes(body)
+    body = bytes([body[0] | sum(b.bit_count() for b in body) % 2 << 7]) + body[1:]
+    return f'{len(body) + 3:02x} d7 {panel:02x} {read:02x} {body.hex(" ")}\n'
+
+
+TWENTY = 'rows 2\npanel 1-20 present\n'
+
+
+def panel_states(tmp_path, world, commands):
+    """The state of panel 1 at each `state` line, and the replies."""
+    (tmp_path / 'w.txt').write_text(world)
+    r = subprocess.run([PROGRAM, '--world', tmp_path / 'w.txt', PATTERN], input=commands, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.splitlines()
+    return [json.loads(x)['panels'][0] for x in lines if x[0] == '{'], [bytes.fromhex(x[1:]) for x in lines if x[0] == '<' and len(x) > 2]
+
+
+def test_a_panel_shows_an_error_and_then_takes_only_queries(tmp_path):
+    start, hold, diag = START + 'step 11000\n', (3, 4, 20, 0, 1), (3, 2, 0, 0, 0)   # a hold of row 20: PE05
+    say = lambda *b: panel_message(1, 24, *b)
+    states, r = panel_states(tmp_path, TWENTY + 'led 2\n', start + say(*hold) + 'state\n' + say(3, 4, 1, 1, 1) + say(*diag) + 'step 3000\nstate\n' + say(3, 4, 1, 1, 1))
+    first, during, query, after = [x[3:] for x in r[-4:]]
+    assert [p['error'] for p in states] == [5, 0]
+    assert first[1] == 4 and during[1] == 0 and after[1] == 4    # it confirms the wrong one too, then nothing, for 3 s
+    assert query[0] == 0 and u16(query, 1 + 13) == 1             # one error was shown
+    assert u16(query, 1 + 5) < u16(query, 1 + 7)                 # temperatures taken, messages seen
+
+
+@pytest.mark.parametrize('body, code', [((1, 0x77, 0), 1), ((3, 2, 0, 0), 3), ((1, 2, 0, 0, 0), 4), ((1, 0xC2, 7, 0, 0), 7), ((1, 0xC2, 7, 1, 0), 5),
+                                        ((3, 6, 3, 0, 0), 5), ((3, 4, 1, 1, 1), 4)])   # the last: an older panel, without the LED hold
+def test_the_error_that_a_panel_shows(tmp_path, body, code):
+    (p,), r = panel_states(tmp_path, TWENTY, START + panel_message(1, 24, *body) + 'state\n')
+    assert p['error'] == code
+    assert (r[-1][4] == body[1]) == (code in (5, 7))             # a command that it knows is confirmed
+
+
+def test_a_panel_reports_its_error_while_it_shows(tmp_path):
+    """In the tail of its replies to display commands, which the controller keeps for 0xD8 (src/PanelTail.h)."""
+    sys.path.insert(0, str(HERE.parent / 'tests'))
+    import panel_tail_codec as tail
+    lines = START + panel_message(1, 24, 1, 0xC2, 7, 0, 0) + '02 ff 06\nstep 2000\n02 d8 01\nstate\n01 30\nstep 9000\n02 ff 06\nstep 2000\n02 d8 01\nstate\n'
+    states, r = panel_states(tmp_path, TWENTY, lines)
+    during, after = [tail.parse_one(x[3:]) for x in r if x[2] == 0xD8]
+    assert states[0]['error'] == 7 and states[0]['light'] == 0 and states[1]['light'] > 0
+    assert during['error_name'] == 'PE07' and 'error_showing' in during['flag_names'] and during['rejected'] == 0
+    assert 'error_showing' not in after['flag_names'] and after['error_events'] == 1
+
+
+def test_a_read_that_fails_once_leaves_the_panel_as_it_was(tmp_path):
+    (p,), r = panel_states(tmp_path, TWENTY, START + 'set fault 1 no-table 1\n02 dc 01\n02 dc 01\n02 ff 06\nstep 100\nstate\n')
+    assert [x[1] for x in r[-3:]] == [1, 0, 0] and p['error'] == 0 and p['light'] > 0
+
+
+def crc8(data):
+    c = 0xFF
+    for b in data:
+        c ^= b
+        for _ in range(8):
+            c = (c << 1 ^ (0x2F if c & 0x80 else 0)) & 0xFF
+    return c ^ 0xFF
+
+
+def test_a_short_message_is_an_error_and_ends_a_hold(tmp_path):
+    hold = START + 'step 11000\n' + panel_message(1, 0, 3, 4, 1, 1, 100)
+    for short in ((0,), (3, 2)):
+        states, _ = panel_states(tmp_path, TWENTY + 'led 2\nsupply 180 0 0\n', hold + 'state\n' + panel_message(1, 0, *short) + 'state\n')
+        assert [p['error'] for p in states] == [0, 3]
+    (tmp_path / 'w.txt').write_text(TWENTY + 'led 2\nsupply 180 0 0\n')
+    r = subprocess.run([PROGRAM, '--world', tmp_path / 'w.txt'], input=hold + 'state\n' + panel_message(1, 0, 0) + 'state\n', capture_output=True, text=True, timeout=60)
+    assert [json.loads(x)['supply_ma'] for x in r.stdout.splitlines() if x[0] == '{'] == [182, 180]
+
+
+def test_a_panel_drops_its_answer_when_the_other_one_of_its_pair_is_asked(tmp_path):
+    """Panels 1 and 6 share a chip select (src/hw/ArenaConfig_10_10.h)."""
+    ask, read = panel_message(1, 0, 3, 2, 0, 0, 0), panel_message(1, 24, 3, 2, 0, 0, 0)
+    for other, kept in ((2, False), (6, True)):
+        (p,), r = panel_states(tmp_path, TWENTY, START + ask + f'02 d6 {other:02x}\n' + read + 'state\n')
+        # Still armed, the answer swallows the next query, and the read after it is a message of zeros: an error.
+        assert (p['error'] == 0) == kept and r[-2][1] == 0
+
+
+def test_a_firmware_check_needs_its_key(tmp_path):
+    for key, status in ((b'G6PANELISPENTER\0ISP!', 0), (bytes(20), 1)):
+        reply = panel_states(tmp_path, TWENTY, START + panel_message(1, 20, 1, 0xE4, *key))[1][-1][3:]
+        size = 1 if status else 18                               # status and payload, then the check
+        assert reply[0] == status and crc8(reply[:size]) == reply[size]
+
+
+def test_only_a_set_command_sets_a_table(tmp_path):
+    """0xE6 (a firmware update, which is not modeled) has the same length."""
+    body = bytes([0, 1]) + struct.pack('<4H', 1000, 2000, 3000, 4000)
+    before, after = panel_states(tmp_path, TWENTY, START + 'state\n' + panel_message(1, 3, 1, 0xE6, *body, crc8(b'\xe6' + body)) + 'state\n')[0]
+    assert (before['trig'], before['windows'], before['error']) == (after['trig'], after['windows'], after['error'])
+
+
+def test_a_label_with_a_wrong_byte_is_refused(tmp_path):
+    for reserved, error in ((0, 0), (1, 5)):
+        body = bytes([8, 1, reserved]) + bytes(range(1, 9))
+        (p,), r = panel_states(tmp_path, TWENTY, START + panel_message(1, 3, 3, *body, crc8(body)) + 'step 300\n' + panel_message(1, 24, 3, 6, 2, 0, 0) + 'state\n')
+        assert p['error'] == error and r[-1][3 + 11:3 + 19] == (bytes(8) if error else bytes(range(1, 9)))
+
+
+def test_the_checksum_of_a_panel_covers_the_trigger_edge(tmp_path):
+    def crc16(data):
+        c = 0xFFFF
+        for b in data:
+            c ^= b << 8
+            for _ in range(8):
+                c = (c << 1 ^ (0x1021 if c & 0x8000 else 0)) & 0xFFFF
+        return c
+    now, trig = struct.pack('<4H', 7700, 9900, 16100, 11300), struct.pack('<4H', 1000, 2000, 3000, 4000)
+    for edge in (0, 1):
+        body = bytes([7, 0, edge]) + trig
+        r = run(tmp_path, 'rows 2\npanel 1-20 present\n', START + panel_message(1, 3, 3, *body, crc8(body)) + panel_message(1, 24, 3, 6, 2, 0, 0))
+        assert r[-2][4] == 7                                     # confirmed
+        assert u16(r[-1], 3 + 1 + 18) == crc16(b'\x01' + now + bytes([1 | edge << 1]) + trig)
+
+
+def load(reply):
+    """The load at the end of the health record: busy, the most so far, interrupts, 5 sections, loops a second,
+    window in ms, windows, windows dropped."""
+    return struct.unpack_from('<8HI3H', reply, len(reply) - 26)
+
+
+def test_the_cpu_load_is_what_was_set(tmp_path):
+    a, b, c, d = [r for r in run(tmp_path, 'rows 2\n', START + '01 ca\nset load 62.5 8\nstep 2100\n01 ca\nset load 10\nstep 1100\n01 ca\n'
+                                 'step 1100\n01 ca\n') if r]
+    assert load(a) == (0,) * 12                                   # nothing was set: no load is reported
+    busy, most, interrupts, *sections, loops, ms, windows, dropped = load(b)
+    assert (busy, most, interrupts, sum(sections), dropped) == (625, 625, 80, 625, 0)
+    assert windows in (2, 3) and 1000 <= ms <= 1001 and loops == pytest.approx(20000, rel=0.1)
+    *_, long = [r for r in run(tmp_path, 'rows 2\n', START + 'set load 10\nstep 2100\nset busy 7000\nstep 8000\n01 ca\n') if r]
+    assert load(long)[11] == 1                                    # as src/Health.cpp: a section of 6 s is not counted
+    assert load(c)[:3] == (100, 625, 0) and (load(c)[10], load(d)[10]) == (windows + 1, windows + 2)
+
+
+def test_a_busy_controller_takes_no_command_and_then_all(tmp_path):
+    numbers = [201, 202, 203]
+    asks = ''.join('put ' + frame(n, 0xd2).hex(' ') + '\n' for n in numbers)
+    r = run(tmp_path, 'rows 2\n', START + 'set busy 1500\n' + asks + 'step 1490\nstep 20\n01 ca\n')
+    assert r[1] == b'' and [x[0] for x in Reader(LARGEST_REPLY).read(r[2])] == numbers   # none, then the three replies
+    assert struct.unpack_from('<I', r[3], 3 + 10)[0] == pytest.approx(1500000, abs=1000)   # the longest pass of the main loop
+
+
+def test_a_write_waits_while_the_controller_is_busy(arena):
+    query, sent, replies = frame(7, 0xd2), 0, b''
+    data = query * 40000                                          # more than USB and the terminal take
+
+    def read():
+        try:
+            return os.read(arena.fd, 4096)
+        except BlockingIOError:
+            time.sleep(0.005)
+            return b''
+    arena.sim.set('busy 700')
+    began = time.monotonic()
+    while time.monotonic() - began < 0.5:
+        try:
+            sent += os.write(arena.fd, data[sent:sent + 1000])
+        except BlockingIOError:
+            pass
+        replies += read()
+    assert replies == b'' and 4096 <= sent < len(data) / 2
+    end = time.monotonic() + 10
+    while replies.count(query[:1]) < sent // len(query) and time.monotonic() < end:
+        replies += read()
+    assert replies.count(query[:1]) == sent // len(query)
+
+
+def test_the_supply_current_is_not_fresh_after_a_stall(tmp_path):
+    asks = 'put ' + frame(200, 0x9B).hex(' ') + '\n'
+    flags = [Reader(LARGEST_REPLY).read(r)[0][2][2] for r in
+             run(tmp_path, '', START + f'set busy 400\n{asks}step 420\nset busy 600\n{asks}step 620\n')[1:]]
+    assert [f & 4 for f in flags] == [4, 0]
+
+
+def test_the_listed_features_are_answered(tmp_path):
+    """The feature list (0xC2) is the firmware's. For each bit that brought a command, that command is known here. What the
+    replies hold is the matter of the other tests. Bits 4 and 17 are in the next test, bit 7 in test-page.js (calibrate)."""
+    commands = {0: '02 d0 01', 1: '01 b0', 2: '01 91', 3: '01 d4', 5: '04 3a 00 00 06', 6: '02 d6 03', 8: '01 d8', 9: '01 93',
+                10: '02 dc 02', 11: '01 de', 12: '01 d1', 13: '09 8c 00 ff 00 00 00 00 10 00', 14: '02 ff 06', 15: '01 1e', 16: '01 9b',
+                18: '01 da', 19: '04 d7 01 01 01', 20: '01 9c'}
+    replies = run(tmp_path, 'rows 2\npanel 1-20 present\n', START + '01 c2\n' + 'step 3000\n'.join(c + '\n' for c in commands.values()))[1:]
+    assert struct.unpack_from('<I', replies[0], 12)[0] == 0x1FFFFF
+    for bit, reply in zip(commands, replies[1::2]):
+        assert reply[2] == int(commands[bit][3:5], 16) and reply[3:] != b'Unknown command', bit
+
+
+def test_the_features_without_a_command_of_their_own():
+    def play(rows, mode, *more):
+        params = bytes([mode, 1, 0, 20, 0, 0, 0, 10, 0, 0, 0, *more])
+        r = subprocess.run([PROGRAM, '--rows', str(rows), PATTERN], input=START + f'{len(params) + 1:02x} 08 {params.hex(" ")}\n', capture_output=True, text=True, timeout=60)
+        return bytes.fromhex(r.stdout.splitlines()[-1][1:])[1]
+    assert [play(2, 4, 0, loop_input) for loop_input in (0, 1, 2)] == [0, 0, 1]   # bit 4: the input of the closed loop
+    assert play(1, 2) == 0                                        # bit 17: a pattern with more rows than the arena

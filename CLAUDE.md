@@ -183,6 +183,28 @@ pixi run multi-capture              # dual-port CIPO + panel SPI_DIAG capture
 All but the first two talk to whatever is plugged in and flashed. CI
 (`.github/workflows/ci.yml`) runs those two and both builds.
 
+### The simulator follows the firmware
+
+`sim/` is a simulated controller built from `src/` (its `setup()` and `loop()`
+too), for the Python tools, the tests and G6 Studio. GitHub's checks build and
+test it on every pull request. **A firmware change that breaks it, or that makes
+it wrong, brings the change of `sim/` in the same pull request**:
+
+- A new `src/*.cpp` goes into `FILES` in `sim/build.py`.
+- `src/Health.cpp`, `src/QwiicBus.cpp` and `src/DmaCache.cpp` are mostly
+  hardware, and the simulator has its own short form of them. After a change
+  there, `sim/test_linkage.py` fails until someone has compared the two and
+  noted it with `python3 sim/linkage.py --reviewed`. Never note it without
+  comparing.
+- The panels follow the panel firmware (another repository): `sim/panel/` holds
+  exact copies of its files that need no hardware, the rest is a model. Never
+  edit the copies here. The check "Panel model follows the panel firmware"
+  fails when that firmware changed on `main`, on any pull request.
+- A command or a mode that only hardware can answer gets a line in
+  `sim/README.md`, "What it cannot do".
+
+`sim/README.md`, "When the firmware changes", has the steps.
+
 ## Adding a new board
 
 The plan is one build per board, with boards of the same design differing by

@@ -92,6 +92,15 @@
 
     /** The options of the older simulator (and of the bring-up's sim_server.js) as settings. */
     function settingsOf(o) {
+        // `world`: the text of a settings file (world.txt). It alone says what is connected, and nothing is calibrated;
+        // of the other options only `patterns`, `now` and the faults count. All of `patterns` are on the card
+        // (if there is one); a line `card FILE` only makes sure that a pattern of that name is among them.
+        if (o.world !== undefined) {
+            const names = (o.patterns || []).map((p) => p.name), file = (l) => (/^\s*card\s+([^\s#]+)/.exec(l) || [0, 'none'])[1];
+            const lines = o.world.split(/\r?\n/), missing = lines.map(file).find((f) => f !== 'none' && !names.includes(f.split('/').pop()));
+            if (missing) throw new Error(`simulator setting: card ${missing}: not in the option patterns`);
+            return { lines: lines.filter((l) => file(l) === 'none'), commands: [], untranslated: [] };
+        }
         const lines = [], commands = [], untranslated = [];
         const rows = o.rows || 2, n = rows * (o.cols || 10);
         lines.push(`rows ${rows}`, `panel 1-${n} present`, 'reference 0b0b0005', `supply 180 60 ${4200 / n}`, 'led 2', 'noise 3');
@@ -216,6 +225,9 @@
         function handle(request) {
             const { cmd, body } = fromOld(Uint8Array.from(request));
             run();
+            const began = m._sim_us();
+            while (m._sim_busy()) { step(100); take(); }
+            from += m._sim_us() - began; // the page's clock did not move: it must not wait for this time later
             for (let i = 0; i < 20000 && !m._sim_quiet(); i++) { step(100); take(); } // the whole frames that the page wrote come first
             if (!m._sim_quiet()) throw new Error('handle(): the commands written before are not done');
             const reply = command(cmd, body);
@@ -286,7 +298,7 @@
             catchUp(); // first the time that has passed: the command arrives now, not earlier; the page gets no reply
                        // before its command is in, else a write from its onData would overtake this one
             write(Uint8Array.from(data));
-            step(100);
+            if (!m._sim_busy()) step(100); // many small writes must not end the setting `busy` sooner
             take();
         };
         /** True when every command has its reply, no unfinished input waits, and the two clocks agree.
@@ -309,7 +321,7 @@
             allOnRange: () => ask(0x1e)[13],
             range: () => (world().panels.find((p) => p.present) || {}).range,
             frameIndex: () => le16(ask(0x72), 0),
-            rowsSkipped: () => { const p = ask(0x88, ...bytes16(seen.pattern)); return p.length ? p[3] - (o.rows || 2) : 0; },
+            rowsSkipped: () => { const p = ask(0x88, ...bytes16(seen.pattern)); return p.length ? p[3] - ask(0xd2)[0] : 0; },
             aoMv: () => le16(ask(0xa1), 0),
             dioRole: () => { const r = ask(0xad); return [r[0], r[2]]; },
             dioLevel: () => { const r = ask(0xad); return [r[1], r[3]]; },
@@ -325,6 +337,7 @@
         ctl.supplyLevelMa = () => world().supply_ma;
         ctl.handle = handle;
         ctl.run = run;
+        ctl.room = () => { run(); return m._sim_room(); }; // bytes that it takes now
         ctl.setting = (line) => { catchUp(); setting(line); deliver(); }; // from now on, and before the page can write again
 
         // A command of the start-up: the options are not met when the firmware refuses it.
@@ -356,7 +369,7 @@
                 m._free(at);
             }
             m._sim_begin();
-            setStops(...before);
+            if (before.some((n) => n)) setStops(...before);
             m._sim_step(HEAD_START_MS * 1000);
             start = now();
             from = m._sim_us();
@@ -370,20 +383,40 @@
     }
 
     function installFakeSerial(ctl) {
-        ctl.ready.then(() => setInterval(ctl.run, 2));
+        ctl.ready.then(() => setInterval(ctl.run, 2), () => {}); // open() gives the error
+        let isOpen = false;
+        let opened = 0; // each open() has its number: streams of an earlier one reach nothing
+        let end = () => {}; // ends the stream of replies, and with it a read() that waits
+        // The USB buffers take 4096 bytes while the controller reads none (the setting `busy`, or replies
+        // that the page does not take). The rest of a write waits, and its promise with it. Aborting
+        // the write drops that rest, so the controller may have got the start of a frame.
+        async function usbWrite(b, mine, signal) {
+            for (let at = 0; at < b.length; ) {
+                if (signal && signal.aborted) throw signal.reason;
+                if (mine !== opened) throw new DOMException('the port was closed', 'NetworkError');
+                const n = Math.min(ctl.room(), b.length - at);
+                if (n) { ctl.write(b.subarray(at, at + n)); at += n; continue; }
+                await new Promise((go) => setTimeout(go, 2));
+            }
+        }
         const port = {
             readable: null,
             writable: null,
             getInfo: () => ({ usbVendorId: 0x16c0, usbProductId: 0x0483 }),
             async open() {
-                await ctl.ready;
+                if (isOpen) throw new DOMException('The port is already open.', 'InvalidStateError'); // or an open() is under way
+                isOpen = true;
+                const mine = ++opened;
+                try { await ctl.ready; } catch (e) { isOpen = false; throw e; }
+                if (mine !== opened) throw new DOMException('the port was closed', 'AbortError');
                 port.readable = new ReadableStream({
-                    start(c) { ctl.onData = (b) => c.enqueue(b); },
-                    cancel() { ctl.onData = null; }
+                    start(c) { ctl.onData = (b) => c.enqueue(b); end = () => c.close(); },
+                    cancel() { if (mine === opened) { ctl.onData = null; end = () => {}; } } // replies that were not read keep an old stream alive
                 });
-                port.writable = new WritableStream({ write: (b) => ctl.write(new Uint8Array(b)) });
+                // The bytes are taken when the write has its turn, as in Chrome: until then the page leaves its buffer alone.
+                port.writable = new WritableStream({ write: (b, c) => usbWrite(ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength).slice() : new Uint8Array(b).slice(), mine, c.signal) });
             },
-            async close() { ctl.onData = null; port.readable = port.writable = null; }
+            async close() { isOpen = false; opened++; ctl.onData = null; end(); end = () => {}; port.readable = port.writable = null; }
         };
         const serial = { simulated: true, requestPort: async () => port, getPorts: async () => [port], addEventListener() {}, removeEventListener() {} };
         Object.defineProperty(navigator, 'serial', { value: serial, configurable: true });

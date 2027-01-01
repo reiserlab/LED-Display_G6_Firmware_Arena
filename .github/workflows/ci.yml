@@ -4,19 +4,24 @@
 #           tests/commands.py) and the tests that need no controller
 #   build   the firmware for the two boards (platformio.ini)
 #   sim     the simulated controller (sim/, LAB-399), built from src/, and its tests
-#   sim_web the same simulator as WebAssembly, and the tests of its page file
+#   sim_web the same simulator as WebAssembly, and the tests of its page file;
+#           kept as the download "arena-sim-web" (for 90 days)
+#   panel_model  the panel firmware on its main branch, against the version that
+#           the simulator's panel model was last compared with (sim/linkage.py)
 #
 # Nothing here talks to hardware. The same steps run on a desk:
 #   pixi run check-commands
 #   pixi run test-host
 #   pixi run build-10-10-v2   (and build-10-14)
 #   pixi run sim-build        (needs clang++), then  pixi run sim-test
-# sim/README.md has the two commands of sim_web, which need Emscripten.
+# sim/README.md has the two commands of sim_web, which need Emscripten, and the
+# one of panel_model.
 # tests/test_build_matrix.py pins the jobs and commands below.
 #
 # The built .hex files are not kept: a pull request is built at GitHub's merge
 # commit, which is in no branch, so its build record would name a commit nobody
-# can find. Flash from a checkout.
+# can find. Flash from a checkout. The download of sim_web has the same flaw on a
+# pull request: take the one of a push to main (the command is in sim/README.md).
 
 name: CI
 
@@ -101,9 +106,39 @@ jobs:
     timeout-minutes: 15
     # Emscripten with its Python and Node. The version the simulator was tried with.
     container: emscripten/emsdk:7.0.5
+    # The checkout belongs to another user than the container's: without this git
+    # refuses it, and the build could not name its commit.
+    env:
+      GIT_CONFIG_COUNT: 1
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: "*"
     steps:
       - uses: actions/checkout@v7
       - name: Build
         run: python3 sim/build.py web --emcc em++
       - name: Tests
         run: node sim/test-page.js
+      - name: Keep it for web pages
+        uses: actions/upload-artifact@v7
+        with:
+          name: arena-sim-web
+          path: sim/build/arena-sim-web
+          if-no-files-found: error
+          retention-days: 90
+
+  # When this fails on a pull request that has nothing to do with the panels, the
+  # panel firmware has changed: compare it with the model (sim/README.md, "When the
+  # firmware changes"), in this pull request or in one of its own.
+  panel_model:
+    name: Panel model follows the panel firmware
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: reiserlab/LED-Display_G6_Firmware_Panel
+          ref: main
+          path: panel-firmware
+      - name: Compare
+        run: python3 sim/linkage.py --panel panel-firmware
