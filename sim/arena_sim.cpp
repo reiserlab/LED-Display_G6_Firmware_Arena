@@ -30,7 +30,9 @@
 #include "world.h"
 #include <EEPROM.h>
 #include <Wire.h>
-#undef volatile   // the inline-assembly macro of stub/Arduino.h ends here
+#undef volatile   // the inline-assembly macros of stub/Arduino.h end here
+#undef __asm__
+#undef asm
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>

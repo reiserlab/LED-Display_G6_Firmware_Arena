@@ -55,6 +55,10 @@ qwiic-fault = "python scripts/qwiic_fault.py"
 # own: `pixi run test-host -- --transport=serial` still opens nothing.
 check-commands = "python scripts/check_commands.py"
 test-host    = "pytest tests --host-only -q"
+# The simulated controller (sim/README.md): built from src/ with clang++, and its own
+# tests. They open no serial port but the simulator's software one. CI runs both.
+sim-build    = "python sim/build.py native"
+sim-test     = "pytest sim -q"
 test-diag    = "pytest tests/test_serial_only.py -v --transport=serial"
 # Automated suite excludes guided visual tests (they need a human at the arena).
 test-serial  = "pytest tests -v --transport=serial -m 'not visual'"

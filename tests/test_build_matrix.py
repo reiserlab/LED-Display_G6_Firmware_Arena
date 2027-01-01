@@ -84,18 +84,26 @@ def test_host_check_tasks():
     assert tasks["check-commands"] == "python scripts/check_commands.py"
     # --host-only: tests/conftest.py leaves out every test that needs a controller
     assert tasks["test-host"] == "pytest tests --host-only -q"
+    assert tasks["sim-build"] == "python sim/build.py native"
+    assert tasks["sim-test"] == "pytest sim -q"
 
 
-def test_ci_builds_every_board_and_runs_the_host_checks():
+def test_ci_builds_every_board_and_runs_the_checks():
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
     code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
     boards = re.search(r"^\s*board:\s*\[([^\]]*)\]", code, re.M)
     assert boards, "no board matrix in ci.yml"
     assert {b.strip() for b in boards.group(1).split(",")} == set(TASKS)
-    # the three commands, each alone on its line (no `|| true`), and no other command
-    runs = [r.strip() for r in re.findall(r"^\s+run:(.*)$", code, re.M)]
-    assert sorted(runs) == sorted(["pixi run check-commands", "pixi run test-host",
-                                   "pixi run build-${{ matrix.board }}"])
+    # the commands of each job in their order, each alone on its line (no `|| true`), and no other command
+    parts = re.split(r"^  ([\w-]+):\s*\n", code.split("\njobs:\n")[1], flags=re.M)
+    jobs = dict(zip(parts[1::2], parts[2::2]))
+    runs = {job: [r.strip() for r in re.findall(r"^\s+run:(.*)$", text, re.M)] for job, text in jobs.items()}
+    assert runs == {"host": ["pixi run check-commands", "pixi run test-host"],
+                    "build": ["pixi run build-${{ matrix.board }}"],
+                    "sim": ["pixi run sim-build", "pixi run sim-test"],
+                    "sim_web": ["python3 sim/build.py web --emcc em++", "node sim/test-page.js"]}
+    assert len(re.findall(r"\brun:", code)) == sum(map(len, runs.values()))
+    assert re.search(r"^    container: emscripten/emsdk:\d+\.\d+\.\d+$", jobs["sim_web"], re.M)
     assert "run: |" not in code and "shell:" not in code
     # a pull request's newer push replaces its run; a run on main is never dropped
     assert "group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}" in code
@@ -106,7 +114,6 @@ def test_ci_builds_every_board_and_runs_the_host_checks():
         "CI must run on every pull request and every push to main"
     for word in ("if:", "continue-on-error", "paths", "branches-ignore"):
         assert word not in code, word
-    assert re.findall(r"^  (\w+):\n    name:", code, re.M) == ["host", "build"]
     # CI never uploads firmware and never runs a task that talks to a controller
     for word in ("deploy-", "test-serial", "upload", "--transport=serial"):
         assert word not in code, word

@@ -402,6 +402,7 @@ const tests = {
         assert.deepStrictEqual([r.status, f.cmd, frameAt(r.stdout, f.end).cmd], [0, 0xdd, 0xd2]);
     }
 };
+process.exitCode = 1; // also when a promise never settles and Node ends before the last test
 (async () => {
     let failed = 0;
     for (const name in tests) {

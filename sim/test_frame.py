@@ -408,32 +408,43 @@ def test_controller_info_names_the_frame(arena):
 
 
 def test_a_host_that_reads_late_loses_no_reply():
-    """Section 5: within the 1 s the controller stops taking commands instead."""
+    """Section 5: within the 1 s the controller stops taking commands instead. How many it takes
+    first depends on the computer's own buffers, so the host sends until no more is taken."""
     with SimPort('--rows', 2) as port:
         fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-        data = b''.join(frame(i % 255 + 1, STOP if i % 2 else GET_RATE) for i in range(3000))
+        frames = [frame(i % 255 + 1, STOP if i % 2 else GET_RATE) for i in range(40000)]
+        data = b''.join(frames)
         sent, replies, got = 0, Reader(LARGEST_REPLY), []
-        quiet = time.monotonic()
-        while time.monotonic() - quiet < .3:                     # write until nothing more is taken
-            try:
-                n = os.write(fd, data[sent:sent + 700])
-                sent, quiet = sent + n, time.monotonic() if n else quiet
-            except BlockingIOError:
-                time.sleep(0.01)
-        assert sent < len(data)                                  # it did stop
-        end = time.monotonic() + 30
-        while len(got) < 3000 and time.monotonic() < end:
-            try:
-                got += replies.read(os.read(fd, 65536))
-            except BlockingIOError:
-                time.sleep(0.001)
-            if sent < len(data):
+        try:
+            quiet = time.monotonic()
+            while time.monotonic() - quiet < .3:                     # write until nothing more is taken
                 try:
-                    sent += os.write(fd, data[sent:sent + 700])
+                    n = os.write(fd, data[sent:sent + 700])
+                    sent, quiet = sent + n, time.monotonic() if n else quiet
                 except BlockingIOError:
-                    pass
-        os.close(fd)
-    assert [f[:2] for f in got] == [(i % 255 + 1, STOP if i % 2 else GET_RATE) for i in range(3000)]
+                    time.sleep(0.01)
+            assert sent < len(data)                                  # it did stop
+            count, size = 0, 0
+            while size < sent or count < 3000:                       # ends with a whole command
+                size, count = size + len(frames[count]), count + 1
+            data = data[:size]
+            end = time.monotonic() + 120
+            while len(got) < count and time.monotonic() < end:
+                try:
+                    more = os.read(fd, 65536)
+                    assert more, 'the simulator has ended'
+                    got += replies.read(more)
+                except BlockingIOError:
+                    time.sleep(0.001)
+                if sent < len(data):
+                    try:
+                        sent += os.write(fd, data[sent:sent + 700])
+                    except BlockingIOError:
+                        pass
+        finally:
+            os.close(fd)
+    assert [f[:2] for f in got] == [(i % 255 + 1, STOP if i % 2 else GET_RATE) for i in range(count)]
+    assert (replies.bad, replies.unfinished) == (0, 0)
 
 
 @pytest.mark.parametrize('pause', [False, True])
@@ -463,7 +474,7 @@ def test_a_host_that_never_reads_still_stops_the_display(pause):
         try:
             if pause:
                 sim.set('host-pause 600000')                     # no byte leaves the controller
-            data = b''.join(frame(i % 255 + 1, GET_RATE) for i in range(3000))
+            data = b''.join(frame(i % 255 + 1, GET_RATE) for i in range(20000))
             for part, lit in ((frame(1, ALL_ON, b'\3'), True), (data + frame(9, STOP), False)):
                 end = time.monotonic() + 15
                 while part:
@@ -476,7 +487,7 @@ def test_a_host_that_never_reads_still_stops_the_display(pause):
                     assert time.monotonic() < end, 'the display does not follow'
                     time.sleep(0.01)
             sim.set('host-pause 0')
-            assert 0 < len(left()) < 3000                        # first read, then ask: until USB has room, replies are dropped
+            assert 0 < len(left()) < 20000                       # first read, then ask: until USB has room, replies are dropped
             os.write(fd, frame(77, 0x1E))
             mode = left()
             assert [f[:2] for f in mode] == [(77, 0x1E)] and not mode[0][2][8] & 1
