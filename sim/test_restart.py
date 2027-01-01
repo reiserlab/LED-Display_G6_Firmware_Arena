@@ -182,6 +182,15 @@ def answers(h, text='01 ca'):
     return bytes.fromhex(r)
 
 
+def test_a_host_that_reads_late_gets_the_last_replies():
+    """More than the port holds at a time, and the reset behind it."""
+    with SimPort('--rows', 2, PATTERN) as port:
+        h = Host(port)
+        os.write(h.fd, b''.join(frame(n, 0xCA) for n in range(1, 61)) + frame(61, 0x01))
+        time.sleep(0.05)
+        assert [x[0] for x in Reader(LARGEST_REPLY).read(lost(h))] == list(range(1, 62))
+
+
 def test_the_port_goes_and_comes_back():
     """Times of the computer's clock: 0.3 s without a port, then no answer until setup() is over."""
     sim = SimPort('--rows', 2, PATTERN)

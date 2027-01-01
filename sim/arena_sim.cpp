@@ -888,10 +888,16 @@ static bool openPort() {
   linked = !::symlink(name.c_str(), port_link);
   return linked || failed(port_link);
 }
-// The USB port goes away. What the controller sent before is with the host: it gets 0.1 s to read it.
+// The USB port goes away. What the controller sent before is with the host: it gets 0.1 s to read it. Linux brings the
+// bytes to the host's side a moment later: only when nothing is left there for 20 ms, all is read.
 static void closePort() {
-  usbFlush();
-  for (int ms = 0, n = 0; ms < 100 && ::ioctl(pty_host, FIONREAD, &n) == 0 && n > 0; ++ms) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+  for (int empty = 0, n = 0; empty < 20 && std::chrono::steady_clock::now() < end;) {
+    usbFlush();
+    if (::ioctl(pty_host, FIONREAD, &n)) break;
+    empty = n > 0 || !Serial.tx.empty() ? 0 : empty + 1;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
   ::unlink(port_link);
   linked = false;
   ::close(pty_host);
