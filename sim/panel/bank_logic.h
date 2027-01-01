@@ -23,16 +23,8 @@ constexpr int kNumBanks = 4;
 // the 20-bit column word drives COL_PIN[c] = GPc).
 constexpr uint32_t kBankMask[kNumBanks] = {0x11111u, 0x22222u, 0x44444u, 0x88888u};
 
-// Option B window lengths (ns per row at level 15, range 0): violet, blue,
-// green, yellow-orange (v0.4). Chosen from the 2026-10-06 arena bench so
-// violet, blue and green emit equal photons and yellow about half. Sum
-// 44.9 µs.
-// BANK_WINDOWS_NS overrides the table at build time for a panel set with other
-// LEDs, e.g. -DBANK_WINDOWS_NS=7700,9900,16100,11300 (bench builds).
-#ifndef BANK_WINDOWS_NS
-#define BANK_WINDOWS_NS 4200, 5500, 12700, 22500
-#endif
-constexpr uint16_t kDefaultWindowNs[kNumBanks] = {BANK_WINDOWS_NS};
+// The window table of a panel comes from its type (panel_types.h), or from
+// a record stored on the panel (bank_store_logic.h).
 
 // Table limits. One window may take 45 µs; the four together may not exceed
 // 48 µs, so the row the scan makes from the table (scan_logic.h: 15 unit

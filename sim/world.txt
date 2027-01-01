@@ -8,10 +8,13 @@
 
 rows 2                        # rows the controller drives (as SET_ACTIVE_ROWS stores it)
 
-# panel LIST present | absent | firmware CRC | windows A,B,C,D (ns) | temp C
+# panel LIST present | absent | firmware CRC | type CODE | windows A,B,C,D | temp C
+# type: of the LEDs, as in the label of the panel: 205 four-color v0.5 (if not set), 204 four-color v0.4, 103 single-color,
+# 900 development; 0 no label. A panel without a known type shows the error PE06 in place of a frame.
+# windows: a table in ns that is stored in the panel and replaces the one of its type.
 panel 1-20 present
-panel 1-10 firmware 0b0b0005 windows 7700,9900,16100,11300
-panel 11-20 firmware 0a11ce04 windows 3200,4500,10200,29900
+panel 1-10 firmware 0b0b0005 type 205
+panel 11-20 firmware 0a11ce04 type 204
 panel 1-20 temp 32.5
 reference 0b0b0005            # CRC of the panel firmware file on the card (leave out: no file)
 # card patterns/bar.pat       # a pattern on the card; the path is relative to this file

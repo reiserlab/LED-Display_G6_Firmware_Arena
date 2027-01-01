@@ -451,7 +451,7 @@ def test_a_label_with_a_wrong_byte_is_refused(tmp_path):
     for reserved, error in ((0, 0), (1, 5)):
         body = bytes([8, 1, reserved]) + bytes(range(1, 9))
         (p,), r = panel_states(tmp_path, TWENTY, START + panel_message(1, 3, 3, *body, crc8(body)) + 'step 300\n' + panel_message(1, 24, 3, 6, 2, 0, 0) + 'state\n')
-        assert p['error'] == error and r[-1][3 + 11:3 + 19] == (bytes(8) if error else bytes(range(1, 9)))
+        assert p['error'] == error and r[-1][3 + 11:3 + 19] == (b'\xcd' + bytes(7) if error else bytes(range(1, 9)))   # 205: the label from the start
 
 
 def test_the_checksum_of_a_panel_covers_the_trigger_edge(tmp_path):
@@ -467,7 +467,76 @@ def test_the_checksum_of_a_panel_covers_the_trigger_edge(tmp_path):
         body = bytes([7, 0, edge]) + trig
         r = run(tmp_path, 'rows 2\npanel 1-20 present\n', START + panel_message(1, 3, 3, *body, crc8(body)) + panel_message(1, 24, 3, 6, 2, 0, 0))
         assert r[-2][4] == 7                                     # confirmed
-        assert u16(r[-1], 3 + 1 + 18) == crc16(b'\x01' + now + bytes([1 | edge << 1]) + trig)
+        assert u16(r[-1], 3 + 1 + 18) == crc16(b'\x01' + now + bytes([1 | edge << 1]) + trig + struct.pack('<4H', 39, 25, 26, 13))
+
+
+LABEL = panel_message(1, 24, 3, 6, 2, 0, 0)                      # reads the label page
+
+
+def set_panel(cmd, *body):
+    """0x05 table, 0x07 Triggered table, 0x08 label: action and nine bytes, with the check."""
+    body = bytes([cmd, *body]).ljust(11, b'\0')
+    return panel_message(1, 0, 3, *body, crc8(body[cmd == 5:]))   # the check of 0x05 leaves out the command
+
+
+@pytest.mark.parametrize('code, windows, flags, checksum', [
+    (205, [7700, 9900, 16100, 11300], 0x0F, 0x7BB8), (204, [3200, 4500, 10200, 29900], 0x0F, 0x082A),
+    (103, [4200, 5500, 12700, 22500], 0x0F, 0xDB55), (900, [8000] * 4, 0x0F, None), (304, [8000] * 4, 0x0B, None), (0, [8000] * 4, 0x09, None)])
+def test_the_type_of_a_panel_gives_its_table(tmp_path, code, windows, flags, checksum):
+    """The checksums are those in the release notes of the panel firmware (g6-panel-v0.9.0). 304 has no row in it, 0 is no label."""
+    (p,), r = panel_states(tmp_path, TWENTY + f'panel 1 type {code}\n', START + LABEL + 'state\n')
+    assert (p['type'], p['windows'], p['mode']) == (code, windows, int(code != 103)) and p['stored'] is None
+    page = r[-1][4:]
+    assert (page[0], page[1], u16(page, 10)) == (3, flags, code) and checksum in (None, u16(page, 18))
+
+
+def test_a_panel_without_a_type_shows_no_frame(tmp_path):
+    on, off, label, table = '02 ff 00\nstep 50\n', '01 00\nstep 50\n', set_panel(8, 1, 0, 205, 0) + 'step 300\n', set_panel(5, 0, 1, *struct.pack('<4H', 1000, 2000, 3000, 4000))
+    states, _ = panel_states(tmp_path, TWENTY + 'panel 1 type 0\n', START + 'state\n'.join([
+        off, table, 'step 6000\n' + on, 'step 3000\n', off + 'step 3000\n', on + off, label, on, off + table, set_panel(8, 2) + 'step 300\n', on, '']))
+    # A dark frame passes, a table is refused. PE06 comes again as long as lit frames come. The label is taken while it
+    # shows, and ends it. Without the label it is as before.
+    assert [p['error'] for p in states] == [0, 5, 6, 6, 0, 6, 0, 0, 0, 0, 6]
+    assert [p['light'] for p in states] == [0] * 7 + [1, 0, 0, 0]
+    assert [p['windows'][0] for p in states] == [8000] * 6 + [7700] * 2 + [1000] + [8000] * 2
+
+
+def test_a_panel_that_gets_another_type_drops_its_frame(tmp_path):
+    """A label with the same type leaves it as it is."""
+    states, _ = panel_states(tmp_path, TWENTY, START + '01 00\nstep 50\n' + ''.join(f'{set_panel(8, 1, 0, t, 0, 9)}step 300\nstate\n' for t in (205, 204)))
+    assert [(p['type'], p['command']) for p in states] == [(205, 0x11), (204, 0)]
+
+
+def test_a_type_that_is_set_while_it_runs(tmp_path):
+    """As with the command: a lit panel without a type goes dark, and a type ends PE06. What is not stored stays if the type does."""
+    states, r = panel_states(tmp_path, TWENTY, START + set_panel(7, 0, 0, *struct.pack('<4H', 2000, 2500, 3000, 3500)) + set_panel(8, 1, 0, 205, 0, 9) + 'step 300\n'
+                             'set panel 1 type 205\nset panel 1 windows 1000,2000,3000,4000\nstate\n02 ff 00\nstep 50\nstate\n'
+                             'set panel 1 type 0\nstate\nstep 50\nstate\nset panel 1 type 204\nstate\nstep 50\nstate\n01 00\nstep 50\n' + LABEL)
+    assert [(p['error'], p['light']) for p in states] == [(0, 0), (0, 1), (0, 0), (6, 0), (0, 0), (0, 1)]
+    assert [p['trig'][0] for p in states[:3]] == [2000, 2000, 2667] and [p['windows'][0] for p in states] == [1000] * 2 + [8000] * 2 + [1000] * 2
+    assert r[-1][4 + 10:4 + 16] == bytes([204, 0, 0, 0, 0, 0])   # the serial went with the label
+
+
+def test_a_type_and_a_table_in_any_order(tmp_path):
+    for line in ('type 103 windows 1000,2000,3000,4000', 'windows 1000,2000,3000,4000 type 103'):
+        (p,), _ = panel_states(tmp_path, TWENTY + f'panel 1 {line}\n', START + 'state\n')
+        assert (p['type'], p['mode'], p['windows']) == (103, 0, [1000, 2000, 3000, 4000])
+
+
+def test_another_type_ends_the_hold_of_an_led(tmp_path):
+    (tmp_path / 'w.txt').write_text(TWENTY + 'led 2\nsupply 180 0 0\n')
+    r = subprocess.run([PROGRAM, '--world', tmp_path / 'w.txt'], input=START + panel_message(1, 0, 3, 4, 1, 1, 5) + 'state\nset panel 1 type 204\nstate\n',
+                       capture_output=True, text=True, timeout=60)
+    assert [json.loads(x)['supply_ma'] for x in r.stdout.splitlines() if x[0] == '{'] == [182, 180]
+
+
+def test_a_stored_table_waits_for_the_type(tmp_path):
+    """Stored in the panel, it replaces the table of the type; without a type it is kept and not used."""
+    other = set_panel(8, 1, 0, 204, 0) + 'step 300\n'
+    states, _ = panel_states(tmp_path, TWENTY + 'panel 1 type 0 windows 1000,2000,3000,4000\n',
+                             START + 'state\n' + other + 'state\n' + set_panel(5, 2) + 'step 300\nstate\n')
+    assert [p['windows'][0] for p in states] == [8000, 1000, 3200]
+    assert [bool(p['stored']) for p in states] == [True, True, False]
 
 
 def load(reply):

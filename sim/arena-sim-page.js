@@ -126,7 +126,7 @@
         const lines = [], commands = [], untranslated = [];
         const rows = o.rows || 2, n = rows * (o.cols || 10);
         lines.push(`rows ${rows}`, `panel 1-${n} present`, 'reference 0b0b0005', `supply 180 60 ${4200 / n}`, 'led 2', 'noise 3');
-        if (!o.uniform) lines.push(`panel ${n / 2 + 1}-${n} firmware 0a11ce04 windows 3200,4500,10200,29900`);
+        if (!o.uniform) lines.push(`panel ${n / 2 + 1}-${n} firmware 0a11ce04 type 204`);
         for (let p = 1; p <= n; p++) lines.push(`panel ${p} temp ${31 + (p % 7) * 0.6}`);
         for (const p of o.absent || []) if (p <= n) lines.push(`panel ${p} absent`);
         const kit = o.kit === 'plain', calibrated = o.calibrated === undefined ? o.cal !== 'none' : o.calibrated;

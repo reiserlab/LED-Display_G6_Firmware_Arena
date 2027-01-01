@@ -147,9 +147,10 @@ Three settings are for the failure paths of a program:
 
 ## What it cannot do
 
-- **Panels** answer, hold their tables and show frames. Their message lengths, tables with checks and answers, diagnostics
-  record and reply tail are the panel firmware's own code (`sim/panel/`, from its `main` of 2027-01-01, `8f89854`). The rest is
-  a model written by hand after it. An error glyph is a dark panel that takes only queries for 3 s. A panel firmware update, frames stored in the panel, and trigger or gate signals are
+- **Panels** answer, hold their tables and show frames. Their message lengths, types, tables with checks and answers, diagnostics
+  record and reply tail are the panel firmware's own code (`sim/panel/`, from its `main` of 2027-01-01, `7950e1a`, the release
+  `g6-panel-v0.9.0`). The rest is a model written by hand after it. A panel has the label of a four-color v0.5 panel if `world.txt` does not
+  say another `type`. An error glyph is a dark panel that takes only queries and a label for 3 s. Storing in a panel never fails. A panel firmware update, frames stored in the panel, and trigger or gate signals are
   missing. The light is a sum over pixels and range, with no color and no timing.
 - **Supply current** is computed from that light, and with a fixed number of mA for an LED held on in an LED scan.
   The numbers in `world.txt` are examples, not measurements. The Qwiic bus is empty.
@@ -184,14 +185,16 @@ All on the simulator, none on a controller.
 
 | Check | Result |
 |---|---|
-| `pytest sim` (parser, vectors, files, panels, cables, power, load, restart, the link to the firmware) | 246 passed |
+| `pytest sim` (parser, vectors, files, panels, cables, power, load, restart, the link to the firmware) | 259 passed |
 | `node sim/test-page.js` | 47 passed (one needs `WEB_DISPLAY_TOOLS`) |
 | Native, WebAssembly and memory-checked builds on seven command lists, three of them with restarts | same bytes, no memory error |
 | The same with g++ 15 and for an x86 processor (six of the lists) | same bytes, but for the build's own name (0xCB) |
-| The firmware's own controller tests, unchanged, each file on a simulator of its own, with `world.txt`, the switches below and `TELEMETRY_RESET_OK=1` | 552 passed, 6 failed, 37 skipped (56 files) |
+| The firmware's own controller tests, unchanged, each file on a simulator of its own, with `world.txt`, the switches below and `TELEMETRY_RESET_OK=1` | 548 passed, 10 failed, 37 skipped (56 files) |
 
-The six failures:
+The ten failures:
 
+- `test_panel_identity.py` (4): it computes the checksum of a panel as before the panel types (`g6-panel-v0.9.0` also counts the dead
+  times), and stores a label with type 5, which that firmware does not know. A real panel with this firmware would fail them too.
 - `test_health.py`: the CPU load does not follow the frames (1).
 - `test_stream_trigger.py` sends frames for 4 rows (2; both pass with `--rows 4`).
 - `test_telemetry.py`: a frame goes to the panels in less than 1 us of the computer's clock, and the test wants more than 0;

@@ -23,8 +23,8 @@ BY_HAND = {
 # Files of the panel firmware. The first list needs nothing of the processor: sim/panel/ has copies, which the
 # panel model compiles, and --reviewed copies them again. The model in sim/world.cpp follows the second by hand.
 SHARED, FOLLOWED = [[f'panel/src/{f}' for f in names.split()] for names in (
-    'bank_logic.h bank_store_logic.h diag_logic.h isp_logic.h protocol.cpp protocol.h reply_tail_logic.h single_led_logic.h',
-    'bank_store.cpp constants.cpp diag.cpp isp.cpp message.cpp messenger.cpp panel_spi_custom.cpp')]
+    'bank_logic.h bank_store_logic.h diag_logic.h isp_logic.h panel_types.h protocol.cpp protocol.h reply_tail_logic.h scan_config.h scan_logic.h single_led_logic.h',
+    'bank_store.cpp constants.cpp diag.cpp display.cpp isp.cpp message.cpp messenger.cpp panel_spi_custom.cpp pattern.cpp')]
 PANEL = SHARED + FOLLOWED
 
 
