@@ -108,6 +108,16 @@ a commit leaves either the old record or the new one, and the reply says which. 
 record flags show "only one good EEPROM copy", set the deadband again (same value)
 to rewrite both.
 
+The non-blocking builds sample Analog In 2 on the second converter (ADC2); other builds,
+and every build before 2026-12-22, read it on ADC1. The two differ by some mV at the
+BNC (3 to 6 mV on the one board measured, 0 to 5 V). A build that loads a record whose Analog In 2 points were taken on the other
+converter keeps them in force and sets record flags bit 6 (0x40): **repeat the
+calibration of Analog In 2**. The mark stays through a restart, a deadband change and a
+calibration of Analog In 1; a commit or a clear of Analog In 2 removes it.
+`scripts/analog_cal.py PORT status` prints it, and `verify 2 MV` prints it and writes
+`"repeat_calibration": true` to its log; the residual limits stay the same. `0xA4` and
+`0x97` show such an input as calibrated. Details: `docs/analog-in-sampling.md`.
+
 Commands: `SET_ANALOG_CAL` 0xA6 with actions *sample point A*, *sample point B* (each
 with the true voltage as int16 mV), *commit* (with the date as Unix time and, after it,
 an optional method byte, section 4.1), *discard*,

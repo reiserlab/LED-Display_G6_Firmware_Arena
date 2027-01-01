@@ -1,0 +1,14 @@
+cleanup done: dark, derived table, AD3 off
+Traceback (most recent call last):
+  File "/Users/reiserm/Documents/GitHub/LED-Display_G6_Firmware_Arena/.claude/worktrees/panel-trig-identity/bench-10-10-v2/pd_scan.py", line 359, in <module>
+    main()
+    ~~~~^^
+  File "/Users/reiserm/Documents/GitHub/LED-Display_G6_Firmware_Arena/.claude/worktrees/panel-trig-identity/bench-10-10-v2/pd_scan.py", line 311, in main
+    acquire(step, c)
+    ~~~~~~~^^^^^^^^^
+  File "/Users/reiserm/Documents/GitHub/LED-Display_G6_Firmware_Arena/.claude/worktrees/panel-trig-identity/bench-10-10-v2/pd_scan.py", line 261, in acquire
+    log(**meta_in, acq=c["acq"], w1=trig.get("w1"), frames_sent=st["k"], file=fname, scope=meta)
+    ~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/reiserm/Documents/GitHub/LED-Display_G6_Firmware_Arena/.claude/worktrees/panel-trig-identity/bench-10-10-v2/pd_scan.py", line 138, in log
+    rec = dict(time=time.strftime("%Y-%m-%d %H:%M:%S"), detector=a.detector, sensor_moved=a.sensor_moved, rows=a.rows, cols=a.cols, **rec)
+TypeError: dict() got multiple values for keyword argument 'detector'

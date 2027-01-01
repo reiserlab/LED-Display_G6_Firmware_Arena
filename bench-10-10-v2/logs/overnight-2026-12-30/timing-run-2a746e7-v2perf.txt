@@ -1,0 +1,15 @@
+== opcode-sweep 06:45:38
+   exit 0: ALL PASS
+== sampler 06:45:39
+   exit 0: ALL PASS
+== metronome 06:46:32
+   exit 0: 
+== open-loop 06:49:34
+   exit 0: ALL PASS
+== open-loop-back 06:49:46
+   exit 0: ALL PASS
+== noise-usb 06:49:58
+   exit 0: ALL PASS
+== pattern-run 06:52:21
+   exit 0: ALL PASS
+== done 07:02:22

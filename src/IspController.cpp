@@ -181,13 +181,24 @@ FLASHMEM bool IspController::sendPanelBankWindows(uint8_t panel_index, uint8_t a
   return sent;
 }
 
+FLASHMEM bool IspController::sendPanelSetRecord(uint8_t panel_index, uint8_t cmd, const uint8_t body[10]) {
+  uint8_t msg[G6::block_byte_count_set_bank_windows] = { G6::header_version_v3, cmd };
+  memcpy(msg + 2, body, 10);
+  msg[12] = G6::crc8_autosar(msg + 1, 11);   // over the command id and the 10 bytes after it
+  G6::stamp_header_parity(msg, sizeof(msg));
+  const uint16_t saved_mhz = spi_.getSpiClockMhz();
+  bool sent = sendCmd(panel_index, msg, sizeof(msg));
+  spi_.setSpiClockMhz(saved_mhz);
+  return sent;
+}
+
 FLASHMEM bool IspController::readPanelRecord(uint8_t panel_index, uint8_t cmd, uint8_t *reply,
-                                             uint8_t *raw, const char **err) {
+                                    uint8_t *raw, const char **err, uint8_t page) {
   constexpr size_t kReply = G6::panel_diag_reply_byte_count;
   constexpr size_t kRead  = G6::panel_diag_read_byte_count;
   memset(raw, 0, kRead);
   memset(reply, 0, kReply);
-  uint8_t query[G6::block_byte_count_panel_diag] = { G6::header_version_v3, cmd, 0, 0, 0 };
+  uint8_t query[G6::block_byte_count_panel_diag] = { G6::header_version_v3, cmd, page, 0, 0 };
   G6::stamp_header_parity(query, sizeof(query));
 
   // Empty this panel's reply queue first. The panel queues len + 2 bytes for

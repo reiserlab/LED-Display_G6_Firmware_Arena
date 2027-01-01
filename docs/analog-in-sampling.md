@@ -3,6 +3,100 @@
 **Status: built, not yet run on hardware (2026-12-13).** Opcodes 0x90/0x91 were
 decided 2026-12-13; `g6_03-controller.md` still has to list them. Source: `src/AinSampler.h`.
 
+## Metronome builds (feature bit 15): what differs
+
+This document describes the blocking builds. In the non-blocking builds the
+metronome (`src/Metronome.h`; README.md, "Operating modes and the metronome")
+owns the ADC, and these points differ from the text below:
+
+- Both inputs are sampled from boot, whether or not a channel is active. The
+  mask of `0x90` selects only the channels that are logged; mask 0 stops the
+  logging. Flag bit 0 (sampling) of `0x91` is always set.
+- A sample is the mean of that millisecond's conversions, not one conversion.
+  The two inputs are converted at the same moment, Analog In 1 on ADC1 and
+  Analog In 2 on ADC2, once per metronome tick between panel sends: 7
+  conversions a millisecond each on a board with the supply-current input
+  (every seventh tick is used for the supply current instead, so one
+  millisecond in seven has 6), 8 on the others. A conversion that would fall
+  inside a panel send is not taken, and when one of the two converters did
+  not finish neither result is taken, so the number can be lower. `0xA5`
+  returns the latest 1 ms mean; the minimum and maximum of a log sample are
+  single conversions.
+- **`missed` is not always 0.** On these builds `missed` of `0x91` counts
+  the milliseconds in which neither input had a conversion: that millisecond
+  has no new sample (the 1 ms record repeats the last value, flagged held).
+  It happens while a blocking panel exchange holds the SPI bus for longer
+  than a millisecond: no conversion is started into a transfer, and one that
+  was running when it began is dropped. Blocking exchanges are the panel
+  scans, fingerprints and panel reads, which need a stopped display. Measured
+  on the arena_10-10 v2 bench board (2026-12-30): 141 such milliseconds in
+  three fingerprint sweeps of 20 panels (about 2.4 ms per panel), and about
+  195 in the first 12 s after a start (most likely the panel scan at boot; not
+  traced). While a display runs it must stay 0. The single conversions are
+  counted apart, in `GET_METRONOME` (0x95): skipped (not started) and missed
+  (not finished, or dropped for a transfer). A conversion is skipped when its
+  panel pair leaves less than 23 us of the tick (one conversion of the two
+  inputs takes 20.9 us), or when a blocking transfer has the bus. Measured on
+  the same board (2026-12-30, 20 pairs at 400 frames/s, a probe build that
+  records every pair's end): a pair ends 91 us after its tick (nine in ten),
+  93 to 95 us otherwise, so 7 to 11 us are to spare. Two things were found to
+  skip conversions while a display runs. (1) The three dark frames of a Stop
+  or of a trial's end are blocking transfers: 13 conversions skipped and at
+  most one missed, in 5.5 ms, every time. (2) On a v2 board without a USB-C
+  PD contract the main loop reads the USB-C controller over I2C every 250 ms;
+  while it does, the pair on the second bus ends 5 to 9 us later (96 to
+  100 us; the interrupts are not late, the transfer itself is longer). With
+  the 26 us that were asked for until 2026-12-30 (a pair had to end by 99 us)
+  that skipped 2 to 4 conversions per second, 250 ms apart, in some runs and
+  builds and not in others (in one probe build the same pairs ended at 96 to
+  97 us and none was skipped). The write of the frame-number output (I2C,
+  once a frame) moves a pair to 94 or 95 us and skips nothing. No 1 ms sample
+  was held for a skipped conversion in any run. Streamed frames (0.5 to 1
+  skipped per second, measured before the change) were not traced.
+  `SET_METRONOME` (0x94) bit 0
+  clears those; `missed` of `0x91` restarts when sampling does.
+- **Calibration.** The calibration (0xA6) reads each input on the converter
+  that samples it. The two converters differ by a few counts, so the stored
+  record says which converter its Analog In 2 points were taken on. A record
+  made on a blocking build, or on a metronome build from before 2026-12-22
+  (both read Analog In 2 on ADC1), keeps its Analog In 2 points when a
+  metronome build loads it. They stay in force and are marked: `0xA7` flags
+  bit 6 (0x40), "repeat the calibration of Analog In 2". Measured on the
+  arena_10-10 v2 bench board (2026-12-29): the input reads 0.6 to 1.3 counts
+  (3 to 6 mV at the BNC) higher on ADC2 than on ADC1, against 100 to 150 mV
+  of error of the nominal scale. That is one board, one evening, 0 to 5 V: an
+  estimate, not a limit, so the mark means what it says. `0xA4`, `0x97` and
+  the log show such an input as calibrated; only the record has the mark
+  (`0xA7`, and the `0xA6` replies that carry the record), and an
+  offset of some mV matters for Mode 4 with a small or zero deadband on a
+  difference of the two inputs. The mark stays through a restart and through
+  a save for something else (a deadband, a calibration of Analog In 1). A
+  commit of new Analog In 2 points, or a clear of that input, removes it. The
+  other way round is the same (a blocking build marks Analog In 2 points
+  taken on ADC2). A build from before 2026-12-22 does not know the mark: it
+  takes a record that a newer build saved with Analog In 2 points of ADC2 for
+  another raw scale and drops the points of both inputs. Going back to a build
+  between 2026-12-22 and this change (`84ddb2f`) drops marked Analog In 2
+  points in memory at its start, and its next save (a deadband, for example)
+  stores the record without them. So note the record (`analog_cal.py PORT
+  status`) before an older build goes on a calibrated controller.
+- **LED scan (bench builds).** While it runs it has ADC2: Analog In 2 and the
+  supply current are not converted, and Analog In 1 is still sampled. `0x97`
+  flags the held values; `0xA4`, `0xA5` and the log repeat the last Analog
+  In 2 value without a flag. ADC2 changes hands between two 1 ms samples.
+- **Without the sampler** (the metronome did not start) `0xA4` and `0xA5`
+  convert on request, each input on its own converter. When a converter gives
+  no reading they answer status 1; they do not read the input on the other
+  converter.
+- **Supply-current mean.** The window of `0x9B` takes every 1 ms value once
+  and counts it with the number of conversions behind it (two in one
+  millisecond of seven), so every conversion has the same weight in the
+  window mean (sum / count). Its minimum and maximum are of the 1 ms values.
+- A millisecond in which an input had no conversion repeats its previous
+  value (counted; `0x97` flags it per sample).
+- The 1 ms samples themselves are read with `GET_ANALOG_SAMPLES` (0x97).
+- `0x90` with an active channel is refused when the metronome did not start.
+
 ## What it does
 
 When the host marks an analog input as active, the controller samples both
@@ -31,6 +125,10 @@ inputs in turn, the same converter the calibration used).
 `SET_ANALOG_IN_CONFIG` 0x90: `[04 90 active_mask log_hz_lo log_hz_hi]`
 
 - `active_mask`: bit0 = Analog In 1, bit1 = Analog In 2. 0 stops sampling.
+  Metronome builds (feature bit 15) sample both inputs from boot, whatever the
+  mask: there the mask selects the channels that are logged, 0 stops the
+  logging, and flag bit 0 (sampling) is always set. See README.md, "Operating
+  modes and the metronome".
 - `log_hz`: 0 (off), 10, 50, 100, 250 or 500.
 - Not stored: the host sends it after connecting, from its rig configuration.
 - Refused during a closed-loop trial.

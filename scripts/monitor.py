@@ -4,9 +4,9 @@ Wraps `pio device monitor` so the monitor-* pixi tasks work the same on Linux,
 macOS and Windows (no bash, tee or date needed), and finds the arena's serial
 port by its USB descriptor rather than a Linux-only /dev/serial/by-id glob.
 
-    pixi run monitor-10-10                  # auto-detect the arena
-    pixi run monitor-10-10 -- --port COM5   # explicit port
-    pixi run monitor-12-18 -- --filter time # anything else is passed to pio
+    pixi run monitor-10-10-v2                  # auto-detect the arena
+    pixi run monitor-10-10-v2 -- --port COM5   # explicit port
+    pixi run monitor-10-14 -- --filter time    # anything else is passed to pio
 
 Port detection is shared with the pytest conftests, see scripts/arena_port.py.
 """

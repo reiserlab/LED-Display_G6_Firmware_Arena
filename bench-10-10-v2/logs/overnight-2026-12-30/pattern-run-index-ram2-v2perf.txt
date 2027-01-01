@@ -1,0 +1,15 @@
+pattern run index-ram2-v2perf, 60 s 2026-12-30 09:33:14 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 21 zz_overnight_range5.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; 20 pairs, metronome 8000 Hz, 20 ticks per frame
+ran 60.0 s, 2400 polls (40.0 per second), 60003 samples, 0 lost by the poller
+counters at the start: MetronomeCounters(version=1, sending=True, supply_sampled=True, analog_paused=False, metronome_hz=8000, ticks_per_frame=20, pairs=20, ticks_lost=0, ticks=287171, frames=1, late_slots=0, skipped_slots=0, skipped_frames=0, conversions=21, conv_skipped=0, conv_missed=0, samples=35896, samples_held=0, isr_max_us=4, last_frame_us=0)
+counters at the end:   MetronomeCounters(version=1, sending=True, supply_sampled=True, analog_paused=False, metronome_hz=8000, ticks_per_frame=20, pairs=20, ticks_lost=0, ticks=767188, frames=24002, late_slots=0, skipped_slots=0, skipped_frames=0, conversions=480038, conv_skipped=0, conv_missed=0, samples=95898, samples_held=0, isr_max_us=4, last_frame_us=2465)
+frames 24001 (400.00 per second), late slots 0, skipped slots 0, skipped frames 0, ticks lost 0, conversions missed 0, skipped 0, samples held 0 of 60002 stored (0 of 60003 read), longest tick interrupt 4 us, last frame 2465 us
+frame position, every 263.7 ms: 227 reads, 20 different values of 20 frames
+ai1: mean 144.3 mV, sd 8.14 mV, peak to peak 56 mV, held 0.000 %, clipped 0.000 %
+ai2: mean 148.6 mV, sd 9.26 mV, peak to peak 69 mV, held 0.000 %, clipped 0.000 %
+supply: mean 1087 mA, sd 3.4 mA
+health at the end: arena state 3, uptime 101.2 s, loop max since boot 1232862 us, sd reads 24003, sd read max 867 us, sd errors 0
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 2
+ALL PASS
+wrote bench-10-10-v2/logs/pattern_run_index-ram2-v2perf_20261230_093414.txt

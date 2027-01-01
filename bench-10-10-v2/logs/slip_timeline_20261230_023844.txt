@@ -1,0 +1,47 @@
+slip timeline 2026-12-30 02:38:43 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+       telemetry: 1886 earlier records read and discarded {'sd_reads': 2, 'cmd': 36, 'state_change': 11, 'panel_temp': 220, 'sd_open': 1, 'sd_layout': 1, 'frame': 1569, 'panel_status': 40, 'boot': 1, 'panel_reply': 2, 'panel_reply_raw': 2, 'telemetry': 1}
+   -1497 us      state {'kind': 7, 'kind_name': 'sd_open', 'code': 0, 'arg': 1}
+   -1497 us      state {'kind': 11, 'kind_name': 'sd_layout', 'code': 1, 'arg': 64, 'contiguous': True, 'exfat': False, 'legacy_seek': False, 'no_same_index_skip': False, 'rows_skipped': False, 'sectors_per_cluster': 64}
+    -437 us      state {'kind': 2, 'kind_name': 'state_change', 'code': 3, 'arg': 1, 'state_name': 'OPEN_LOOP'}
+    -435 us      serviceOpenLoop: 0 us
+    -435 us      transmitOnRefresh: 357 us
+     -78 us      longest time outside the two: 0 us
+       0 us  FRAME   0 on the panels (record 0); sd read 434, request age 1496, superseded 0
+       5 us      serviceOpenLoop: 0 us
+       5 us      transmitOnRefresh: 382 us
+     387 us      longest time outside the two: 9 us
+    1255 us      serviceOpenLoop: 1139 us
+    2394 us      transmitOnRefresh: 381 us
+    2775 us      longest time outside the two: 8 us
+    5000 us  FRAME   1 on the panels (record 1); sd read 467, request age 3744, superseded 0
+    5004 us      serviceOpenLoop: 0 us
+    5004 us      transmitOnRefresh: 382 us
+    5386 us      longest time outside the two: 9 us
+    5390 us      serviceOpenLoop: 1136 us
+    6526 us      transmitOnRefresh: 380 us
+    6906 us      longest time outside the two: 4 us
+    7500 us  FRAME   2 on the panels (record 2); sd read 464, request age 2110, superseded 0
+    7506 us      serviceOpenLoop: 0 us
+    7506 us      transmitOnRefresh: 381 us
+    7887 us      longest time outside the two: 9 us
+    7891 us      serviceOpenLoop: 1135 us
+    9026 us      transmitOnRefresh: 381 us
+    9407 us      longest time outside the two: 4 us
+   10000 us  FRAME   3 on the panels (record 3); sd read 464, request age 2108, superseded 0
+   10006 us      serviceOpenLoop: 0 us
+   10006 us      transmitOnRefresh: 382 us
+   10388 us      longest time outside the two: 8 us
+   10392 us      serviceOpenLoop: 1134 us
+   11526 us      transmitOnRefresh: 380 us
+   11906 us      longest time outside the two: 4 us
+   12500 us  FRAME   4 on the panels (record 4); sd read 462, request age 2107, superseded 0
+   12506 us      serviceOpenLoop: 0 us
+   12506 us      transmitOnRefresh: 382 us
+   12888 us      longest time outside the two: 9 us
+   12891 us      serviceOpenLoop: 1135 us
+   14026 us      transmitOnRefresh: 381 us
+   14407 us      longest time outside the two: 3 us
+   15000 us  FRAME   5 on the panels (record 5); sd read 463, request age 2108, superseded 0
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 0
+ALL PASS

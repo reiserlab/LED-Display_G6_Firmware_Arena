@@ -1,0 +1,13 @@
+2026-12-30 10:33:21
+build record 0 02040afc6464613532363466323032362d31322d3330636c617564652f66772d6d6f6465732d72616e67652d3534
+status 0 017f04010391f3217a038813b80b010603000000000000062c91010a2cd102002cc103002cb10400454106006437dcc8
+  flags 0x7F (chip 1, PG 1, VBUS 1, contract 1, PD on 1, caps 1), pd_state 4, CC line 1, Type-C current code 3, contract 5000 mV 3000 mA, 6 source objects, 3 PD messages, 0 failed sends, 0 hard resets, supply 890 mA, PG drops 0
+  source object 1: 0x0A01912C
+  source object 2: 0x0002D12C
+  source object 3: 0x0003C12C
+  source object 4: 0x0004B12C
+  source object 5: 0x00064145
+  source object 6: 0xC8DC3764
+raw 0: sw0 07 sw1 25 power 0f status0 93 status1 28  (910725316004000207000f000f0000000c010000932800)
+raw 1: sw0 07 sw1 25 power 0f status0 93 status1 28  (910725316004000207000f000f0000000c010000932800)
+raw 2: sw0 07 sw1 25 power 0f status0 93 status1 28  (910725316004000207000f000f0000000c010000932800)

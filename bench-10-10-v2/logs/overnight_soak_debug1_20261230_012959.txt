@@ -1,0 +1,19 @@
+soak debug1, 4 min, seed 11 2026-12-30 01:25:57 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 1 conftest.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; csv bench-10-10-v2/logs/overnight_soak_debug1_20261230_012557.csv
+01:26:57 25 trials, 0 failed checks; allon 2 (0 bad), closed 6 (0 bad), mode 1 (0 bad), open 8 (0 bad), show 4 (0 bad), stream 4 (0 bad)
+  panel replies since the start: {'checked': 949160, 'match': 474580, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 474580}
+  FAIL  trial 26: Analog Out 4500 mV, the inputs read 4797 and 4801 mV
+  FAIL  trial 28: Analog Out 4500 mV, the inputs read 4801 and 4804 mV
+  FAIL  trial 37: Analog Out 4500 mV, the inputs read 4800 and 4804 mV
+01:28:31 50 trials, 3 failed checks; allon 4 (0 bad), closed 12 (2 bad), mode 2 (0 bad), open 16 (0 bad), show 6 (0 bad), stream 10 (1 bad)
+  panel replies since the start: {'checked': 2442104, 'match': 1221052, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 1221052}
+  FAIL  trial 52: Analog Out 4500 mV, the inputs read 4802 and 4803 mV
+01:29:52 75 trials, 4 failed checks; allon 8 (0 bad), closed 17 (2 bad), mode 6 (0 bad), open 19 (1 bad), show 10 (0 bad), stream 15 (1 bad)
+  panel replies since the start: {'checked': 3711240, 'match': 1855620, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 1855620}
+  FAIL  trial 76 (allon, started 2.0 s ago, after a stop): arena state 0, expected 1
+  FAIL  trial 76 (allon range 5): 594 frames in 2.010 s, 804 expected at 400/s
+  panel replies since the start: {'checked': 3815560, 'match': 1907780, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 1907780}
+77 trials in 4.0 min; allon 9 (1 bad), closed 18 (2 bad), mode 6 (0 bad), open 19 (1 bad), show 10 (0 bad), stream 15 (1 bad)
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 5
+FAILED: trial 26: Analog Out 4500 mV, the inputs read 4797 and 4801 mV; trial 28: Analog Out 4500 mV, the inputs read 4801 and 4804 mV; trial 37: Analog Out 4500 mV, the inputs read 4800 and 4804 mV; trial 52: Analog Out 4500 mV, the inputs read 4802 and 4803 mV; trial 76 (allon, started 2.0 s ago, after a stop): arena state 0, expected 1; trial 76 (allon range 5): 594 frames in 2.010 s, 804 expected at 400/s

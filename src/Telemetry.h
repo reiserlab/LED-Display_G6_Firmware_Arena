@@ -51,17 +51,18 @@
 // the drain.
 //
 // MEMORY MAP (OCRAM / "RAM2", 0x20200000..0x20280000):
-//   .bss.dma (DMAMEM)      0x20200000 .. ~0x2020D9A0   (55.7 KB in this build)
+//   .bss.dma (DMAMEM)      0x20200000 .. ~0x2022C9A0   (2026-12-30: 147 KB in the production
+//                          10-10 v2 build, 178 KB in the builds with the LED scan)
 //   heap                   grows up from _heap_start = end of .bss.dma, and
 //                          the linker's _heap_end is the TOP of OCRAM — so
 //                          malloc CAN in principle reach this region
-//   [~390 KiB unused]
+//   [265 to 297 KiB unused]
 //   telemetry ring         0x2026F000 .. 0x2027F000    (this module)
 //   [3776 B gap]
 //   Health ISR/wdog record 0x2027FEC0 .. 0x2027FF20 (3 lines)
 //   Health breadcrumb      0x2027FF40 .. 0x2027FF60
 //   PJRC CrashReport       0x2027FF80 .. 0x20280000
-// HEAP GUARD. The heap would need ~390 KiB of malloc to reach the ring and
+// HEAP GUARD. The heap would need 265 KiB or more of malloc to reach the ring and
 // this firmware's heap use is small and static (SdFat, Wire) — but nothing
 // enforces that, so begin() AND every append compare the live heap break
 // (__brkval, startup.c) against kRingBase - kHeapGuardBytes. If the heap gets
@@ -111,19 +112,26 @@
 //         (dispatch→SPI latency: excludes USB/host queueing); superseded = frames
 //         loaded into frame_buf_ but replaced before any transfer since the last
 //         FRAME record (0 = every load was shown); flags bit0 = frame came from
-//         an SD read, bit1 = the pattern file is contiguous (O(1) seek path).
+//         an SD read, bit1 = the pattern file is contiguous (O(1) seek path),
+//         bit2 = open-loop playback read the frame ahead of time (metronome
+//         builds): sd_load_us is that earlier read and is not a part of
+//         req_age_us, which then holds the copy, the patches and the wait for
+//         the frame boundary.
 //         Ring layout version 2 (kVersion): a ring written by a 20 B-FRAME build
 //         is re-initialised at boot instead of being truncated by repairChain.
 //   STATE (type 3, 14 B): kind u8 @10, code u8 @11, arg u16 @12
 //         kind 1 boot          code = reset_cause & 0xFF, arg = prev breadcrumb op << 8 | prev_valid
 //         kind 2 state_change  code = new ArenaState, arg = pattern_id
 //         kind 3 error_glyph   code = CE code, arg = 0
-//         kind 4 sd_slow       code = 0, arg = readFrame µs / 100 (when > 20 ms)
+//         kind 4 sd_slow       code = phase | 0x80 when the read failed, arg = readFrame µs / 100
+//                              (when > kSdSlowThresholdUs, 10 ms)
+//                              (metronome builds: also for a read ahead of time that failed,
+//                              whatever it took; code bit 7 = the read failed)
 //         kind 5 ring_overrun  code = 0: arg = records evicted since the last marker
 //                              code = 0xFF: ring disabled, heap collision (arg 0)
 //         kind 6 telemetry     code = SET_TELEMETRY flags, arg = rate (records/s)
-//                              code = 0xED: USB serial input dropped to resynchronize (incomplete or
-//                              unframeable command), arg = first byte of the dropped data
+//                              code = 0xED: USB serial input that was no frame, arg = bytes dropped
+//                              since the last such record (at most one record per 250 ms)
 //         kind 7 sd_open       code = openPattern CE result, arg = pattern_id
 //         kind 8 wdog_context  (boot after a watchdog reset) code = EXC_RETURN & 0xFF,
 //                              arg = xPSR IPSR (bits 0-8) | prior isr_last << 9 (bits 9-15)
@@ -132,7 +140,8 @@
 //         kind 11 sd_layout    after every sd_open: code bit0 = pattern file contiguous (FILE_FLAG_CONTIGUOUS
 //                              set by contiguousRange → O(1) seeks), bit1 = exFAT volume, bit2 = legacy seek forced
 //                              (SET_SD_DIAG 0xCE bit0: contiguousRange skipped at this open), bit3 = same-index
-//                              skip disabled (0xCE bit1); arg = sectors per cluster
+//                              skip disabled (0xCE bit1), bit4 = the file has more panel rows than the
+//                              controller sends (rows 1..active shown, PatternFit.h); arg = sectors per cluster
 //         kind 12 sd_slow_ctx  follows every sd_slow: code = SdFat card errorCode() (sticky: 0 = the driver never
 //                              saw an error this boot), arg = errorData() >> 16 = USDHC IRQSTAT bits 16-31 saved at
 //                              the LAST driver error (command/data timeout, CRC, end-bit, auto-CMD12, DMA error
@@ -141,6 +150,9 @@
 //         kind 13 sd_reads     at pattern close / re-open: reads = arg << code (binary shift so a 360k-read
 //                              trial fits) — readFrame calls while that pattern was open; the host cannot
 //                              derive it once same-index SET_FRAME_POSITIONs skip the SD read
+//                              (open-loop playback reads the next frame ahead of time, so the count
+//                              can be higher than the frames shown: by one for a display that was
+//                              stopped after that read)
 //         kind 14 sd_reads_ckpt every 30 000 reads while a pattern is open: cumulative reads so far = arg << code
 //                              (a lower bound of the final count if the run dies before kind 13)
 //         kind 15 dio_edge     see StateKind below
@@ -205,8 +217,11 @@ enum StateKind : uint8_t {
                         //     | (isr_last as it was when the watchdog fired) << 9   (7 bits; 0 = main loop)
   ST_PREV_ISR_COUNT = 9,  // after a watchdog reset, one per ISR id with a non-zero count: code = ISR id,
                           // arg = min(65535, count >> 12) (units of 4096 entries)
-  ST_TIMER_FAIL   = 10, // IntervalTimer::begin() failed (no free PIT channel): code = 0, arg = requested refresh Hz
-  ST_SD_LAYOUT    = 11, // after sd_open: code bit0 contiguous, bit1 exFAT, bit2 legacy seek (diag), bit3 no same-index skip (diag); arg = sectors/cluster
+  ST_TIMER_FAIL   = 10, // code 0: the refresh could not start, arg = requested refresh Hz (blocking builds: no free
+                        // PIT channel; metronome builds: the metronome is not running, or the rate is not one it can
+                        // send). code 1, 2: the metronome did not start at boot (Metronome.h kBeginNoTimer,
+                        // kBeginPriorities), arg = the metronome rate in Hz
+  ST_SD_LAYOUT    = 11, // after sd_open: code bit0 contiguous, bit1 exFAT, bit2 legacy seek (diag), bit3 no same-index skip (diag), bit4 the file has more panel rows than are sent (PatternFit.h); arg = sectors/cluster
   ST_SD_SLOW_CTX  = 12, // follows sd_slow: code = card errorCode(), arg = errorData() >> 16 (USDHC error bits)
   ST_SD_READS     = 13, // at pattern close/re-open: reads = arg << code (final count for that open)
   ST_SD_READS_CKPT = 14, // every 30k reads while a pattern is open: cumulative so far = arg << code (lower bound if the run dies)
@@ -239,6 +254,7 @@ constexpr uint8_t kSdSlowErrorFlag  = 0x80;
 // FRAME flags byte.
 constexpr uint8_t kFrameFlagSdRead     = 0x01;  // frame_buf_ was filled by readFrame
 constexpr uint8_t kFrameFlagContiguous = 0x02;  // the open pattern file is contiguous (O(1) seek path)
+constexpr uint8_t kFrameFlagReadAhead  = 0x04;  // open-loop playback read the frame ahead of time: sd_load_us lies before req_age_us began
 constexpr uint8_t kOverrunCodeEvicted       = 0x00;
 constexpr uint8_t kOverrunCodeHeapCollision = 0xFF;
 constexpr uint8_t kSyntheticCmd             = 0xFE;

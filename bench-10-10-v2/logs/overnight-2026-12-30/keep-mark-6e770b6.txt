@@ -1,0 +1,182 @@
+== flashed 68d20be-pd-boot.hex: the controller reports sha 68d20be7
+firmware 68d20be7, 2026-12-30 02:07:04
+== status
+record v2, 12-bit, source none, SD copy not written
+  Analog In 1: not calibrated, deadband 20 mV
+  Analog In 2: not calibrated, deadband 20 mV
+== calibrate
+  Analog In 1 point A: 500 mV at 2182.25 counts (sd 2.44, n 1024)
+  Analog In 2 point A: 500 mV at 2182.00 counts (sd 2.50, n 1024)
+  Analog In 1 point B: 4500 mV at 3031.94 counts (sd 2.50, n 1024)
+  Analog In 2 point B: 4500 mV at 3031.44 counts (sd 2.50, n 1024)
+record v2, 12-bit, source EEPROM, SD copy written
+  Analog In 1: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.25 counts, B = 4500 mV at 3031.94 counts, 4.7076 mV/count, 2026-12-30 02:07
+  Analog In 2: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.00 counts, B = 4500 mV at 3031.44 counts, 4.7090 mV/count, 2026-12-30 02:07
+  pass  Analog In 1 is calibrated (method 3)
+  pass  Analog In 2 is calibrated (method 3)
+== status
+record v2, 12-bit, source EEPROM, SD copy written
+  Analog In 1: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.25 counts, B = 4500 mV at 3031.94 counts, 4.7076 mV/count, 2026-12-30 02:07
+  Analog In 2: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.00 counts, B = 4500 mV at 3031.44 counts, 4.7090 mV/count, 2026-12-30 02:07
+ALL PASS
+-- exit 0
+== flashed 6e770b6-pd-boot.hex: the controller reports sha 6e770b68
+firmware 6e770b68, 2026-12-30 02:07:25
+== expect-marked
+record v2, 12-bit, source EEPROM, SD copy not written
+  Analog In 2: the points in force were taken on the other converter than this firmware samples it with: REPEAT ITS CALIBRATION
+  Analog In 1: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.25 counts, B = 4500 mV at 3031.94 counts, 4.7076 mV/count, 2026-12-30 02:07
+  Analog In 2: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.00 counts, B = 4500 mV at 3031.44 counts, 4.7090 mV/count, 2026-12-30 02:07
+  pass  both inputs calibrated
+  pass  flags bit 6 set: repeat the calibration of Analog In 2: flags 0x40
+  pass  0xA4 says both inputs calibrated: flags 0x07
+== levels
+  Analog Out mV   Analog In 1   Analog In 2   2 minus 1 (mV, mean of 200 reads; sd)
+            500         502.6         509.5      +6.9   (sd 2.6 / 2.9; counts 2182.7 / 2184.0)
+  pass    both read as calibrated at 500 mV
+           1500        1504.9        1511.5      +6.6   (sd 2.0 / 2.1; counts 2395.7 / 2396.9)
+  pass    both read as calibrated at 1500 mV
+           2500        2503.4        2509.0      +5.6   (sd 3.2 / 4.0; counts 2607.8 / 2608.8)
+  pass    both read as calibrated at 2500 mV
+           3500        3500.5        3506.5      +6.0   (sd 1.4 / 1.7; counts 2819.6 / 2820.5)
+  pass    both read as calibrated at 3500 mV
+           4500        4502.5        4508.4      +5.9   (sd 1.5 / 2.1; counts 3032.4 / 3033.2)
+  pass    both read as calibrated at 4500 mV
+== deadband
+  pass  Analog In 2 deadband stored
+  pass    points and bit 6 as before
+  pass    put back; points and bit 6 as before
+  pass  Analog In 1 deadband stored
+  pass    points and bit 6 as before
+  pass    put back; points and bit 6 as before
+== expect-marked
+record v2, 12-bit, source EEPROM, SD copy written
+  Analog In 2: the points in force were taken on the other converter than this firmware samples it with: REPEAT ITS CALIBRATION
+  Analog In 1: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.25 counts, B = 4500 mV at 3031.94 counts, 4.7076 mV/count, 2026-12-30 02:07
+  Analog In 2: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.00 counts, B = 4500 mV at 3031.44 counts, 4.7090 mV/count, 2026-12-30 02:07
+  pass  both inputs calibrated
+  pass  flags bit 6 set: repeat the calibration of Analog In 2: flags 0x41
+  pass  0xA4 says both inputs calibrated: flags 0x07
+== reset
+  pass  the same firmware answers after the reset: 6e770b68 before, 6e770b68 after
+  pass  the controller restarted: uptime 16.4 s before, 7.1 s after
+record v2, 12-bit, source EEPROM, SD copy not written
+  Analog In 2: the points in force were taken on the other converter than this firmware samples it with: REPEAT ITS CALIBRATION
+  Analog In 1: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.25 counts, B = 4500 mV at 3031.94 counts, 4.7076 mV/count, 2026-12-30 02:07
+  Analog In 2: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.00 counts, B = 4500 mV at 3031.44 counts, 4.7090 mV/count, 2026-12-30 02:07
+== expect-marked
+record v2, 12-bit, source EEPROM, SD copy not written
+  Analog In 2: the points in force were taken on the other converter than this firmware samples it with: REPEAT ITS CALIBRATION
+  Analog In 1: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.25 counts, B = 4500 mV at 3031.94 counts, 4.7076 mV/count, 2026-12-30 02:07
+  Analog In 2: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.00 counts, B = 4500 mV at 3031.44 counts, 4.7090 mV/count, 2026-12-30 02:07
+  pass  both inputs calibrated
+  pass  flags bit 6 set: repeat the calibration of Analog In 2: flags 0x40
+  pass  0xA4 says both inputs calibrated: flags 0x07
+== calibrate1
+  Analog In 1 point A: 500 mV at 2182.38 counts (sd 2.44, n 1024)
+  Analog In 1 point B: 4500 mV at 3032.00 counts (sd 2.44, n 1024)
+record v2, 12-bit, source EEPROM, SD copy written
+  Analog In 2: the points in force were taken on the other converter than this firmware samples it with: REPEAT ITS CALIBRATION
+  Analog In 1: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.38 counts, B = 4500 mV at 3032.00 counts, 4.7080 mV/count, 2026-12-30 02:07
+  Analog In 2: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.00 counts, B = 4500 mV at 3031.44 counts, 4.7090 mV/count, 2026-12-30 02:07
+  pass  Analog In 1 is calibrated (method 3)
+== expect-marked
+record v2, 12-bit, source EEPROM, SD copy written
+  Analog In 2: the points in force were taken on the other converter than this firmware samples it with: REPEAT ITS CALIBRATION
+  Analog In 1: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.38 counts, B = 4500 mV at 3032.00 counts, 4.7080 mV/count, 2026-12-30 02:07
+  Analog In 2: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.00 counts, B = 4500 mV at 3031.44 counts, 4.7090 mV/count, 2026-12-30 02:07
+  pass  both inputs calibrated
+  pass  flags bit 6 set: repeat the calibration of Analog In 2: flags 0x41
+  pass  0xA4 says both inputs calibrated: flags 0x07
+== calibrate2
+  Analog In 2 point A: 500 mV at 2182.88 counts (sd 2.44, n 1024)
+  Analog In 2 point B: 4500 mV at 3032.31 counts (sd 2.25, n 1024)
+record v2, 12-bit, source EEPROM, SD copy written
+  Analog In 1: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.38 counts, B = 4500 mV at 3032.00 counts, 4.7080 mV/count, 2026-12-30 02:07
+  Analog In 2: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.88 counts, B = 4500 mV at 3032.31 counts, 4.7090 mV/count, 2026-12-30 02:07
+  pass  Analog In 2 is calibrated (method 3)
+== expect-clean
+record v2, 12-bit, source EEPROM, SD copy written
+  Analog In 1: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.38 counts, B = 4500 mV at 3032.00 counts, 4.7080 mV/count, 2026-12-30 02:07
+  Analog In 2: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.88 counts, B = 4500 mV at 3032.31 counts, 4.7090 mV/count, 2026-12-30 02:07
+  pass  flags bit 6 clear: flags 0x01
+== levels
+  Analog Out mV   Analog In 1   Analog In 2   2 minus 1 (mV, mean of 200 reads; sd)
+            500         501.7         503.5      +1.7   (sd 2.4 / 2.8; counts 2182.7 / 2183.6)
+  pass    both read as calibrated at 500 mV
+Traceback (most recent call last):
+  File "bench-10-10-v2/cal_keep_mark.py", line 249, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "bench-10-10-v2/cal_keep_mark.py", line 204, in main
+    s = ac.read_stats(t, 200)
+  File "scripts/analog_cal.py", line 87, in read_stats
+    a = cmd(t, GET_AIN)
+  File "scripts/analog_cal.py", line 78, in cmd
+    status, _, payload, _ = t.command(op, data)
+                            ~~~~~~~~~^^^^^^^^^^
+  File "scripts/../tests/transport.py", line 106, in command
+    raw = self._recv_raw(timeout)
+  File "scripts/../tests/transport.py", line 274, in _recv_raw
+    raise RuntimeError(f"serial response timeout ({timeout}s)")
+RuntimeError: serial response timeout (1.0s)
+-- exit 1
+== flashed 68d20be-pd-boot.hex: the controller reports sha 68d20be7
+firmware 68d20be7, 2026-12-30 02:07:59
+== calibrate
+  Analog In 1 point A: 500 mV at 2182.25 counts (sd 2.50, n 1024)
+  Analog In 2 point A: 500 mV at 2182.06 counts (sd 2.50, n 1024)
+  Analog In 1 point B: 4500 mV at 3031.88 counts (sd 2.50, n 1024)
+  Analog In 2 point B: 4500 mV at 3031.44 counts (sd 2.50, n 1024)
+record v2, 12-bit, source EEPROM, SD copy written
+  Analog In 1: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.25 counts, B = 4500 mV at 3031.88 counts, 4.7080 mV/count, 2026-12-30 02:08
+  Analog In 2: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.06 counts, B = 4500 mV at 3031.44 counts, 4.7093 mV/count, 2026-12-30 02:08
+  pass  Analog In 1 is calibrated (method 3)
+  pass  Analog In 2 is calibrated (method 3)
+ALL PASS
+-- exit 0
+== flashed 6e770b6-pd-boot.hex: the controller reports sha 6e770b68
+firmware 6e770b68, 2026-12-30 02:08:21
+== expect-marked
+record v2, 12-bit, source EEPROM, SD copy not written
+  Analog In 2: the points in force were taken on the other converter than this firmware samples it with: REPEAT ITS CALIBRATION
+  Analog In 1: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.25 counts, B = 4500 mV at 3031.88 counts, 4.7080 mV/count, 2026-12-30 02:08
+  Analog In 2: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.06 counts, B = 4500 mV at 3031.44 counts, 4.7093 mV/count, 2026-12-30 02:08
+  pass  both inputs calibrated
+  pass  flags bit 6 set: repeat the calibration of Analog In 2: flags 0x40
+  pass  0xA4 says both inputs calibrated: flags 0x07
+== clear2
+record v2, 12-bit, source EEPROM, SD copy written
+  Analog In 1: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.25 counts, B = 4500 mV at 3031.88 counts, 4.7080 mV/count, 2026-12-30 02:08
+  Analog In 2: not calibrated, deadband 20 mV
+  pass  cleared
+== expect-ch2-gone
+record v2, 12-bit, source EEPROM, SD copy written
+  Analog In 1: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.25 counts, B = 4500 mV at 3031.88 counts, 4.7080 mV/count, 2026-12-30 02:08
+  Analog In 2: not calibrated, deadband 20 mV
+  pass  Analog In 1 calibrated, Analog In 2 not
+  pass  flags bit 6 clear: flags 0x01
+== reset
+  pass  the same firmware answers after the reset: 6e770b68 before, 6e770b68 after
+  pass  the controller restarted: uptime 14.6 s before, 7.1 s after
+record v2, 12-bit, source EEPROM, SD copy not written
+  Analog In 1: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.25 counts, B = 4500 mV at 3031.88 counts, 4.7080 mV/count, 2026-12-30 02:08
+  Analog In 2: not calibrated, deadband 20 mV
+== expect-ch2-gone
+record v2, 12-bit, source EEPROM, SD copy not written
+  Analog In 1: CALIBRATED (Analog Out loopback, commanded values (approximate)), deadband 20 mV, A = 500 mV at 2182.25 counts, B = 4500 mV at 3031.88 counts, 4.7080 mV/count, 2026-12-30 02:08
+  Analog In 2: not calibrated, deadband 20 mV
+  pass  Analog In 1 calibrated, Analog In 2 not
+  pass  flags bit 6 clear: flags 0x00
+== clear
+record v2, 12-bit, source EEPROM, SD copy written
+  Analog In 1: not calibrated, deadband 20 mV
+  Analog In 2: not calibrated, deadband 20 mV
+  pass  cleared
+== status
+record v2, 12-bit, source EEPROM, SD copy written
+  Analog In 1: not calibrated, deadband 20 mV
+  Analog In 2: not calibrated, deadband 20 mV
+ALL PASS
+-- exit 0
+== done

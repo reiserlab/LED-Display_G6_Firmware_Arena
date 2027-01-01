@@ -1,0 +1,115 @@
+opcode sweep 2026-12-30 01:25:09 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+1. reads without an argument
+  pass  0x17 GET_REFRESH_RATE_CMD: status 0 2 B
+  pass  0x1C GET_PANEL_DISPLAY_MODE_CMD: status 0 1 B
+  pass  0x1E GET_OPERATING_MODE_CMD: status 0 16 B
+  pass  0x33 GET_FRAMES_SENT_CMD: status 0 4 B
+  pass  0x72 GET_FRAME_POSITION_CMD: status 0 4 B
+  pass  0x80 GET_FILE_COUNT_CMD: status 0 2 B
+  pass  0x91 GET_ANALOG_IN_CONFIG_CMD: status 0 21 B
+  pass  0x93 GET_DIO34_PWM_CMD: status 0 16 B
+  pass  0x95 GET_METRONOME_CMD: status 0 52 B
+  pass  0x9B GET_POWER_INPUT_CMD: status 0 24 B
+  pass  0xA1 GET_AO_VOLTAGE_CMD: status 0 6 B
+  pass  0xA4 GET_ANALOG_IN_CMD: status 0 5 B
+  pass  0xA5 GET_ANALOG_IN_RAW_CMD: status 0 4 B
+  pass  0xA7 GET_ANALOG_CAL_CMD: status 0 34 B
+  pass  0xAB GET_DIGITAL_OUT_CMD: status 0 2 B
+  pass  0xAD GET_DIO_ROLE_CMD: status 0 4 B
+  pass  0xAF GET_DIO34_CMD: status 0 7 B
+  pass  0xB0 GET_I2C_SCAN_CMD: status 0 2 B
+  pass  0xC1 GET_ETHERNET_IP_ADDRESS_CMD: status 0 0 B
+  pass  0xC2 GET_CONTROLLER_INFO_CMD: status 0 13 B
+  pass  0xC4 GET_DIAG_OUTPUT_CMD: status 0 1 B
+  pass  0xC6 GET_SPI_CLOCK_CMD: status 0 2 B
+  pass  0xCA GET_HEALTH_CMD: status 0 140 B
+  pass  0xCB GET_FIRMWARE_VERSION_CMD: status 0 46 B
+  pass  0xCC GET_CRASHREPORT_CMD: status 0 128 B
+  pass  0xCD GET_SD_INFO_CMD: status 0 30 B
+  pass  0xD1 GET_PANEL_INVENTORY_CMD: status 0 178 B
+  pass  0xD2 GET_ACTIVE_ROWS_CMD: status 0 4 B
+  pass  0xD4 GET_PANEL_REPLY_STATS_CMD: status 0 149 B
+  pass  0xD8 GET_PANEL_TAIL_CMD: status 0 164 B
+  pass  0xDA GET_LED_SCAN_CMD: status 0 36 B
+  pass  0xDE GET_PANEL_IDENTITY_CMD: status 0 10 B
+  pass  0xE3 GET_FIRMWARE_INFO_CMD: status 1 25 B
+2. the same reads with extra bytes
+  pass  every read with extra bytes was answered
+3. reads that need an argument
+  pass  0x82 GET_PATTERN_FILENAME_CMD without its argument is refused: status 1 b'Expected [03 82 idx_lo idx_hi]'
+  pass  0x82 GET_PATTERN_FILENAME_CMD with an index that does not exist is refused: status 1 b'Index out of range'
+  pass  0x88 GET_PATTERN_INFO_CMD without its argument is refused: status 1 b'Expected [03 88 idx_lo idx_hi]'
+  pass  0x88 GET_PATTERN_INFO_CMD with an index that does not exist is refused: status 3 b'pattern info read failed'
+  pass  0x8C GET_PATTERN_BLOCK_CMD without its argument is refused: status 1 b'Expected [08 8C idx_lo idx_hi off(4) len]'
+  pass  0x8C GET_PATTERN_BLOCK_CMD with an index that does not exist is refused: status 1 b'Index out of range'
+  pass  0xDC GET_PANEL_BANK_WINDOWS_CMD without its argument is refused: status 1 b'Expected [02 DC panel] or [03 DC panel page], page'
+  pass  0xDC GET_PANEL_BANK_WINDOWS_CMD with an index that does not exist is refused: status 1 b'Panel number out of range'
+  pass  0xD6 GET_PANEL_DIAG_CMD without its argument is refused: status 1 b'Expected [02 D6 panel]'
+  pass  0xD6 GET_PANEL_DIAG_CMD with an index that does not exist is refused: status 1 b'Panel number out of range'
+4. setters without their argument
+  pass  0x03 SET_PATTERN_ID_CMD without an argument is refused: status 1 b'Expected [03 03 id_lo id_hi]'
+  pass  0x08 TRIAL_PARAMS_CMD without an argument is refused: status 1 b'TRIAL_PARAMS too short'
+  FAIL  after 0x08 TRIAL_PARAMS_CMD without an argument: changed mode, arena state: mode 0200000090010000401f140014060602 -> 0200000090010001401f140014060602; arena state 00 -> 07
+  pass  0x16 SET_REFRESH_RATE_CMD without an argument is refused: status 1 b'Expected [03 16 hz_lo hz_hi]'
+  pass  0x1B SET_PANEL_DISPLAY_MODE_CMD without an argument is refused: status 1 b'Expected [02 1B mode]'
+  pass  0x1D SET_OPERATING_MODE_CMD without an argument is refused: status 1 b'Expected [02 1D mode], mode 0 Standard, 1 2P imagi'
+  pass  0x32 STREAM_FRAME_CMD without an argument is refused: status 1 b'Unknown command'
+  FAIL  after 0x32 STREAM_FRAME_CMD without an argument: changed mode, arena state: mode 0200000090010000401f140014060602 -> 0200000090010001401f140014060602; arena state 00 -> 07
+  pass  0x3A DISPLAY_PSRAM_INDEX_CMD without an argument is refused: status 1 b'DISPLAY_PSRAM needs index(2) range(1)'
+  FAIL  after 0x3A DISPLAY_PSRAM_INDEX_CMD without an argument: changed mode, arena state: mode 0200000090010000401f140014060602 -> 0200000090010001401f140014060602; arena state 00 -> 07
+  pass  0xA0 SET_AO_VOLTAGE_CMD without an argument is refused: status 1 b'Expected [03 A0 mv_lo mv_hi]'
+  pass  0xA2 SET_AO_LUT_CMD without an argument is refused: status 1 b'Too short (need mode+step_hz+count)'
+  pass  0xA3 SET_AO_MODE_CMD without an argument is refused: status 1 b'Expected [02 A3 mode]'
+  pass  0xA6 SET_ANALOG_CAL_CMD without an argument is refused: status 1 b'Expected [len A6 ch action args]'
+  pass  0xA8 SET_TELEMETRY_CMD without an argument is refused: status 1 b'Expected [04 A8 flags rate_lo rate_hi] or [02 A8 f'
+  pass  0xAA SET_DIGITAL_OUT_CMD without an argument is refused: status 1 b'Expected [03 AA channel state]'
+  pass  0xAC SET_DIO_ROLE_CMD without an argument is refused: status 1 b'Expected [03 AC port role]'
+  pass  0xAE SET_DIO34_CMD without an argument is refused: status 1 b'Expected [03 AE mode edges]'
+  pass  0x92 SET_DIO34_PWM_CMD without an argument is refused: status 1 b'Expected [02 92 timeout], [04 92 channel duty16], '
+  pass  0xB1 I2C_TRANSFER_CMD without an argument is refused: status 1 b'Expected [len B1 addr wlen w... rlen]'
+  pass  0x90 SET_ANALOG_IN_CONFIG_CMD without an argument is refused: status 1 b'Expected [04 90 active_mask log_hz_lo log_hz_hi]'
+  pass  0x94 SET_METRONOME_CMD without an argument is refused: status 1 b'Expected [02 94 flags], flags bit0 = clear the cou'
+  FAIL  0xC3 SET_DIAG_OUTPUT_CMD without an argument is refused: status 0 b'diag on'
+  FAIL  after 0xC3 SET_DIAG_OUTPUT_CMD without an argument: changed diag: diag 00 -> 01
+  pass  0xC5 SET_SPI_CLOCK_CMD without an argument is refused: status 1 b'Expected [03 C5 mhz_lo mhz_hi]'
+  pass  0xD5 SET_PANEL_REPLY_CHECK_CMD without an argument is refused: status 1 b'Expected [02 D5 flags] or [03 D5 flags period], fl'
+  pass  0xCE SET_SD_DIAG_CMD without an argument is refused: status 1 b'Expected [02 CE flags]'
+  pass  0xD0 PANEL_INVENTORY_SCAN_CMD without an argument is refused: status 1 b'Expected [02 D0 action]'
+  pass  0x70 SET_FRAME_POSITION_CMD without an argument is refused: status 1 b'SET_FRAME_POSITION too short'
+  FAIL  after 0x70 SET_FRAME_POSITION_CMD without an argument: changed mode, arena state: mode 0200000090010000401f140014060602 -> 0200000090010001401f140014060602; arena state 00 -> 07
+  pass  0xA9 GET_TELEMETRY_BLOCK_CMD without an argument is refused: status 1 b'Expected [08 A9 ack_seq(4) max_bytes(2) flags]'
+  pass  0x97 GET_ANALOG_SAMPLES_CMD without an argument is refused: status 1 b'Expected [06 97 first u32 max u8]'
+5. opcodes the firmware does not know (it shows its error glyph: Stop follows)
+  pass  0x02 unknown is refused: status 1 b'Unknown command'
+  pass    stopped after 0x02 unknown: arena state 0
+  pass  0x05 unknown is refused: status 1 b'Unknown command'
+  pass    stopped after 0x05 unknown: arena state 0
+  pass  0x40 unknown is refused: status 1 b'Unknown command'
+  pass    stopped after 0x40 unknown: arena state 0
+  pass  0x7F unknown is refused: status 1 b'Unknown command'
+  pass    stopped after 0x7F unknown: arena state 0
+  pass  0x8E unknown is refused: status 1 b'Unknown command'
+  pass    stopped after 0x8E unknown: arena state 0
+  pass  0xB7 unknown is refused: status 1 b'Unknown command'
+  pass    stopped after 0xB7 unknown: arena state 0
+  pass  0xEE unknown is refused: status 1 b'Unknown command'
+  pass    stopped after 0xEE unknown: arena state 0
+  pass  0xFE unknown is refused: status 1 b'Unknown command'
+  pass    stopped after 0xFE unknown: arena state 0
+  pass  0x06 SWITCH_GRAYSCALE_CMD is refused: status 1 b'SWITCH_GRAYSCALE dropped for G6; mode inferred fro'
+  pass    stopped after 0x06 SWITCH_GRAYSCALE_CMD: arena state 0
+  pass  0xC0 SET_ETHERNET_IP_ADDRESS_CMD is refused: status 1 b'Unknown command'
+  pass    stopped after 0xC0 SET_ETHERNET_IP_ADDRESS_CMD: arena state 0
+  pass  0xC7 G6_PANEL_STORAGE_MODE_CMD is refused: status 1 b'Unknown command'
+  pass    stopped after 0xC7 G6_PANEL_STORAGE_MODE_CMD: arena state 0
+  pass  0x71 SET_POSITION_Y_CMD is refused: status 1 b'Unknown command'
+  pass    stopped after 0x71 SET_POSITION_Y_CMD: arena state 0
+  pass  0x73 GET_POSITION_Y_CMD is refused: status 1 b'Unknown command'
+  pass    stopped after 0x73 GET_POSITION_Y_CMD: arena state 0
+opcodes of src/commands.h this sweep neither sends nor lists as left out: none
+slowest answers: 0xB0 GET_I2C_SCAN_CMD (read) 13 ms; 0xB0 GET_I2C_SCAN_CMD (read + 4 B) 13 ms; 0xB0 GET_I2C_SCAN_CMD (read) 13 ms; 0xB0 GET_I2C_SCAN_CMD (read + 1 B) 13 ms; 0xB0 GET_I2C_SCAN_CMD (read) 13 ms; 0xD0 PANEL_INVENTORY_SCAN_CMD (setter, no argument) 12 ms; 0x71 SET_POSITION_Y_CMD (unknown) 1 ms; 0x02 unknown (unknown) 1 ms
+209 commands answered; median 0.1 ms, 99th percentile 12.8 ms
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 6
+FAILED: after 0x08 TRIAL_PARAMS_CMD without an argument: changed mode, arena state: mode 0200000090010000401f140014060602 -> 0200000090010001401f140014060602; arena state 00 -> 07; after 0x32 STREAM_FRAME_CMD without an argument: changed mode, arena state: mode 0200000090010000401f140014060602 -> 0200000090010001401f140014060602; arena state 00 -> 07; after 0x3A DISPLAY_PSRAM_INDEX_CMD without an argument: changed mode, arena state: mode 0200000090010000401f140014060602 -> 0200000090010001401f140014060602; arena state 00 -> 07; 0xC3 SET_DIAG_OUTPUT_CMD without an argument is refused; after 0xC3 SET_DIAG_OUTPUT_CMD without an argument: changed diag: diag 00 -> 01; after 0x70 SET_FRAME_POSITION_CMD without an argument: changed mode, arena state: mode 0200000090010000401f140014060602 -> 0200000090010001401f140014060602; arena state 00 -> 07
+wrote bench-10-10-v2/logs/opcode_sweep_20261230_012510.txt

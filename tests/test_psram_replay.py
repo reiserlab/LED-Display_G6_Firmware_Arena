@@ -1,8 +1,9 @@
 """PSRAM replay test command (DISPLAY_PSRAM_INDEX 0x3A).
 
-The duty cycle is a required last byte of the command (issue 40): the
-controller sends the panels the index-plus-duty block (panel opcodes 0x60 to
-0x63). A command without the duty byte, or with extra bytes, is refused.
+The brightness range (0 to 6) is a required last byte of the command: the
+controller sends the panels the index-plus-range block (panel opcodes 0x60 to
+0x63). A command without the range byte, with extra bytes, or with a range
+above 6 is refused, and nothing is sent.
 PSRAM_PLAY (0x3B) was removed and answers as an unknown command.
 
 These tests need a controller; the panels need not hold any stored frames.
@@ -20,11 +21,12 @@ import pytest
 from .commands import (
     DISPLAY_PSRAM_INDEX_CMD,
     FEATURE_PANEL_REPLY_CHECK,
-    FEATURE_PSRAM_DUTY,
+    FEATURE_RANGE_BYTE,
     GET_CONTROLLER_INFO_CMD,
     GET_HEALTH_CMD,
     GET_PANEL_REPLY_STATS_CMD,
     PSRAM_PLAY_REMOVED_CMD,
+    RANGE_MAX,
     SET_PANEL_REPLY_CHECK_CMD,
     STOP_DISPLAY_CMD,
     controller_features,
@@ -47,31 +49,39 @@ def _state(transport):
 def stopped(transport):
     st, _, info, _ = transport.command(GET_CONTROLLER_INFO_CMD)
     assert st == 0
-    if not controller_features(info) & (1 << FEATURE_PSRAM_DUTY):
-        # Older firmware accepts the 3-byte command and ignores the duty: the
-        # "accepted" tests would pass there without testing anything.
-        pytest.skip("this firmware has no PSRAM replay with duty (0xC2 feature bit 5)")
+    if not controller_features(info) & (1 << FEATURE_RANGE_BYTE):
+        # Older firmware takes a duty byte (or none) here: these tests would
+        # pass or fail there without testing the range byte.
+        pytest.skip("this firmware has no range byte (0xC2 feature bit 14)")
     transport.command(STOP_DISPLAY_CMD)
     yield transport
     transport.command(STOP_DISPLAY_CMD)
 
 
-@pytest.mark.parametrize("duty", [0, 1, 128, 255])
-def test_index_with_duty_is_accepted(stopped, duty):
-    st, echo, _, _ = stopped.command(DISPLAY_PSRAM_INDEX_CMD, struct.pack("<HB", 0, duty))
+@pytest.mark.parametrize("range_byte", range(RANGE_MAX + 1))
+def test_index_with_range_is_accepted(stopped, range_byte):
+    st, echo, _, _ = stopped.command(DISPLAY_PSRAM_INDEX_CMD, struct.pack("<HB", 0, range_byte))
     assert (st, echo) == (0, DISPLAY_PSRAM_INDEX_CMD)
     assert _state(stopped) == STATE_PSRAM_PLAY
 
 
+@pytest.mark.parametrize("range_byte", [RANGE_MAX + 1, 64, 255])
+def test_range_above_the_largest_is_refused(stopped, range_byte):
+    st, echo, _, _ = stopped.command(DISPLAY_PSRAM_INDEX_CMD, struct.pack("<HB", 0, range_byte))
+    assert (st, echo) == (1, DISPLAY_PSRAM_INDEX_CMD)
+    assert _state(stopped) == STATE_ERROR_DISPLAY, "the refusal shows an error glyph, not a stored frame"
+    time.sleep(ERROR_HOLD_S)
+
+
 @pytest.mark.parametrize("cmd, payload", [
-    (DISPLAY_PSRAM_INDEX_CMD, struct.pack("<H", 0)),               # the old form, no duty
-    (DISPLAY_PSRAM_INDEX_CMD, struct.pack("<HBB", 0, 64, 0)),      # one byte too many
+    (DISPLAY_PSRAM_INDEX_CMD, struct.pack("<H", 0)),               # the old form, no range byte
+    (DISPLAY_PSRAM_INDEX_CMD, struct.pack("<HBB", 0, 2, 0)),       # one byte too many
     (PSRAM_PLAY_REMOVED_CMD, struct.pack("<HHH", 0, 4, 20)),       # the removed command, old form
-    (PSRAM_PLAY_REMOVED_CMD, struct.pack("<HHHB", 0, 4, 20, 64)),  # the removed command with a duty
+    (PSRAM_PLAY_REMOVED_CMD, struct.pack("<HHHB", 0, 4, 20, 64)),  # the removed command with a last byte
 ])
 def test_wrong_length_or_removed_command_is_refused(stopped, cmd, payload):
     st, echo, _, _ = stopped.command(cmd, payload)
-    assert (st, echo) == (1, cmd), "0x3A without exactly one duty byte, and the removed 0x3B, must be refused"
+    assert (st, echo) == (1, cmd), "0x3A without exactly one range byte, and the removed 0x3B, must be refused"
     assert _state(stopped) == STATE_ERROR_DISPLAY, "the refusal shows an error glyph, not a stored frame"
     time.sleep(ERROR_HOLD_S)
 
@@ -96,7 +106,7 @@ def test_stop_after_replay_leaves_no_bad_reply(stopped):
 
     summary(SET_PANEL_REPLY_CHECK_CMD, bytes([SET_FLAG_CHECK | SET_FLAG_CLEAR]))
     for n in range(40):
-        st, _, _, _ = stopped.command(DISPLAY_PSRAM_INDEX_CMD, struct.pack("<HB", n % 8, 64))
+        st, _, _, _ = stopped.command(DISPLAY_PSRAM_INDEX_CMD, struct.pack("<HB", n % 8, 2))
         assert st == 0
         time.sleep(0.05 + 0.0003 * n)            # move the stop through the refresh period
         running = summary()

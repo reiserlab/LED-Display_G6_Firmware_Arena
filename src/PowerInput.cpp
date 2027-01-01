@@ -2,6 +2,7 @@
 
 #include <Wire.h>
 
+#include "Metronome.h"
 #include "constants.h"
 
 // See PowerInput.h. Register and token names follow the FUSB302B datasheet.
@@ -19,9 +20,11 @@ namespace {
 constexpr uint8_t kPgPin   = 38;
 constexpr uint8_t kImonPin = 20;  // A6
 // A6 is input 15 of both converters of the processor (GPIO_AD_B1_10: ADC1_IN15
-// and ADC2_IN15). IMON is converted on ADC2, which nothing else in the
-// firmware uses: analogRead() and the analog-in sampler (AinSampler) work on
-// ADC1, so IMON and the 1 kHz analog-in sampling never wait for each other.
+// and ADC2_IN15). IMON is converted on ADC2. In the blocking builds nothing
+// else uses ADC2 (analogRead() and the analog-in sampler work on ADC1). In
+// the metronome builds ADC2 also converts Analog In 2, and IMON has every
+// seventh conversion slot (one a millisecond, two in one millisecond of
+// seven: Metronome.h); the LED scan takes ADC2 with Metronome::supplyHold().
 // The core switches ADC2 on, calibrates it at startup and gives it the same
 // resolution and averaging as ADC1 (analogReadResolution / analogReadAveraging).
 constexpr uint8_t kImonAdc2Channel = 15;
@@ -87,6 +90,7 @@ constexpr uint16_t HDR_REV_2 = 0x0040;  // sink, UFP, revision 2.0
 constexpr uint32_t kBusyPollUs      = 1000;   // during a negotiation
 constexpr uint32_t kIdlePollMs      = 10;     // contract in force, or listening
 constexpr uint32_t kCcMeasureMs     = 250;    // PD off: alternate the measured CC line
+constexpr uint32_t kCcRetryMs       = 20;     // PD start: no further try of a CC line after this (a stuck bus)
 constexpr uint32_t kImonPeriodMs    = 100;
 constexpr uint32_t kImonFreshMs     = 500;
 constexpr uint32_t kAskCapsMs       = 200;    // no Source_Capabilities yet: ask once (see service())
@@ -99,6 +103,8 @@ constexpr uint8_t  kBusErrorLimit   = 5;
 bool     chip_ = false;
 uint8_t  device_id_ = 0;
 uint8_t  state_ = kPdOff;
+bool     off_owed_ = false;   // PD was turned off, but the chip did not take it (state bus error): service() tries again
+uint32_t off_try_ms_ = 0, off_wait_ms_ = 0;   // end of the last try, and the pause after it
 uint32_t state_ms_ = 0;
 bool     asked_caps_ = false;   // no (further) opener will be sent in this wait
 uint8_t  ask_step_ = 0;         // openers sent so far: 0 none, 1 Get_Source_Cap, 2 Soft_Reset
@@ -106,6 +112,9 @@ bool     caps_seen_ = false;
 uint8_t  cc_ = 0;           // 0 none, 1, 2
 uint8_t  bc_lvl_ = 0;
 uint8_t  cc_lvl_[2] = {0, 0};
+bool     cc_ok_[2] = {false, false};   // the last try to read this line worked (else cc_lvl_ is 0 after
+                                       // measureCcBlocking(), an older level with PD off)
+bool     cc_sel_ok_ = false;           // the chip took the selection of line cc_meas_
 uint8_t  cc_meas_ = 0;      // PD off: line currently measured (0 = CC1, 1 = CC2)
 bool     vbus_ok_ = false;
 uint8_t  msg_id_ = 0;
@@ -149,12 +158,23 @@ uint32_t win_lcg_ = 12345;
 // take no sample, so the IMON value goes stale (kFlagImon clears).
 // While the LED scan converts IMON back to back (imonFast), this returns the
 // scan's latest conversion and starts none of its own.
+// Metronome builds: once the metronome runs it owns ADC2 (Metronome.h) and
+// this returns the mean of its conversions of the last millisecond; false
+// while none is fresh.
 bool              fast_on_ = false;
 uint16_t          fast_last_ = 0;
 uint32_t          fast_n_ = 0, fast_sum_ = 0;
 
+#ifdef PERF_ASYNC_FRAME
+uint32_t          win_last_no_ = 0;      // the metronome sample the window took last
+bool              win_no_valid_ = false;
+#endif
+
 bool readImon(uint16_t &value) {
   if (fast_on_) { value = fast_last_; return true; }
+#ifdef PERF_ASYNC_FRAME
+  if (Metronome::running()) return Metronome::latestSupply(value);
+#endif
   ADC2_HC0 = kImonAdc2Channel;
   const uint32_t t0 = micros();
   while (!(ADC2_HS & ADC_HS_COCO0)) {
@@ -173,6 +193,27 @@ void serviceWindow(uint32_t now) {
     win_n_ = 0; win_sum_ = 0; win_min_ = 0xFFFF; win_max_ = 0;
     return;
   }
+#ifdef PERF_ASYNC_FRAME
+  // Metronome builds: the readings are the metronome's 1 ms means, each taken
+  // once (a main-loop pass longer than 1 ms leaves some out) and counted with
+  // the number of conversions behind it, so that the window mean weights
+  // every conversion the same. Minimum and maximum are of the 1 ms means.
+  // During the LED scan the path below runs, as in the blocking builds.
+  if (Metronome::running() && !fast_on_) {
+    uint16_t mean;
+    uint32_t no;
+    uint8_t n = 1;
+    if (!Metronome::latestSupply(mean, &no, &n) || (win_no_valid_ && no == win_last_no_)) return;
+    win_last_no_ = no;
+    win_no_valid_ = true;
+    if (n == 0) n = 1;
+    win_n_ += n;
+    win_sum_ += (uint32_t)mean * n;
+    if (mean < win_min_) win_min_ = mean;
+    if (mean > win_max_) win_max_ = mean;
+    return;
+  }
+#endif
   uint32_t us = micros();
   if ((int32_t)(us - win_next_us_) < 0) return;
   win_lcg_ = win_lcg_ * 1664525u + 1013904223u;
@@ -185,22 +226,45 @@ void serviceWindow(uint32_t now) {
   if (raw > win_max_) win_max_ = raw;
 }
 
-// Bench trace (0x9B form 3): the first kTraceMax events after pdStart().
+// Bench trace (0x9B form 3): the first kTraceMax - 1 events after pdStart(), and one last
+// entry (kind 8) for all that came after them.
 // Entry: ms since pdStart (u16), kind, a, b, c.
 //   1 I2C error      a = register, b = 1 write / 0 read
 //   2 interrupts     a = INTERRUPTA, b = INTERRUPTB, c = INTERRUPT
 //   3 received       a, b = header low, high; c = state
-//   4 sent           a = type, b = object count, c = MessageID
-//   5 state          a = new state
+//   4 sent           a = type, b = object count, c = MessageID; an I2C error on register
+//                    0x43 right after it = the chip did not take it (it is tried again)
+//   5 state          a = new state (0 = PD turned off: at start-up because no contract came
+//                    in time, later by a command)
+//   6 PD start       a, b, c = time since the controller started, ms (24 bits, low byte
+//                    first; 0xFFFFFF = that or longer). Also written by a start that is
+//                    then refused for want of a source: only the states 0 and 7 (bus
+//                    error: the chip did not take the PD off yet) can follow it.
+//   7 CC lines       a = level on CC1, b = level on CC2 (0 none, 1 default, 2 1.5 A, 3 3 A),
+//                    c = input voltage present; 0xFF in any of them = not read (I2C error).
+//                    At a PD start both lines. With PD off one line, when its level came or
+//                    went or it can be read again; the other one is then 0xFE. Each line is
+//                    read every 2 x kCcMeasureMs, later when the main loop is held up.
+//   8 trace full     a, b = events not kept (low byte first; 0xFFFF = that or more),
+//                    c = state at the last of them, whose time this entry has
+constexpr uint8_t kNotRead = 0xFF, kOtherLine = 0xFE;
 uint8_t  trace_[kTraceMax][6];
 uint8_t  trace_n_ = 0;
 uint32_t trace_t0_ = 0;
 uint8_t  bus_reg_ = 0, bus_wr_ = 0;
 
 void trace(uint8_t kind, uint8_t a, uint8_t b = 0, uint8_t c = 0) {
-  if (trace_n_ >= kTraceMax) return;
   uint32_t dt = millis() - trace_t0_;
   if (dt > 0xFFFF) dt = 0xFFFF;
+  if (trace_n_ >= kTraceMax - 1) {   // full: the last entry counts what is not kept
+    uint8_t *f = trace_[kTraceMax - 1];
+    uint16_t lost = trace_n_ == kTraceMax ? (uint16_t)(f[3] | (f[4] << 8)) : 0;
+    if (lost != 0xFFFF) ++lost;
+    trace_n_ = kTraceMax;
+    f[0] = (uint8_t)dt; f[1] = (uint8_t)(dt >> 8); f[2] = 8;
+    f[3] = (uint8_t)lost; f[4] = (uint8_t)(lost >> 8); f[5] = state_;
+    return;
+  }
   uint8_t *e = trace_[trace_n_++];
   e[0] = (uint8_t)dt; e[1] = (uint8_t)(dt >> 8); e[2] = kind; e[3] = a; e[4] = b; e[5] = c;
 }
@@ -247,21 +311,39 @@ void setState(uint8_t s) {
 
 inline void sat8(uint8_t &v) { if (v != 0xFF) ++v; }
 
-// Measure both CC lines (blocking, about 1 ms). Rd stays on both.
-void measureCcBlocking() {
-  uint8_t st0 = 0;
-  for (uint8_t line = 0; line < 2; ++line) {
-    wr(REG_SWITCHES0, SW0_PDWN | (line == 0 ? SW0_MEAS_CC1 : SW0_MEAS_CC2));
-    delayMicroseconds(300);
-    if (rdN(REG_STATUS0, &st0, 1)) {
-      cc_lvl_[line] = st0 & ST0_BC_LVL;
-      vbus_ok_ = st0 & ST0_VBUSOK;
-    }
-  }
-  cc_meas_ = 1;
+void traceCc() {
+  trace(7, cc_ok_[0] ? cc_lvl_[0] : kNotRead, cc_ok_[1] ? cc_lvl_[1] : kNotRead,
+        (cc_ok_[0] || cc_ok_[1]) ? (uint8_t)vbus_ok_ : kNotRead);
+}
+
+// The line in use, by the levels in cc_lvl_.
+void chooseCc() {
   if (cc_lvl_[0] == 0 && cc_lvl_[1] == 0) cc_ = 0;
   else cc_ = (cc_lvl_[0] >= cc_lvl_[1]) ? 1 : 2;
   bc_lvl_ = cc_ ? cc_lvl_[cc_ - 1] : 0;
+}
+
+// Measure both CC lines (blocking, about 1 ms; a transfer on a stuck bus ends
+// after at most 50 ms). Rd stays on both. A line that could not be selected or
+// read in three tries (fewer when they take long) counts as level 0 and is
+// marked in cc_ok_: a PD start must not go by a level from before.
+void measureCcBlocking() {
+  uint8_t st0 = 0;
+  for (uint8_t line = 0; line < 2; ++line) {
+    const uint32_t t0 = millis();
+    cc_ok_[line] = false;
+    for (uint8_t attempt = 0; attempt < 3 && !cc_ok_[line]; ++attempt) {
+      if (attempt && millis() - t0 >= kCcRetryMs) break;
+      cc_sel_ok_ = wr(REG_SWITCHES0, SW0_PDWN | (line == 0 ? SW0_MEAS_CC1 : SW0_MEAS_CC2));
+      if (!cc_sel_ok_) continue;
+      delayMicroseconds(300);
+      cc_ok_[line] = rdN(REG_STATUS0, &st0, 1);
+    }
+    cc_lvl_[line] = cc_ok_[line] ? (uint8_t)(st0 & ST0_BC_LVL) : 0;
+    if (cc_ok_[line]) vbus_ok_ = st0 & ST0_VBUSOK;
+  }
+  cc_meas_ = 1;
+  chooseCc();
 }
 
 constexpr uint8_t kTxWriteTries = 8;
@@ -444,7 +526,7 @@ void pollChip() {
   if (!rdN(REG_STATUS0A, r, 7)) {
     // Keep the chip as it is (receiver on the active line) and keep trying.
     if (bus_error_run_ >= kBusErrorLimit && state_ != kPdBusError) {
-      state_ = kPdBusError;
+      setState(kPdBusError);
       contract_mv_ = contract_ma_ = 0;
       // What was queued and what the source offered are out of date by the
       // time the bus is back: a request needs fresh Source_Capabilities.
@@ -551,15 +633,25 @@ void service() {
     if (now - cc_ms_ < kCcMeasureMs) return;
     cc_ms_ = now;
     uint8_t st0;
-    if (rdN(REG_STATUS0, &st0, 1)) {
-      cc_lvl_[cc_meas_] = st0 & ST0_BC_LVL;
+    const bool was_ok = cc_ok_[cc_meas_];
+    cc_ok_[cc_meas_] = cc_sel_ok_ && rdN(REG_STATUS0, &st0, 1);   // not selected: it would be the other line's level
+    if (cc_ok_[cc_meas_]) {
+      const uint8_t lvl = st0 & ST0_BC_LVL;
+      const bool news = !was_ok || (lvl != 0) != (cc_lvl_[cc_meas_] != 0);
+      cc_lvl_[cc_meas_] = lvl;
       vbus_ok_ = st0 & ST0_VBUSOK;
-      if (cc_lvl_[0] == 0 && cc_lvl_[1] == 0) cc_ = 0;
-      else cc_ = (cc_lvl_[0] >= cc_lvl_[1]) ? 1 : 2;
-      bc_lvl_ = cc_ ? cc_lvl_[cc_ - 1] : 0;
+      chooseCc();
+      // Only what was read now: the other line's level is from another time.
+      if (news) trace(7, cc_meas_ == 0 ? lvl : kOtherLine, cc_meas_ == 1 ? lvl : kOtherLine, vbus_ok_);
     }
     cc_meas_ ^= 1;
-    wr(REG_SWITCHES0, SW0_PDWN | (cc_meas_ == 0 ? SW0_MEAS_CC1 : SW0_MEAS_CC2));
+    cc_sel_ok_ = wr(REG_SWITCHES0, SW0_PDWN | (cc_meas_ == 0 ? SW0_MEAS_CC1 : SW0_MEAS_CC2));
+    return;
+  }
+  if (off_owed_) {
+    // The chip may still acknowledge messages. Nothing else is done with it
+    // (no poll, no answer, no reset of its PD logic) until it is off.
+    if (now - off_try_ms_ >= off_wait_ms_) pdStop(true);
     return;
   }
   bool busy = state_ == kPdWaitCaps || state_ == kPdRequested || state_ == kPdAccepted || tx_write_tries_;
@@ -617,16 +709,26 @@ const char *pdStart(uint16_t max_ma) {
   // Same risk as pdStop(): starting again stops the acknowledges for a moment.
   if (caps_seen_ && state_ != kPdOff && state_ != kPdBusError)
     return "the source is in a PD session: request an object (action 2), or stop PD first (action 0 with A5)";
+  // The trace starts here, before the CC lines are measured, so that a start
+  // refused for want of a source shows when it was tried and what the CC
+  // lines read, and an I2C error in the measurement is in it too.
+  trace_n_ = 0;
+  trace_t0_ = millis();
+  const uint32_t up = trace_t0_ > 0xFFFFFF ? 0xFFFFFF : trace_t0_;
+  trace(6, (uint8_t)up, (uint8_t)(up >> 8), (uint8_t)(up >> 16));
+  off_owed_ = false;   // this start ends with PD on, or with pdStop()
   wr(REG_SWITCHES1, SW1_SPECREV_2);   // stop answering while reconfiguring
   wr(REG_POWER, PWR_MEASURE);
   measureCcBlocking();
+  traceCc();
   if (cc_ == 0) {
-    state_ = kPdOff;
+    // PD may have been on (a second start before the source answered), and the
+    // writes above may have failed: off only when the chip took it.
+    if (const char *err = pdStop(true)) return err;
+    if (!cc_ok_[0] || !cc_ok_[1]) return "I2C error reading the CC lines";
     return "no source on CC1 or CC2 (power is not arriving on USB-C)";
   }
   want_ma_ = max_ma;
-  trace_n_ = 0;
-  trace_t0_ = millis();
   msg_id_ = 0;
   pdo_count_ = 0;
   caps_seen_ = false;
@@ -665,20 +767,27 @@ const char *pdStop(bool force) {
   // link, which drops VBUS.
   if (caps_seen_ && state_ != kPdOff && !force)
     return "the source is in a PD session: stopping can make it cut power; add A5 to force";
+  const uint32_t t0 = millis();
   bool ok = wr(REG_SWITCHES1, SW1_SPECREV_2);   // first: stop acknowledging
   ok &= wr(REG_SWITCHES0, SW0_PDWN | SW0_MEAS_CC1);
-  ok &= wr(REG_POWER, PWR_MEASURE);
+  ok &= wr(REG_POWER, PWR_MEASURE);             // each one is tried: without the oscillator nothing is sent
+  // After a failure the pause is ten times what the try took: a stuck bus
+  // (50 ms a transfer) gets at most a tenth of the main loop.
+  off_owed_ = !ok;
+  off_try_ms_ = millis();
+  off_wait_ms_ = kIdlePollMs + 10 * (off_try_ms_ - t0);
   contract_mv_ = contract_ma_ = 0;
   tx_pending_ = false;
   tx_write_tries_ = 0;
   if (!ok) {
-    // The chip may still be acknowledging: do not claim PD is off. pollChip()
-    // keeps trying the bus; the host sees bus_error and can stop again.
-    state_ = kPdBusError;
-    return "I2C error turning PD off: the chip may still acknowledge messages";
+    // The chip may still be acknowledging: do not claim PD is off. service()
+    // tries again until the chip takes it; until then the host sees bus_error.
+    if (state_ != kPdBusError) setState(kPdBusError);
+    return "I2C error turning PD off, trying again: the chip may still acknowledge messages";
   }
   cc_meas_ = 0;
-  state_ = kPdOff;
+  cc_sel_ok_ = true;
+  if (state_ != kPdOff) setState(kPdOff);
   return nullptr;
 }
 
@@ -780,6 +889,9 @@ void imonFast(bool on) {
   if (on) {
     if (!readImon(fast_last_)) fast_last_ = 0;
     fast_n_ = 0; fast_sum_ = 0;
+#ifdef PERF_ASYNC_FRAME
+    Metronome::supplyHold(true);   // the scan converts ADC2 itself from here
+#endif
     fast_on_ = true;
     ADC2_HC0 = kImonAdc2Channel;
   } else {
@@ -789,6 +901,9 @@ void imonFast(bool on) {
     while (!(ADC2_HS & ADC_HS_COCO0) && (uint32_t)(micros() - t0) < 2000) {}
     (void)ADC2_R0;
     fast_on_ = false;
+#ifdef PERF_ASYNC_FRAME
+    Metronome::supplyHold(false);
+#endif
   }
 }
 

@@ -12,6 +12,7 @@
 #include "BootDiag.h"
 #include "DioPair.h"
 #include "PowerInput.h"
+#include "Metronome.h"
 
 NetworkManager   net;
 SerialManager    serial;
@@ -25,9 +26,6 @@ CommandProcessor cmdProc(net, serial, spi, sd);
 // (0xC3). State persists across USB reconnects but resets on power cycle.
 volatile bool g_dbg_on = false;
 
-#ifdef DEBUG_SERIAL
-static bool ipPrinted = false;
-#endif
 
 void blinkStartupPattern();
 void setupInterruptPriorities();
@@ -80,7 +78,7 @@ void setup() {
   delay(50);  // let CDC settle so this print isn't lost before the host attaches
   // TEMPORARY crash-loop diagnostic -- remove once root-caused.
   {
-    SentinelPrint diag;
+    DebugLines diag;
     // Build identity — same values GET_FIRMWARE_VERSION (0xCB) reports (src/Version.h).
     diag.printf("=== G6 arena controller fw %s%s (%s) built %s, %ux%u panels%s ===\n",
                 AC::version::fw_git_sha, AC::version::fw_git_dirty ? "-dirty" : "",
@@ -133,11 +131,6 @@ void setup() {
   // after the SPI bus is up, or the SCK will glitch during traffic.
   blinkStartupPattern();
 
-  // DEBUG BISECT: NetworkManager::begin() (QNEthernet) hangs the whole board
-  // (including USB) on this unit, which has no Ethernet link. Disabled so
-  // the bench build stays usable over USB/SPI. See debug write-up before
-  // restoring — root cause not yet fixed.
-  // net.begin();
   serial.begin();
   cmdProc.begin();
   // Power input (arena_10-10 v2: eFuse PG / IMON, FUSB302). After begin():
@@ -145,6 +138,16 @@ void setup() {
   // (A POWER_INPUT_PD_AT_BOOT build starts PD at the end of setup().)
   PowerInput::begin();
   spi.begin();  // waits out panel_power_settle_ms before driving any CS line
+#ifdef PERF_ASYNC_FRAME
+  // The metronome: the one timer behind the spread send and the analog
+  // sampling. From here on it owns ADC1 (Analog In 1) and ADC2 (Analog In 2
+  // and, on boards with the power input, the supply current). A failure (no free timer channel)
+  // leaves the display unable to start: armRefreshTimer() then refuses and
+  // records STATE(timer_fail).
+  if (!Metronome::begin()) {
+    Telemetry::state(Telemetry::ST_TIMER_FAIL, Metronome::beginError(), (uint16_t)Metronome::kHz);
+  }
+#endif
   sd.begin();  // mounts BUILTIN_SDCARD for Modes 2/3/4; safe with no card
 
   // A watchdog or software reset restarts the controller in ALL_OFF, but the
@@ -202,16 +205,9 @@ void setup() {
 
 void loop() {
   Health::loopTick();         // 0.  loop-iteration timing + count (GET_HEALTH 0xCA, #50)
-  // Must run BEFORE net.serviceTcp(): net_'s client_ is a single reused slot,
-  // so if the client owning an active 0x84/0x85/0x8A transfer disconnected,
-  // serviceTcp() below would silently swap in a brand-new client on the same
-  // slot and start parsing/streaming its bytes before this ever got a chance
-  // to see the OLD (dead) connection state (PR #27 review point 5).
-  cmdProc.serviceDisconnects();
-  // net.serviceTcp();           // 1a. Accept TCP client, read and parse commands
-  serial.serviceUsb();        // 1b. Read and parse commands from USB CDC
+  serial.serviceUsb();        // 1.  Read and parse commands from USB CDC
   Health::loadMark(Health::LOAD_INPUT);      // CPU load sections (Health.h): a mark ENDS its section
-  cmdProc.processCommand();   // 2.  Handle one parsed command per source
+  cmdProc.processCommand();   // 2.  Handle one command
   Health::loadMark(Health::LOAD_COMMANDS);
   cmdProc.serviceDisplay();   // 3.  Re-transmit current frame at refresh rate
   Health::loadMark(Health::LOAD_DISPLAY);
@@ -220,23 +216,15 @@ void loop() {
   DioPair::service();         // 3.  Digital IO 3/4 input edges -> telemetry ring; one compare when idle
   PanelReply::service();      // 3.  Panel reply check: at most one telemetry record pair per second
   Telemetry::service();       // 3a. Telemetry ring: heap guard + synthetic producer (T1); one compare when idle
-  cmdProc.serviceDownload();  // 3b. Stream one 0x84 download chunk, if one is in flight
-  cmdProc.serviceUpload();    // 3c. Stream one 0x85 upload chunk, if one is in flight
-  cmdProc.serviceArchive();   // 3d. Stream one 0x8A archive step, if one is in flight
+  cmdProc.serviceFiles();     // 3b. End a block read or an upload whose host stopped
   cmdProc.serviceI2c();       // 3d2. Qwiic I2C bridge: timeouts, deferred 0xB0/0xB1 reply
   cmdProc.serviceLateBootBlank(); // 3e. Late boot blank + presence scan (once, retried once), after the panels' PE window
-  cmdProc.serviceLedScan();   // 3g. Bench LED scan step (arena_10-10 v2 bench builds); nothing otherwise
+  cmdProc.serviceLedScan();   // 3g. LED scan step (builds with feature bit 18); nothing otherwise
   cmdProc.serviceInventory(); // 3f. Fingerprint one panel, if a sweep is pending and the display is idle
+  cmdProc.serviceIdentity();  // 3h. Read one page of one panel's identity, if a sweep is pending and the display is idle
   Health::loadMark(Health::LOAD_BACKGROUND);
-  // net.flushResponses();       // 4a. Send queued responses over TCP
-  serial.flushResponses();    // 4b. Send queued responses over USB CDC
+  serial.flushResponses();    // 4.  Send queued responses over USB CDC
 
-#ifdef DEBUG_SERIAL
-  if (!ipPrinted && Serial && net.ipAddress()[0] != '\0') {
-    DBG_PRINTF("MAC: %s  IP: %s\n", net.macAddress(), net.ipAddress());
-    ipPrinted = true;
-  }
-#endif
   Health::loadMark(Health::LOAD_OUTPUT);     // closes the loop pass (must stay the last statement)
 }
 
@@ -322,8 +310,8 @@ void wrapDriverVectors() {
   (void)usb; (void)sdhc; (void)spi3; (void)spi4;
 #ifdef DEBUG_SERIAL
   // DBG_PRINTF is gated on g_dbg_on (false during setup) and could never print
-  // here; use the boot-banner path, which is sentinel-framed and never blocks.
-  SentinelPrint diag;
+  // here; use the boot-banner path, which frames its text and never blocks.
+  DebugLines diag;
   diag.printf("=== isr breadcrumb trampolines: usb=%d sdhc=%d lpspi3=%d lpspi4=%d (0 = vector unused, not wrapped) ===\n",
               (int)usb, (int)sdhc, (int)spi3, (int)spi4);
 #endif

@@ -1,0 +1,29 @@
+conversion skip timeline 2026-12-30 08:27:37 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+       telemetry: 2122 earlier records read and discarded {'cmd': 21, 'state_change': 7, 'panel_temp': 80, 'panel_status': 40, 'boot': 1, 'kind251': 196, 'kind252': 196, 'kind253': 784, 'kind254': 784, 'kind249': 5, 'kind248': 3, 'panel_reply': 2, 'panel_reply_raw': 2, 'telemetry': 1}
+pattern 21 zz_overnight_range5.pat, 400 frames/s, 60 s; poll samples, ring read every 0.25 s
+metronome: conversions 521713, skipped 13, missed 1, ticks lost 0, frames 24000, late slots 0
+pair ends counted: 480000; us after the tick was due: count
+  91: 431321, 92: 5486, 93: 27916, 94: 14386, 95: 423, 96: 464, 97: 4
+  50 %: 91 us, 99 %: 94 us, 99.9 %: 95 us, 99.99 %: 96 us; a conversion still starts up to 99 us
+tick interrupt start, us late: 0: 519987, 1: 12, 5: 1
+skips by reason: blocking transfer: 25
+skip events recorded: 13
+  +      0.0 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; tick at 65410 for 2; tick at 65410 for 2; tick at 65410 for 2; last command 0x08 60004945 us before
+  +      0.1 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0; last command 0x08 60005070 us before
+  +      0.2 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0; last command 0x08 60005195 us before
+  +      0.4 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0; last command 0x08 60005320 us before
+  +      0.5 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -24 for 0; DMA at -49 for 0; DMA at -74 for 0; last command 0x08 60005445 us before
+  +      2.6 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -75 for 0; last command 0x08 60007570 us before
+  +      2.8 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -49 for 0; DMA at -74 for 0; last command 0x08 60007695 us before
+  +      2.9 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0; last command 0x08 60007820 us before
+  +      3.0 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0; last command 0x08 60007945 us before
+  +      5.1 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -26 for 0; DMA at -50 for 0; tick at 65410 for 2; last command 0x08 60010070 us before
+  +      5.2 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0; last command 0x08 60010195 us before
+  +      5.4 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0; last command 0x08 60010320 us before
+  +      5.5 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -49 for 0; DMA at -74 for 0; last command 0x08 60010445 us before
+skips by what ran in that tick: no interrupt seen: 13
+skips within 2 ms after a host command arrived: 0 of 13 
+seconds with a skip: 1 of 60; most in one second: 13
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 0
+ALL PASS

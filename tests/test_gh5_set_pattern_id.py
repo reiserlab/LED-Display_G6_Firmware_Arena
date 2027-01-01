@@ -9,7 +9,6 @@ T2 runs without SD.
 
 Run:
     pixi run test-serial -- --pat arena.pat
-    pixi run test-tcp   -- --ip 10.0.0.x --pat arena.pat
 """
 
 import time

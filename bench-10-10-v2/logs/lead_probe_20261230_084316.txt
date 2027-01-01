@@ -1,0 +1,12 @@
+lead probe 2026-12-30 08:42:15 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 21 zz_overnight_range5.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; 400 frames/s for 60 s
+       telemetry: 505 earlier records read and discarded {'kind247': 76, 'cmd': 24, 'state_change': 7, 'panel_temp': 72, 'kind251': 24, 'kind252': 24, 'kind253': 96, 'kind254': 96, 'kind249': 39, 'kind248': 1, 'panel_status': 40, 'boot': 1, 'panel_reply': 2, 'panel_reply_raw': 2, 'telemetry': 1}
+  pass  frame records: 24000
+frames 23999, read ahead 23999; intervals 2499 to 2501 us, over 2600 us: 0
+request age (us): min 476, 0.01 % 477, 0.1 % 490, 1 % 494, median 495, 99 % 496, max 497
+smallest ten: 476, 477, 477, 477, 477, 478, 478, 479, 479, 481
+histogram (100 us bins, count): 400: 23999
+frames sent 24000, late slots 0, skipped frames 0, conversions skipped 13, missed 1
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 2
+ALL PASS

@@ -1,0 +1,34 @@
+noise against USB traffic, fix8 2026-12-30 02:58:27 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+round 1 of 12: quiet diff sd 0.72, poll4 diff sd 0.71, poll20 diff sd 0.71
+round 2 of 12: quiet diff sd 0.69, poll4 diff sd 0.70, poll20 diff sd 0.72
+round 3 of 12: quiet diff sd 0.74, poll4 diff sd 0.69, poll20 diff sd 0.67
+round 4 of 12: quiet diff sd 0.72, poll4 diff sd 0.77, poll20 diff sd 0.71
+round 5 of 12: quiet diff sd 0.73, poll4 diff sd 0.71, poll20 diff sd 0.70
+round 6 of 12: quiet diff sd 0.72, poll4 diff sd 0.71, poll20 diff sd 0.69
+round 7 of 12: quiet diff sd 0.69, poll4 diff sd 0.74, poll20 diff sd 0.74
+round 8 of 12: quiet diff sd 0.73, poll4 diff sd 0.75, poll20 diff sd 0.73
+round 9 of 12: quiet diff sd 0.73, poll4 diff sd 0.76, poll20 diff sd 0.69
+round 10 of 12: quiet diff sd 0.70, poll4 diff sd 0.68, poll20 diff sd 0.68
+round 11 of 12: quiet diff sd 0.71, poll4 diff sd 0.80, poll20 diff sd 0.76
+round 12 of 12: quiet diff sd 0.78, poll4 diff sd 0.83, poll20 diff sd 0.83
+
+SD in ADC counts (1 count = 4.88 mV), root mean square of the rounds; g0..g6 = sample number modulo 7
+samples left out because an input was held (no conversion in that millisecond): quiet 0 of 45000, poll4 0 of 46772, poll20 0 of 46615
+                     n    all g0     g1     g2     g3     g4     g5     g6     max/min
+quiet    ai1     45000   1.36   1.28   1.13   1.20   1.67   1.26   1.22   1.64   1.47
+quiet    ai2     45000   1.53   1.43   1.26   1.35   1.89   1.41   1.36   1.84   1.49
+quiet    diff    45000   0.72   0.71   0.75   0.71   0.75   0.70   0.69   0.74   1.08
+poll4    ai1     46772   1.38   1.30   1.13   1.23   1.66   1.27   1.23   1.69   1.49
+poll4    ai2     46772   1.56   1.45   1.27   1.40   1.88   1.44   1.39   1.93   1.52
+poll4    diff    46772   0.74   0.74   0.75   0.72   0.76   0.71   0.72   0.77   1.07
+poll20   ai1     46615   1.39   1.34   1.14   1.24   1.68   1.29   1.24   1.72   1.51
+poll20   ai2     46615   1.56   1.48   1.26   1.39   1.89   1.45   1.38   1.94   1.54
+poll20   diff    46615   0.72   0.71   0.73   0.71   0.73   0.70   0.71   0.75   1.07
+  pass  quiet: samples with a fresh value of both inputs: 45000 (held: 0)
+  pass  poll4: samples with a fresh value of both inputs: 46772 (held: 0)
+  pass  poll20: samples with a fresh value of both inputs: 46615 (held: 0)
+raw samples: bench-10-10-v2/logs/noise_usb_fix8_20261230_025827.csv
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 4
+ALL PASS
+wrote bench-10-10-v2/logs/noise_usb_fix8_20261230_030049.txt

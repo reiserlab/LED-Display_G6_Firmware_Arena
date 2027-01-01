@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <SD.h>
 #include "constants.h"
+#include "PatternFit.h"
 
 // SD-card pattern backend for Modes 2/3/4.
 //
@@ -27,8 +28,10 @@ class SdManager {
     uint8_t  col_count   = 0;
     uint8_t  gs_val      = 0;   // 1 = GS2, 2 = GS16
     uint16_t block_size  = 0;   // 53 (GS2) or 203 (GS16)
-    uint16_t num_panels  = 0;   // row_count * col_count
-    uint32_t frame_size  = 0;   // prefix + blocks + CRC-16 trailer
+    uint16_t num_panels  = 0;   // row_count * col_count: the panels of the FILE's frames
+    uint16_t sent_panels = 0;   // the panels the controller drives (active rows x columns): the first
+                                // sent_panels blocks of a frame are sent, the others skipped (PatternFit.h)
+    uint32_t frame_size  = 0;   // prefix + blocks + CRC-16 trailer, of the file (seeks use it)
   };
 
   // Lightweight header metadata for GET_PATTERN_INFO (0x88) — filled by
@@ -41,7 +44,7 @@ class SdManager {
     uint8_t  arena_id    = 0;   // 6-bit V2 Arena ID
     uint8_t  observer_id = 0;   // 6-bit V2 Observer ID (host metadata only)
     uint32_t file_size   = 0;   // file.size()
-    uint8_t  duty_cycle  = 0;   // frame 0, panel 0: last byte of the panel block
+    uint8_t  range       = 0;   // frame 0, panel 0: last byte of the panel block (the range byte)
   };
 
   // Mount the SD card. Returns true on success; safe to call when no card is
@@ -118,6 +121,24 @@ class SdManager {
   uint8_t openPattern(uint16_t pattern_id);
   const PatternInfo &info() const { return info_; }
   bool patternOpen() const { return file_open_; }
+  // Counts the pattern files opened since the start. A frame read ahead of time
+  // (CommandProcessor, open-loop playback) is used only when the file it came
+  // from is still the open one.
+  uint32_t openSerial() const { return open_serial_; }
+  // Rows and columns of the last pattern header openPattern() looked at: what
+  // a CE_ARENA_MISMATCH refusal names (0 x 0 before any header was read).
+  uint8_t lastHeaderRows() const { return refused_rows_; }
+  uint8_t lastHeaderCols() const { return refused_cols_; }
+  // The file an upload replaces is moved to its path + replaced_suffix until the new one is in
+  // its place (FileUpload::commit()). What a restart or a failed rename left of that is settled
+  // here: the old file comes back when nothing, or an empty file, is at `path`, else it is deleted.
+  // True: it came back.
+  // SdFat's rename writes the new name first and takes the old one away after it, so a cut between
+  // the two leaves one file under two names. Deleting one would free the data of both: the second
+  // name is moved out of the way instead (upload_same_path).
+  static bool settleReplaced(const char *path);
+  static constexpr size_t path_byte_count_max = sizeof(AC::constants::pattern_dir) + AC::constants::pattern_name_byte_count
+                                                + sizeof(AC::constants::replaced_suffix);
   // Close the open pattern so the next openPattern() re-reads and re-validates
   // the header (the active-rows setting changed, ArenaRows.h).
   void closePattern() { if (file_open_) { file_.close(); file_open_ = false; } contiguous_ = false; }
@@ -163,15 +184,16 @@ class SdManager {
   // touching the display's open file_/info_ state (uses a separate File handle,
   // so it is safe to call while a pattern is playing). Validates the header
   // (magic/version/CRC-8, non-zero frame count, gs — see validateHeaderBytes)
-  // and reads the first frame's panel-0 duty_cycle byte.
+  // and reads the first frame's panel-0 range byte.
   // Returns CE_NONE on success or a ControllerError code. Backs GET_PATTERN_INFO
-  // (0x88) — a cheap preview that avoids the full 0x84 bulk download.
+  // (0x88) — a cheap preview without reading the whole file.
   uint8_t readPatternInfo(uint16_t pattern_id, PatternMeta &out);
 
  private:
   bool     mounted_       = false;
   uint16_t pattern_count_ = 0;
   uint16_t generation_    = 1;
+  uint16_t open_generation_ = 0;   // generation_ when file_ was opened: the ID names that file only while they are equal
 
   // Sorted basenames (without directory). Re-open by prepending pattern_dir.
   char names_[AC::constants::pattern_max_count]
@@ -185,11 +207,13 @@ class SdManager {
 
   FsFile   file_;              // SdFat handle (not the Teensy File wrapper): contiguousRange/seekSet
   bool     file_open_ = false;
+  uint32_t open_serial_ = 0;   // openSerial()
   bool     contiguous_ = false;  // FILE_FLAG_CONTIGUOUS set by contiguousRange() at open
   bool     legacy_seek_ = false; // diag request: do not call contiguousRange() at the next open
   bool     applied_legacy_seek_ = false;  // what the currently open file was opened with
   uint16_t open_id_   = 0;
   uint32_t last_seek_us_ = 0, last_body_us_ = 0, last_tail_us_ = 0;
+  uint8_t  refused_rows_ = 0, refused_cols_ = 0;   // see lastHeaderRows()
   PatternInfo info_;
 
   void scanPatterns();

@@ -39,6 +39,10 @@ bool SdManager::begin() {
   mounted_ = SD.begin(BUILTIN_SDCARD);
   pattern_count_ = 0;
   if (mounted_) {
+    settleReplaced(firmware_path);
+    char staging[path_byte_count_max];
+    snprintf(staging, sizeof(staging), "%s/%s", pattern_dir, pattern_temp_name);
+    settleReplaced(staging);
     scanPatterns();
     for (uint16_t i = 0; i < pattern_count_; ++i)
       strcpy(origin_names_[i], names_[i]);
@@ -52,18 +56,25 @@ bool SdManager::begin() {
   return mounted_;
 }
 
-void SdManager::scanPatterns() {
+// FLASHMEM: cold (runs at mount and after a card change), kept out of RAM1 so its code stays
+// below the next 32 KB step (a step costs 32 KB of stack).
+FLASHMEM void SdManager::scanPatterns() {
   File dir = SD.open(pattern_dir);
   if (!dir || !dir.isDirectory()) {
     if (dir) dir.close();
     return;
   }
 
+  constexpr size_t suffix_len = sizeof(replaced_suffix) - 1;
+  char replaced[pattern_name_byte_count + suffix_len] = "";   // one at most: a commit ends before the next begins
   for (;;) {
     File entry = dir.openNextFile();
     if (!entry) break;
     if (!entry.isDirectory()) {
       const char *name = entry.name();
+      const size_t len = name ? strlen(name) : 0;
+      if (len > suffix_len && len < sizeof(replaced) && strcmp(name + len - suffix_len, replaced_suffix) == 0)
+        strcpy(replaced, name);
       if (name && name[0] != '.' && hasPatExtension(name) &&
           strlen(name) < pattern_name_byte_count &&
           pattern_count_ < pattern_max_count) {
@@ -81,6 +92,47 @@ void SdManager::scanPatterns() {
     entry.close();
   }
   dir.close();
+
+  if (replaced[0]) {
+    replaced[strlen(replaced) - suffix_len] = '\0';
+    char path[path_byte_count_max];
+    snprintf(path, sizeof(path), "%s/%s", pattern_dir, replaced);
+    const bool listed = SD.exists(path);   // as an empty file
+    if (settleReplaced(path) && !listed && hasPatExtension(replaced) && pattern_count_ < pattern_max_count)
+      insertSorted(replaced, replaced);
+  }
+}
+
+// Where a file's data starts on the card; 0: no such file, or it is empty.
+FLASHMEM static uint32_t dataAt(const char *path) {
+  FsFile f = SD.sdfs.open(path, O_RDONLY);
+  if (!f) return 0;
+  const uint32_t at = f.fileSize() > 0 ? f.firstSector() : 0;
+  f.close();
+  return at;
+}
+
+FLASHMEM static void setAside(const char *path) {
+  char aside[sizeof(upload_same_path) + 1];
+  for (unsigned i = 0; i < 10; ++i) {
+    snprintf(aside, sizeof(aside), "%s%u", upload_same_path, i);
+    if (!SD.exists(aside)) { SD.rename(path, aside); return; }
+  }
+}
+
+FLASHMEM bool SdManager::settleReplaced(const char *path) {
+  char old_path[path_byte_count_max];
+  snprintf(old_path, sizeof(old_path), "%s%s", path, replaced_suffix);
+  const uint32_t at = dataAt(path);
+  if (at != 0 && dataAt(upload_temp_path) == at) setAside(upload_temp_path);
+  if (!SD.exists(old_path)) return false;
+  if (at == 0) {
+    SD.remove(path);   // empty: the new name was written, its data was not
+    return SD.rename(old_path, path);
+  }
+  if (dataAt(old_path) == at) setAside(old_path);
+  else SD.remove(old_path);
+  return false;
 }
 
 uint8_t SdManager::validateHeaderBytes(const uint8_t *hdr) {
@@ -110,6 +162,10 @@ uint8_t SdManager::validateHeader(const uint8_t *hdr) {
   uint8_t  col = hdr[9];
   uint8_t  gs  = hdr[10];
 
+  // Kept for the refusal text of every CE_ARENA_MISMATCH below.
+  refused_rows_ = row;
+  refused_cols_ = col;
+
   uint16_t num_panels = (uint16_t)row * col;
   if (num_panels == 0 || num_panels > arena_panel_count_max) {
     return CE_ARENA_MISMATCH;
@@ -119,9 +175,11 @@ uint8_t SdManager::validateHeader(const uint8_t *hdr) {
   for (uint8_t i = 0; i < 6; ++i) mask_bits += __builtin_popcount(hdr[11 + i]);
   if (mask_bits > num_panels) return CE_ARENA_MISMATCH;
 
-  // Reject any pattern whose geometry is not exactly the active rows x the
-  // build's columns (ArenaRows.h): it would misroute against the panel-set table.
-  if (row != ArenaRows::rows() || col != panel_count_per_frame_col) {
+  // The file must have the build's columns and at least the active rows
+  // (ArenaRows.h). With more rows, rows 1..active are sent and the others are
+  // skipped (PatternFit.h); fewer rows or other columns would misroute against
+  // the panel-set table.
+  if (PatternFit::fit(row, col, ArenaRows::rows(), panel_count_per_frame_col) == PatternFit::kRefused) {
     return CE_ARENA_MISMATCH;
   }
 
@@ -132,6 +190,7 @@ uint8_t SdManager::validateHeader(const uint8_t *hdr) {
   info_.block_size  = (gs == 1) ? panel_block_byte_count_gs2
                                 : panel_block_byte_count_gs16;
   info_.num_panels  = num_panels;
+  info_.sent_panels = ArenaRows::panels();   // <= num_panels; openPattern is repeated after a row change (0xD3 closes the file)
   info_.frame_size  = (uint32_t)pattern_frame_prefix_byte_count
                       + (uint32_t)num_panels * info_.block_size
                       + pattern_frame_crc_byte_count;
@@ -281,8 +340,12 @@ uint8_t SdManager::openPattern(uint16_t pattern_id) {
 
   // Already open and validated — reuse the handle ONLY if it was opened under the
   // seek mode now requested (SET_SD_DIAG bit0 must take effect on a same-pattern
-  // restart too; Codex round 3).
-  if (file_open_ && open_id_ == pattern_id && applied_legacy_seek_ == legacy_seek_) return CE_NONE;
+  // restart too; Codex round 3) and the pattern list has not changed since: an
+  // upload, rename or delete moves the IDs, so the same ID may be another file.
+  if (file_open_ && open_id_ == pattern_id && applied_legacy_seek_ == legacy_seek_ &&
+      open_generation_ == generation_) {
+    return CE_NONE;
+  }
 
   if (file_open_) {
     file_.close();
@@ -329,7 +392,9 @@ uint8_t SdManager::openPattern(uint16_t pattern_id) {
   file_.seekSet(pattern_header_byte_count);  // contiguousRange leaves the position alone; be explicit
 
   file_open_ = true;
+  ++open_serial_;
   open_id_   = pattern_id;
+  open_generation_ = generation_;
   DBG_PRINTF("[sd] opened id=%u %s frames=%u gs=%u block=%u contiguous=%u\n",
              (unsigned)pattern_id, path, (unsigned)info_.frame_count,
              (unsigned)info_.gs_val, (unsigned)info_.block_size, (unsigned)contiguous_);
@@ -374,14 +439,18 @@ bool SdManager::cardInfo(CardInfo &out) const {
 
 uint8_t SdManager::readFrame(uint16_t frame_index, uint8_t *dest,
                              size_t dest_cap) {
+  // A call that ends before the card is touched reports no phase of an earlier read.
+  last_seek_us_ = last_body_us_ = last_tail_us_ = 0;
   if (!mounted_) return CE_SD_NOT_PRESENT;
   if (!file_open_) return CE_SD_FILE_ERROR;
   if (frame_index >= info_.frame_count) return CE_BAD_PARAM;
 
   // Frame body = prefix + panel blocks (everything except the CRC-16 trailer).
-  size_t body_len = pattern_frame_prefix_byte_count
-                    + (size_t)info_.num_panels * info_.block_size;
-  if (dest_cap < body_len) return CE_BAD_PARAM;
+  // The caller gets the blocks of the panels it drives; a file with more rows
+  // has more blocks behind them, read here for the CRC and not kept.
+  const PatternFit::FrameRead fr = PatternFit::frameRead(
+      info_.num_panels, info_.sent_panels, info_.block_size, pattern_frame_prefix_byte_count, dest_cap);
+  if (!fr.ok) return CE_BAD_PARAM;
 
   uint32_t offset = pattern_header_byte_count
                     + (uint32_t)frame_index * info_.frame_size;
@@ -393,9 +462,22 @@ uint8_t SdManager::readFrame(uint16_t frame_index, uint8_t *dest,
   last_seek_us_ = micros() - t;
   if (!ok) { last_body_us_ = last_tail_us_ = 0; return CE_SD_FILE_ERROR; }
 
+  // last_body_us_ is card time only, as before: the CRC is computed outside it.
   t = micros();
-  ok = (size_t)file_.read(dest, body_len) == body_len;
+  ok = (size_t)file_.read(dest, fr.first) == fr.first;
   last_body_us_ = micros() - t;
+  uint16_t crc = ok ? G6::crc16_ccitt_false_update(0xFFFF, dest, fr.first) : 0;
+  // Only when the file's frame is larger than the caller's buffer (a file with
+  // more rows than this build has): the blocks that are not sent, in pieces.
+  uint8_t skip[512];
+  for (uint32_t left = fr.rest; ok && left > 0;) {
+    const size_t n = left < sizeof(skip) ? (size_t)left : sizeof(skip);
+    t = micros();
+    ok = (size_t)file_.read(skip, n) == n;
+    last_body_us_ += micros() - t;
+    if (ok) crc = G6::crc16_ccitt_false_update(crc, skip, n);
+    left -= n;
+  }
   if (!ok) { last_tail_us_ = 0; return CE_SD_FILE_ERROR; }
 
   uint8_t crc_bytes[pattern_frame_crc_byte_count];
@@ -407,9 +489,10 @@ uint8_t SdManager::readFrame(uint16_t frame_index, uint8_t *dest,
   // Frame magic "FR".
   if (dest[0] != 'F' || dest[1] != 'R') return CE_FRAME_CRC;
 
-  // Per-frame CRC-16/CCITT over {FR magic, frame index, panel blocks}.
+  // Per-frame CRC-16/CCITT over {FR magic, frame index, ALL panel blocks of
+  // the file's frame}, the ones that are not sent included.
   uint16_t want = (uint16_t)crc_bytes[0] | ((uint16_t)crc_bytes[1] << 8);
-  if (G6::crc16_ccitt_false(dest, body_len) != want) return CE_FRAME_CRC;
+  if (crc != want) return CE_FRAME_CRC;
 
   return CE_NONE;
 }
@@ -456,26 +539,26 @@ uint8_t SdManager::readPatternInfo(uint16_t pattern_id, PatternMeta &out) {
   out.observer_id = (uint8_t)(hdr[5] & 0x3F);
   out.file_size   = (uint32_t)f.size();
 
-  // duty_cycle = last byte of frame 0's panel-0 block (per-panel/per-frame
+  // range byte = last byte of frame 0's panel-0 block (per-panel/per-frame
   // value; we report frame 0, panel 0). Offset = header + "FR"+index prefix +
   // block-1.
   uint16_t block_size = (gs == 1) ? panel_block_byte_count_gs2
                                   : panel_block_byte_count_gs16;
-  uint32_t duty_cycle_off = (uint32_t)pattern_header_byte_count
+  uint32_t range_off = (uint32_t)pattern_header_byte_count
                             + pattern_frame_prefix_byte_count
                             + block_size - 1;
-  if (out.file_size <= duty_cycle_off || !f.seek(duty_cycle_off) ||
-      f.read(&out.duty_cycle, 1) != 1) {
+  if (out.file_size <= range_off || !f.seek(range_off) ||
+      f.read(&out.range, 1) != 1) {
     f.close();
     return CE_SD_FILE_ERROR;
   }
 
   f.close();
-  DBG_PRINTF("[sd] info id=%u %s frames=%u gs=%u %ux%u arena=%u obs=%u size=%lu duty_cycle=%u\n",
+  DBG_PRINTF("[sd] info id=%u %s frames=%u gs=%u %ux%u arena=%u obs=%u size=%lu range=%u\n",
              (unsigned)pattern_id, path, (unsigned)out.frame_count,
              (unsigned)out.gs_val, (unsigned)out.rows, (unsigned)out.cols,
              (unsigned)out.arena_id, (unsigned)out.observer_id,
-             (unsigned long)out.file_size, (unsigned)out.duty_cycle);
+             (unsigned long)out.file_size, (unsigned)out.range);
   return CE_NONE;
 }
 
@@ -507,7 +590,8 @@ void SdManager::removeAt(uint16_t pos) {
   --pattern_count_;
 }
 
-bool SdManager::writeManifest() {
+// FLASHMEM: cold (after an upload, a delete or a purge); see scanPatterns().
+FLASHMEM bool SdManager::writeManifest() {
   if (!mounted_) return false;
   // Every rewrite of the manifest files moves the generation, also one that
   // changes no pattern (deleting the staging file) or that fails halfway: a host

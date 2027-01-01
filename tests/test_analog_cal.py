@@ -63,7 +63,9 @@ def test_get_analog_cal_shape(transport):
     assert rec["version"] == 2
     assert rec["adc_bits"] == 12, "F1 moved the raw scale to 12-bit; the record must say so"
     assert rec["source"] in (0, 1), f"source must be 0 (none) or 1 (eeprom), got {rec['source']}"
-    assert not (rec["flags"] & ~0x3F), f"unknown record flag bits: 0x{rec['flags']:02x}"
+    assert not (rec["flags"] & ~0x7F), f"unknown record flag bits: 0x{rec['flags']:02x}"
+    # Bit 6: the Analog In 2 points in force were taken on the other converter (repeat its calibration).
+    assert not (rec["flags"] & 0x40) or rec["ch"][1]["valid"], "the repeat mark needs valid Analog In 2 points"
     for c in rec["ch"]:
         assert c["valid"] in (0, METHOD_DRIVEN, METHOD_AO_METER, METHOD_AO_COMMANDED), \
             f"valid byte must be 0 or a commit method, got {c['valid']}"
@@ -161,16 +163,28 @@ def test_sample_holds_point_in_ram_only(transport):
 
 @pytest.mark.skipif(not DESTRUCTIVE, reason="writes EEPROM + the SD mirror (restored afterwards); set AI_CAL_DESTRUCTIVE=1")
 def test_deadband_round_trip(transport):
-    before = read_record(transport)["ch"][1]["deadband_mv"]
+    rec0 = read_record(transport)
+    before = rec0["ch"][1]["deadband_mv"]
+
+    def points(rec):
+        return [{k: v for k, v in c.items() if k != "deadband_mv"} for c in rec["ch"]]
+
     try:
         st, echo, payload, _ = transport.command(SET_ANALOG_CAL_CMD, bytes([2, ACTION_SET_DEADBAND]) + struct.pack("<H", 123))
         assert st == 0 and echo == SET_ANALOG_CAL_CMD
         assert len(payload) == RECORD_LEN, "SET_ANALOG_CAL replies with the record"
-        assert read_record(transport)["ch"][1]["deadband_mv"] == 123
-        assert read_record(transport)["source"] == 1, "a save makes EEPROM the source"
+        rec = read_record(transport)
+        assert rec["ch"][1]["deadband_mv"] == 123
+        assert rec["source"] == 1, "a save makes EEPROM the source"
+        # A save for something else changes neither the points nor the mark
+        # "Analog In 2 points from the other converter" (flags bit 6).
+        assert points(rec) == points(rec0)
+        assert rec["flags"] & 0x40 == rec0["flags"] & 0x40, "a deadband save must keep the repeat mark as it was"
     finally:
         transport.command(SET_ANALOG_CAL_CMD, bytes([2, ACTION_SET_DEADBAND]) + struct.pack("<H", before))
-    assert read_record(transport)["ch"][1]["deadband_mv"] == before
+    rec = read_record(transport)
+    assert rec["ch"][1]["deadband_mv"] == before
+    assert points(rec) == points(rec0) and rec["flags"] & 0x40 == rec0["flags"] & 0x40
 
 
 def test_set_analog_cal_refused_while_displaying(transport):

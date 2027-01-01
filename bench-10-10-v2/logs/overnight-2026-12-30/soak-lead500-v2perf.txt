@@ -1,0 +1,19 @@
+soak lead500-v2perf, 10 min, seed 61 2026-12-30 09:00:46 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 21 zz_overnight_range5.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; csv bench-10-10-v2/logs/overnight_soak_lead500-v2perf_20261230_090046.csv
+closed-loop deadband 20 mV (Analog In 1's, used for either loop input)
+09:01:54 25 trials, 0 failed checks; closed 9 (0 bad), mode 2 (0 bad), open 8 (0 bad), show 2 (0 bad), stream 4 (0 bad)
+  panel replies since the start: {'checked': 1059280, 'match': 529640, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 529640}
+09:08:08 50 trials, 0 failed checks; allon 2 (0 bad), closed 13 (0 bad), mode 4 (0 bad), open 19 (0 bad), show 6 (0 bad), stream 6 (0 bad)
+  panel replies since the start: {'checked': 7031240, 'match': 3515620, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 3515620}
+09:09:23 75 trials, 0 failed checks; allon 3 (0 bad), closed 17 (0 bad), mode 5 (0 bad), open 30 (0 bad), show 10 (0 bad), stream 10 (0 bad)
+  panel replies since the start: {'checked': 8211600, 'match': 4105800, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 4105800}
+  panel replies since the start: {'checked': 13212920, 'match': 6606460, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 6606460}
+pattern movement checked in 31 of 31 open trials (not checked: the reads came too far apart to count the frames, or the input sat at the deadband's edge)
+  pass  movement checked in at least half of the open trials
+pattern movement checked in 19 of 19 closed trials (not checked: the reads came too far apart to count the frames, or the input sat at the deadband's edge)
+  pass  movement checked in at least half of the closed trials
+81 trials in 13.8 min; allon 4 (0 bad), closed 19 (0 bad), mode 6 (0 bad), open 31 (0 bad), show 11 (0 bad), stream 10 (0 bad)
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 6
+ALL PASS
+wrote bench-10-10-v2/logs/overnight_soak_lead500-v2perf_20261230_091436.txt

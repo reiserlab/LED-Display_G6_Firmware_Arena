@@ -1,0 +1,9 @@
+load probe 2026-12-30 02:51:45 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+stopped: busy 4.2 %, interrupts 1.7 %, sections (input, commands, display, background, output) 1.4 1.2 0.6 0.9 0.1 %, 428834 loop passes/s, window 1000 ms, loop max in the last second 178 us, SD read max 843 us
+pattern at 400 frames/s, range 6: busy 28.4 %, interrupts 4.9 %, sections (input, commands, display, background, output) 1.8 1.2 23.4 1.8 0.2 %, 320018 loop passes/s, window 1000 ms, loop max in the last second 1008 us, SD read max 843 us
+pattern at 400 frames/s, range 6: busy 43.0 %, interrupts 6.9 %, sections (input, commands, display, background, output) 2.1 1.0 37.3 2.4 0.2 %, 253971 loop passes/s, window 1000 ms, loop max in the last second 1008 us, SD read max 843 us
+pattern at 400 frames/s, range 6: busy 43.0 %, interrupts 6.9 %, sections (input, commands, display, background, output) 2.1 1.0 37.3 2.4 0.2 %, 253972 loop passes/s, window 1000 ms, loop max in the last second 1008 us, SD read max 843 us
+stopped: busy 4.1 %, interrupts 1.7 %, sections (input, commands, display, background, output) 1.4 1.1 0.6 0.9 0.1 %, 428834 loop passes/s, window 1000 ms, loop max in the last second 179 us, SD read max 843 us
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 0
+ALL PASS

@@ -1,0 +1,51 @@
+slip timeline 2026-12-30 02:40:13 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+       telemetry: 149 earlier records read and discarded {'frame': 1, 'kind250': 6, 'state_change': 8, 'sd_reads': 1, 'cmd': 15, 'panel_temp': 72, 'panel_status': 40, 'boot': 1, 'panel_reply': 2, 'panel_reply_raw': 2, 'telemetry': 1}
+    5004 us      serviceOpenLoop: 0 us
+    5004 us      transmitOnRefresh: 382 us
+    5386 us      longest time outside the two: 9 us
+    5386 us        hand-over: stall check: 0 us
+    5386 us        hand-over: copy: 18 us
+    5386 us        hand-over: expected replies: 363 us
+    5386 us        hand-over: before: 1 us
+    5386 us        hand-over: after: 0 us
+    5392 us      serviceOpenLoop: 1133 us
+    6525 us      transmitOnRefresh: 382 us
+    6907 us      longest time outside the two: 6 us
+    6907 us        load: SD read: 462 us
+    6907 us        load: two patches: 670 us
+    6907 us        load: range check: 0 us
+    6907 us        load: analog out: 0 us
+    6907 us        load: after loadFrame: 0 us
+    6907 us        load: before loadFrame: 1 us
+    6907 us        hand-over: stall check: 1 us
+    6907 us        hand-over: copy: 17 us
+    6907 us        hand-over: expected replies: 363 us
+    6907 us        hand-over: before: 0 us
+    6907 us        hand-over: after: 1 us
+    7500 us  FRAME   2 on the panels (record 2); sd read 462, request age 2107, superseded 0
+    7505 us      serviceOpenLoop: 0 us
+    7505 us      transmitOnRefresh: 382 us
+    7887 us      longest time outside the two: 9 us
+    7887 us        hand-over: stall check: 0 us
+    7887 us        hand-over: copy: 17 us
+    7887 us        hand-over: expected replies: 364 us
+    7887 us        hand-over: before: 1 us
+    7887 us        hand-over: after: 0 us
+    7893 us      serviceOpenLoop: 1141 us
+    9034 us      transmitOnRefresh: 381 us
+    9415 us      longest time outside the two: 6 us
+    9415 us        load: SD read: 470 us
+    9415 us        load: two patches: 670 us
+    9415 us        load: range check: 0 us
+    9415 us        load: analog out: 0 us
+    9415 us        load: after loadFrame: 0 us
+    9415 us        load: before loadFrame: 1 us
+    9415 us        hand-over: stall check: 1 us
+    9415 us        hand-over: copy: 17 us
+    9415 us        hand-over: expected replies: 363 us
+    9415 us        hand-over: before: 0 us
+    9415 us        hand-over: after: 0 us
+   10000 us  FRAME   3 on the panels (record 3); sd read 469, request age 2106, superseded 0
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 0
+ALL PASS

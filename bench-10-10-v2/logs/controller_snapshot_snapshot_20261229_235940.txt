@@ -1,0 +1,17 @@
+controller snapshot snapshot 2026-12-29 23:59:39 port /dev/cu.usbmodem208523401
+0xC2 controller info: status 0 echo 0xC2 13 B 01e304e9e51fd17204ffff0300
+  feature bits set: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+0xCB build: status 0 echo 0xCB 46 B 02040afc3834646462326638323032362d31322d3330636c617564652f66772d6d6f6465732d72616e67652d3534
+  build record v2: 4 rows x 10 cols, flags 0xFC, sha 84ddb2f8, date 2026-12-30, branch claude/fw-modes-range-54
+0xD2 active rows: status 0 echo 0xD2 4 B 04040a01
+  active rows 4 of 4, 10 cols, source 1 (0 default, 1 stored, 2 damaged)
+0x1C panel display mode: status 0 echo 0x1C 1 B 00
+0x17 refresh rate: status 0 echo 0x17 2 B 9001
+  refresh rate 400 /s
+0xCA health: status 0 echo 0xCA 140 B 06094f3101009445910134d81200b300000000000000000000000001000000061b0000f11a0000000000000000000100000000314bf4030004dc0b030004e50b03000752ed180000000000000000000900ec4916009c47910120250000e03500007f000000bc0100000118000000000000002f00e703110014000b0004000c000000148b0600e80346000000
+  health v6: arena state 0, uptime 78.2 s, flags 0x09, reset cause 0x1, frames sent 6918
+0x1E operating mode: status 0 echo 0x1E 16 B 0200000090010000401f140014040602
+  OperatingMode(version=2, mode=0, selected=0, panel_disp_mode=0, refresh_hz=400, tick_source=0, display_running=False, dark_on_error=False, metronome_hz=8000, ticks_per_frame=20, pairs=20, all_on_range=4, range_max=6, board_id=2)
+0x95 metronome: status 0 echo 0x95 52 B 0102401f14001400a6e4080085190000000000000000000000000000688103001900000000000000941c0100000000000400a109
+  MetronomeCounters(version=1, sending=False, supply_sampled=True, analog_paused=False, metronome_hz=8000, ticks_per_frame=20, pairs=20, ticks_lost=0, ticks=582822, frames=6533, late_slots=0, skipped_slots=0, skipped_frames=0, conversions=229736, conv_skipped=25, conv_missed=0, samples=72852, samples_held=0, isr_max_us=4, last_frame_us=2465)
+0x9B power input: status 0 echo 0x9B 24 B 010f0000009111227d030000000000000000000000000000

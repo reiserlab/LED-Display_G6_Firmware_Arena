@@ -1,0 +1,14 @@
+pattern run fix8, 600 s 2026-12-30 03:00:50 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 1 X001_conftest.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; 20 pairs, metronome 8000 Hz, 20 ticks per frame
+ran 600.0 s, 23999 polls (40.0 per second), 600008 samples, 0 lost by the poller
+counters at the start: MetronomeCounters(version=1, sending=True, supply_sampled=True, analog_paused=False, metronome_hz=8000, ticks_per_frame=20, pairs=20, ticks_lost=0, ticks=3305650, frames=1, late_slots=0, skipped_slots=0, skipped_frames=0, conversions=9, conv_skipped=0, conv_missed=0, samples=413206, samples_held=0, isr_max_us=4, last_frame_us=2465)
+counters at the end:   MetronomeCounters(version=1, sending=True, supply_sampled=True, analog_paused=False, metronome_hz=8000, ticks_per_frame=20, pairs=20, ticks_lost=0, ticks=8105707, frames=240003, late_slots=0, skipped_slots=0, skipped_frames=0, conversions=4800066, conv_skipped=0, conv_missed=0, samples=1013213, samples_held=0, isr_max_us=4, last_frame_us=2465)
+frames 240002 (400.00 per second), late slots 0, skipped slots 0, skipped frames 0, ticks lost 0, conversions missed 0, skipped 0, samples held 0 of 600007 stored (0 of 600008 read), longest tick interrupt 4 us, last frame 2465 us
+frame position, every 263.7 ms: 2275 reads, 20 different values of 20 frames
+ai1: mean 143.8 mV, sd 6.16 mV, peak to peak 55 mV, held 0.000 %, clipped 0.000 %
+ai2: mean 148.8 mV, sd 7.39 mV, peak to peak 66 mV, held 0.000 %, clipped 0.000 %
+supply: mean 1088 mA, sd 3.3 mA
+health at the end: arena state 3, uptime 1018.5 s, loop max since boot 1232749 us, sd reads 243328, sd read max 846 us, sd errors 0
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 4
+ALL PASS

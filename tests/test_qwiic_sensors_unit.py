@@ -80,16 +80,22 @@ def test_list_arena_ports_prefers_named_and_reports_ambiguity(monkeypatch):
     assert arena_port.list_arena_ports() == [] and arena_port.find_arena_port() is None
 
 
-def test_i2c_xfer_rejects_writes_that_break_framing():
-    """46 bytes would make the frame's first byte 0x32 (a stream frame)."""
+def test_i2c_xfer_write_limit():
+    """251 bytes fill the longest command (N = 255)."""
     import pytest
     from .qwiic_sensors import I2C_WRITE_MAX, i2c_xfer
 
-    class NoSend:
-        def command(self, *a, **k):
-            raise AssertionError("an oversized write must not reach the transport")
+    class Recorder:
+        sent = []
 
-    assert I2C_WRITE_MAX == 45
-    for n in (46, 129, 220):
-        with pytest.raises(ValueError):
-            i2c_xfer(NoSend(), 0x40, bytes(n))
+        def command(self, cmd, params=b"", timeout=1.0):
+            self.sent.append(bytes(params))
+            return 0, cmd, b"", []
+
+    assert I2C_WRITE_MAX == 251
+    for n in (46, 251):
+        i2c_xfer(Recorder(), 0x40, bytes(n))
+        assert Recorder.sent[-1] == bytes([0x40, n]) + bytes(n) + b"\0"
+    with pytest.raises(ValueError):
+        i2c_xfer(Recorder(), 0x40, bytes(252))
+    assert len(Recorder.sent) == 2

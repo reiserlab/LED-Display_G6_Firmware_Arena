@@ -1,0 +1,14 @@
+target: serial 20852340 on /dev/cu.usbmodem208523401, USB location 1048576; other Teensy boards, left alone: none
+the target is in its bootloader, and it is the only one
+Teensy Loader, Command Line, Version 2.2
+Read ".pio/build/teensy41-10-10-async-pd-boot/firmware.hex": 340992 bytes, 4.2% usage
+Found HalfKay Bootloader
+Programming...
+loader attempt 1 failed (rc 1): error writing to Teensy
+Teensy Loader, Command Line, Version 2.2
+Read ".pio/build/teensy41-10-10-async-pd-boot/firmware.hex": 340992 bytes, 4.2% usage
+Found HalfKay Bootloader
+Programming..........................................................................................................................................................................................................................................................................................................................................
+Booting
+serial 20852340 is back on /dev/cu.usbmodem208523401; other boards still running: none
+now read the build back: pixi run python -u bench-10-10-v2/controller_snapshot.py /dev/cu.usbmodem208523401

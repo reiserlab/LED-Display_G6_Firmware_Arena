@@ -1,6 +1,7 @@
 #include "SpiManager.h"
 #include "G6PanelProtocol.h"
 #include "Health.h"
+#include "Metronome.h"
 #include "PanelReply.h"
 #include "Telemetry.h"
 
@@ -27,44 +28,83 @@ void SpiManager::dmaISR(EventResponderRef) {
   Health::isrExit(p);
 }
 
-// --- Non-blocking frame send (see SpiManager.h) ------------------------------
+// --- Spread send on the metronome (see SpiManager.h) -------------------------
 #ifdef PERF_ASYNC_FRAME
-bool SpiManager::startFrame(const uint8_t *frame_buf, uint16_t block_byte_count) {
-  if (frame_buf == nullptr) return false;
-  if (async_busy_) {
-    if ((uint32_t)(millis() - async_t0_ms_) <= async_stall_ms) return false;
-    waitFrameDone();   // stalled: stop here until the watchdog resets the controller
+namespace {
+// The frame being sent and the frame the main loop hands over next. In the
+// DMAMEM area: the SPI library writes a transmit buffer there back from the
+// cache before it starts the DMA. That area is not cached (DmaCache.cpp), so
+// the processor only copies into these buffers and never computes over them:
+// a byte loop here runs about five times slower than on the caller's buffer
+// (check bytes of an 8120-byte frame: 363 us here, 68 us there).
+DMAMEM uint8_t spread_buf_[2][frame_buf_byte_count_max] __attribute__((aligned(32)));
+}  // namespace
+
+uint8_t SpiManager::pairsFor(uint8_t panels) {
+  uint8_t n = 0;
+  for (uint8_t i = 0; i < panel_set_count; ++i) {
+    if (panel_sets[i].panel_b0 < panels) ++n;
   }
+  return n;
+}
+
+bool SpiManager::submitFrame(const uint8_t *frame_buf, uint16_t block_byte_count, uint32_t tag,
+                             bool *replaced, Presented *before) {
+  if (replaced) *replaced = false;
+  if (before) *before = Presented();
+  if (frame_buf == nullptr) return false;
   if (block_byte_count != G6::block_byte_count_gs2 &&
       block_byte_count != G6::block_byte_count_gs16 &&
       block_byte_count != G6::block_byte_count_psram &&
-      block_byte_count != G6::block_byte_count_psram_duty) {
+      block_byte_count != G6::block_byte_count_psram_range) {
     return false;
   }
-  async_panels_ = ArenaRows::panels();
-  async_blk_    = block_byte_count;
-  memcpy(async_buf_, frame_buf + stream_frame_prefix_byte_count,
-         (size_t)async_panels_ * block_byte_count);
-  // Panel reply check (PanelReply.h): latched for the whole frame.
-  async_check_ = PanelReply::enabled();
-  if (async_check_) PanelReply::expectFrame(async_buf_, async_panels_, block_byte_count);
-  ++frames_sent_;
-  if (framescan_pin_a_ >= 0) digitalWrite((uint8_t)framescan_pin_a_, HIGH);
-  if (framescan_pin_b_ >= 0) digitalWrite((uint8_t)framescan_pin_b_, HIGH);
-  async_t0_    = micros();
-  async_t0_ms_ = millis();
-  async_set_   = 0;
-  async_fault_ = false;
-  async_busy_  = true;
-  // The chain runs in the DMA interrupts from here on. Start the first set
-  // with interrupts masked: the SPI library enables the DMA channels before it
-  // records the transfer as active, so a completion that runs in between (a
-  // 4-byte block takes about 1 us) would leave the bus marked active for good.
-  // Later sets start inside the DMA interrupt, where no completion can run.
+  checkStall();
+  // Take the staged frame back first: from here the interrupt leaves the
+  // inactive buffer alone and does not change which one is active. In the
+  // same masked step, read what has started going out: nothing more can
+  // start until this call sets staged_ready_ again, so the caller sees every
+  // frame it handed over either as presented here or as replaced.
   __disable_irq();
-  asyncStartNextSet();
+  const bool was_ready = staged_ready_;
+  staged_ready_ = false;
+  const uint8_t idx = (uint8_t)(active_idx_ ^ 1);
+  if (before && presented_n_ != 0) {
+    before->any     = true;
+    before->t_us    = presented_us_;
+    before->tag     = presented_tag_;
+    before->prev_us = presented_prev_us_;
+    presented_n_ = 0;
+  }
   __enable_irq();
+  const uint8_t panels = ArenaRows::panels();
+  memcpy(spread_buf_[idx], frame_buf + stream_frame_prefix_byte_count, (size_t)panels * block_byte_count);
+  staged_panels_ = panels;
+  staged_pairs_  = pairsFor(panels);
+  staged_blk_    = block_byte_count;
+  staged_tag_    = tag;
+  // Panel reply check (PanelReply.h): latched for the whole frame. The
+  // expected replies wait with the frame until the interrupt takes both.
+  // Computed from the caller's buffer, which holds the bytes just copied:
+  // the copy is in memory that is not cached (see spread_buf_).
+  staged_check_ = PanelReply::enabled();
+  if (staged_check_) {
+    PanelReply::stageFrame(frame_buf + stream_frame_prefix_byte_count, panels, block_byte_count);
+  }
+  staged_ready_ = true;
+  if (replaced) *replaced = was_ready;
   return true;
+}
+
+bool SpiManager::takePresented(Presented &out) {
+  __disable_irq();
+  out.any     = presented_n_ != 0;
+  presented_n_ = 0;
+  out.t_us    = presented_us_;
+  out.tag     = presented_tag_;
+  out.prev_us = presented_prev_us_;
+  __enable_irq();
+  return out.any;
 }
 
 void SpiManager::asyncEndSet() {
@@ -73,19 +113,81 @@ void SpiManager::asyncEndSet() {
   endPanelSetTransaction();
 }
 
-// Runs with the DMA interrupts unable to run: from startFrame() with
-// interrupts masked, or inside a DMA interrupt.
-void SpiManager::asyncStartNextSet() {
-  while (async_set_ < panel_set_count && panel_sets[async_set_].panel_b0 >= async_panels_) ++async_set_;
-  if (async_set_ >= panel_set_count) {
-    if (framescan_pin_a_ >= 0) digitalWrite((uint8_t)framescan_pin_a_, LOW);
-    if (framescan_pin_b_ >= 0) digitalWrite((uint8_t)framescan_pin_b_, LOW);
-    async_last_us_ = micros() - async_t0_;
-    async_busy_ = false;
-    return;
+bool SpiManager::metroTick() { return instance_ ? instance_->spreadTick() : false; }
+
+// One metronome tick. Runs in the tick interrupt; the DMA-complete interrupts
+// have the same priority, so none of them runs in between.
+FASTRUN bool SpiManager::spreadTick() {
+  if (spread_cfg_pending_ && sched_.idle()) {
+    sched_.configure(spread_cfg_tpf_);   // restarts the frame clock
+    spread_cfg_pending_ = false;
   }
-  const PanelSet &ps = panel_sets[async_set_];
-  async_cs_ = ps.cs_pin;
+  if (spread_abort_) {
+    sched_.finishNow();   // Stop or disarm: the rest of the frame in flight goes out one pair per tick
+    spread_abort_ = false;
+  }
+  // Armed and the first frame is not here yet: keep the frame clock at a
+  // boundary, so that frame starts on the tick where it is ready (a trial
+  // does not begin with up to a frame period of nothing).
+  if (want_frames_ && !spread_cfg_pending_ && !staged_ready_ && !active_valid_ && sched_.idle()) {
+    sched_.configure(sched_.ticksPerFrame());
+    return pair_on_wire_;
+  }
+  const bool ready = want_frames_ && !spread_cfg_pending_ && (staged_ready_ || active_valid_);
+  const Spread::Scheduler::Action a =
+      sched_.onTick(ready, staged_ready_ ? staged_pairs_ : active_pairs_, bus_hold_ || async_fault_);
+  if (a.frame_start) spreadBeginFrame();
+  if (a.send_pair >= 0) spreadStartPair(pair_set_[a.send_pair]);
+  return pair_on_wire_;
+}
+
+// First slot of a frame: take the staged frame if there is one (else the
+// active frame goes out again), list its panel sets, raise the frame-start
+// output.
+FASTRUN void SpiManager::spreadBeginFrame() {
+  if (staged_ready_) {
+    active_idx_   = (uint8_t)(active_idx_ ^ 1);
+    async_panels_ = staged_panels_;
+    active_pairs_ = staged_pairs_;
+    async_blk_    = staged_blk_;
+    async_check_  = staged_check_;
+    staged_ready_ = false;
+    active_valid_ = true;
+    if (async_check_) PanelReply::takeStaged(async_panels_);
+    active_tag_      = staged_tag_;
+    present_pending_ = true;   // reported when its first pair goes on the wire
+  }
+  uint8_t n = 0;
+  for (uint8_t i = 0; i < panel_set_count; ++i) {
+    if (panel_sets[i].panel_b0 < async_panels_) pair_set_[n++] = i;
+  }
+  ++frames_sent_;
+  isr_count_ = isr_count_ + 1;
+  if (framescan_pin_a_ >= 0) digitalWrite((uint8_t)framescan_pin_a_, HIGH);
+  if (framescan_pin_b_ >= 0) digitalWrite((uint8_t)framescan_pin_b_, HIGH);
+  async_t0_    = micros();
+  async_busy_  = true;
+}
+
+FASTRUN void SpiManager::spreadEndFrame() {
+  if (framescan_pin_a_ >= 0) digitalWrite((uint8_t)framescan_pin_a_, LOW);
+  if (framescan_pin_b_ >= 0) digitalWrite((uint8_t)framescan_pin_b_, LOW);
+  async_last_us_ = micros() - async_t0_;
+  async_busy_ = false;
+}
+
+// Put one panel set on the wire. Runs in the tick interrupt, where no DMA
+// completion can run: the SPI library enables the DMA channels before it
+// records the transfer as active, so a completion that ran in between (a
+// 4-byte block takes about 1 us) would leave the bus marked active for good.
+FASTRUN void SpiManager::spreadStartPair(uint8_t set) {
+  const PanelSet &ps = panel_sets[set];
+  const uint8_t *buf = spread_buf_[active_idx_];
+  async_set_ = set;
+  async_cs_  = ps.cs_pin;
+  pair_t0_ms_   = millis();
+  pair_on_wire_ = true;
+  const uint32_t t_first = micros();
   beginPanelSetTransaction();
   digitalWriteFast(async_cs_, LOW);
   delayNanoseconds(cs_setup_delay_ns_);
@@ -93,61 +195,204 @@ void SpiManager::asyncStartNextSet() {
   // transfer() returns false, and no completion follows, when the bus has no
   // DMA channels or still has a transfer marked active. That is a fault: the
   // chip select is released (after bus 0 finishes, if it started) and the
-  // frame stays in flight, so the next startFrame() or waitFrameDone() stops
-  // the main loop and the watchdog resets the controller.
+  // pair stays "on the wire", so the next submitFrame(), waitFrameDone() or
+  // holdSend() stops the main loop and the watchdog resets the controller.
   // With the reply check on, each bus receives into its own buffer; the
   // receive DMA channel runs either way, so this costs no bus time.
   uint8_t *rx0 = async_check_ ? PanelReply::rxBuffer(0) : nullptr;
   uint8_t *rx1 = async_check_ ? PanelReply::rxBuffer(1) : nullptr;
-  if (!region_spi_[0]->transfer(async_buf_ + (uint32_t)ps.panel_b0 * async_blk_, rx0, async_blk_, asyncEvent_[0])) {
+  if (!region_spi_[0]->transfer(buf + (uint32_t)ps.panel_b0 * async_blk_, rx0, async_blk_, asyncEvent_[0])) {
     async_fault_   = true;
     async_pending_ = 0;   // nothing is clocking
     asyncEndSet();
     PanelReply::forgetAll();
     return;
   }
-  if (!region_spi_[1]->transfer(async_buf_ + (uint32_t)ps.panel_b1 * async_blk_, rx1, async_blk_, asyncEvent_[1])) {
+  if (!region_spi_[1]->transfer(buf + (uint32_t)ps.panel_b1 * async_blk_, rx1, async_blk_, asyncEvent_[1])) {
     async_fault_   = true;
     async_pending_ = 1;   // bus 0 only
     PanelReply::forgetAll();
+    return;
+  }
+  if (present_pending_) {
+    // The first pair of a frame the main loop handed over is clocking on both
+    // buses: from here it is on the panels. (A pair that a bus refused is a
+    // fault and reports nothing.)
+    present_pending_   = false;
+    presented_us_      = t_first;
+    presented_tag_     = active_tag_;
+    presented_prev_us_ = async_last_us_;
+    if (presented_n_ < 0xFF) presented_n_ = presented_n_ + 1;
   }
 }
 
-void SpiManager::asyncBusISR(EventResponderRef) {
+FASTRUN void SpiManager::asyncBusISR(EventResponderRef) {
   uint8_t p = Health::isrEnter(Health::ISR_DMA);
   SpiManager *m = instance_;
-  if (m && m->async_busy_ && m->async_pending_ > 0 && --m->async_pending_ == 0) {
+  if (m && m->pair_on_wire_ && m->async_pending_ > 0 && --m->async_pending_ == 0) {
     m->asyncEndSet();
     if (!m->async_fault_) {
-      if (m->async_check_) {
+      if (m->async_check_ && PanelReply::enabled()) {
         // Both buses are done and the chip select is released: judge the two
-        // replies before the next set overwrites the receive buffers.
+        // replies before the next pair overwrites the receive buffers.
         const PanelSet &ps = panel_sets[m->async_set_];
         PanelReply::check(ps.panel_b0, PanelReply::rxBuffer(0), m->async_blk_);
         PanelReply::check(ps.panel_b1, PanelReply::rxBuffer(1), m->async_blk_);
       }
-      ++m->async_set_;
-      m->asyncStartNextSet();
+      m->pair_on_wire_ = false;
+      if (m->sched_.onPairDone()) m->spreadEndFrame();
+      Metronome::pairDone();   // the rest of this tick is free for a conversion
     }
   }
   Health::isrExit(p);
 }
 
-// A frame that never finishes (a bus refused a transfer, or a completion never
-// came) holds the main loop here, as a blocking transfer that never completes
-// does, and the watchdog resets the controller.
-void SpiManager::waitFrameDone() {
+void SpiManager::abortFrame() {
+  __disable_irq();
+  want_frames_  = false;
+  if (staged_ready_) dropped_staged_ = true;
+  staged_ready_ = false;
+  active_valid_ = false;
+  armed_hz_     = 0;
+  spread_abort_ = Metronome::running();   // taken at the next tick
+  __enable_irq();
+  // Until the frame in flight has ended: one tick per pair left (under 3 ms
+  // for 40 panels). A pair that never finishes holds the main loop here and
+  // the watchdog resets the controller.
   const uint32_t t0 = millis();
   bool marked = false;
-  while (async_busy_) {   // normally <= one frame time
+  while (spread_abort_ || async_busy_) {
     if (!marked && (uint32_t)(millis() - t0) > async_stall_ms) {
       Health::mark(Health::OP_SPI_FRAME);   // breadcrumb for the watchdog report
       marked = true;
     }
   }
 }
+
+void SpiManager::holdSend(bool on) {
+  if (!on) {
+    if (hold_depth_ > 0 && --hold_depth_ == 0) {
+      Metronome::busBusy(false);
+      bus_hold_ = false;
+    }
+    return;
+  }
+  if (hold_depth_++ > 0) return;
+  bus_hold_ = true;            // no new pair from the next tick on
+  Metronome::busBusy(true);    // and no conversion into the transfer that follows
+  waitPairDone();
+}
+
+// Returns when no pair is on the wire: normally under 100 us. A pair that
+// never finishes holds the main loop here and the watchdog resets the
+// controller.
+void SpiManager::waitPairDone() {
+  const uint32_t t0 = millis();
+  bool marked = false;
+  while (pair_on_wire_) {
+    if (!marked && (uint32_t)(millis() - t0) > async_stall_ms) {
+      Health::mark(Health::OP_SPI_FRAME);   // breadcrumb for the watchdog report
+      marked = true;
+    }
+  }
+}
+
+// Every main-loop pass. A pair that has been on the wire for pair_stall_ms
+// cannot finish (a bus refused its transfer, or a completion never came):
+// nothing more would be sent, and a static display would stay frozen with the
+// main loop still running. Stop here instead, as a blocking transfer that
+// never completes does, so the watchdog resets the controller.
+// The same for the metronome itself: when its tick count has not moved for
+// pair_stall_ms nothing is sent and nothing is sampled any more.
+void SpiManager::checkStall() {
+  if (pair_on_wire_ && (uint32_t)(millis() - pair_t0_ms_) > pair_stall_ms) waitPairDone();
+  if (!Metronome::running()) return;
+  const uint32_t ticks = Metronome::tickCount();
+  const uint32_t now = millis();
+  if (ticks != stall_ticks_ || !stall_seen_) {
+    stall_ticks_ = ticks;
+    stall_ms_    = now;
+    stall_seen_  = true;
+    return;
+  }
+  if ((uint32_t)(now - stall_ms_) <= pair_stall_ms) return;
+  Health::mark(Health::OP_SPI_FRAME);   // breadcrumb for the watchdog report
+  for (;;) {}
+}
+
+// A frame that never finishes (a bus refused a transfer, or a completion never
+// came) holds the main loop here, as a blocking transfer that never completes
+// does, and the watchdog resets the controller. Frames keep starting while
+// the display runs: this returns between two of them.
+void SpiManager::waitFrameDone() {
+  const uint32_t t0 = millis();
+  bool marked = false;
+  while (async_busy_) {   // normally <= one frame period
+    if (!marked && (uint32_t)(millis() - t0) > async_stall_ms) {
+      Health::mark(Health::OP_SPI_FRAME);   // breadcrumb for the watchdog report
+      marked = true;
+    }
+  }
+}
+
+SpiManager::SpreadStats SpiManager::spreadStats() {
+  SpreadStats st;
+  __disable_irq();
+  st.c = sched_.counters();
+  st.ticks_per_frame = spread_cfg_pending_ ? spread_cfg_tpf_ : sched_.ticksPerFrame();
+  st.sending = want_frames_;
+  const uint32_t us = async_last_us_;
+  __enable_irq();
+  st.pairs = pairsFor(ArenaRows::panels());
+  st.last_frame_us = (uint16_t)(us > 0xFFFF ? 0xFFFF : us);
+  return st;
+}
+
+void SpiManager::clearSpreadCounters() {
+  __disable_irq();
+  sched_.clearCounters();
+  __enable_irq();
+}
+
+bool SpiManager::armRefreshTimer(uint32_t frequency_hz) {
+  if (frequency_hz == 0) return false;
+  // The frame period must be a whole number of ticks, at least one per panel
+  // pair; and the metronome must be running.
+  if (!Metronome::running() ||
+      !Spread::rate_valid(metronome_hz, frequency_hz, pairsFor(ArenaRows::panels()))) {
+    Telemetry::state(Telemetry::ST_TIMER_FAIL, 0, (uint16_t)(frequency_hz > 0xFFFF ? 0xFFFF : frequency_hz));
+    return false;
+  }
+  if (armed_hz_ == frequency_hz) return true;   // already at this rate: the frame clock keeps its phase
+  __disable_irq();
+  spread_cfg_tpf_     = (uint16_t)(metronome_hz / frequency_hz);
+  spread_cfg_pending_ = true;    // taken by the tick interrupt once the frame in flight has ended
+  want_frames_        = true;
+  armed_hz_           = frequency_hz;
+  __enable_irq();
+  return true;
+}
+
+// No further frame starts; the frames held are forgotten, so the next arm
+// sends nothing until a frame was submitted. A frame in flight is finished at
+// once, one pair per tick (under 4 ms for 40 panels), as abortFrame() does:
+// at a slow refresh rate its slots could lie most of a frame period ahead,
+// and the display that replaces it (a trial with its own clock, a reset)
+// must not wait that long. This does not wait; abortFrame() does. The timer
+// itself never stops.
+void SpiManager::disarmRefreshTimer() {
+  __disable_irq();
+  want_frames_  = false;
+  if (staged_ready_) dropped_staged_ = true;
+  staged_ready_ = false;
+  active_valid_ = false;
+  armed_hz_     = 0;
+  spread_abort_ = Metronome::running();   // taken at the next tick
+  __enable_irq();
+}
 #endif  // PERF_ASYNC_FRAME
 
+#ifndef PERF_ASYNC_FRAME
 void SpiManager::refreshISR() {
   uint8_t p = Health::isrEnter(Health::ISR_REFRESH);  // restores the PIT trampoline's marker on exit
   if (instance_) {
@@ -156,6 +401,7 @@ void SpiManager::refreshISR() {
   }
   Health::isrExit(p);
 }
+#endif
 
 // CS and CS-decode pads: output with a 22k pull-up. A warm reset (software,
 // watchdog) resets GPIO direction but not the IOMUXC pad config, so with
@@ -216,24 +462,28 @@ void SpiManager::begin() {
   }
 
 #ifdef PERF_ASYNC_FRAME
-  // Allocate both buses' DMA channels now, with a 2-byte transfer and no chip
+  // Allocate both buses' DMA channels now, with a 1-byte transfer and no chip
   // select asserted. The SPI library allocates them on a bus's first DMA
-  // transfer, and that allocation re-enables interrupts, which would open the
-  // masked section in startFrame().
+  // transfer, and that allocation re-enables interrupts: it must not happen
+  // inside the tick interrupt that starts the first pair. One byte, not
+  // more: the library then allocates the channels and sends the byte without
+  // DMA, so no DMA completion can run before the library has recorded the
+  // transfer as active (the race that spreadStartPair() avoids by running in
+  // the interrupt). A bus that cannot allocate refuses its first pair later:
+  // the pair fault stops the main loop and the watchdog resets.
   {
-    static uint8_t zeros[2] = {0, 0};
+    static uint8_t zero = 0;
     beginPanelSetTransaction();
     for (uint8_t r = 0; r < region_count_per_frame; ++r) {
-      dmaComplete_ = false;
-      if (region_spi_[r]->transfer(zeros, nullptr, sizeof(zeros), dmaEvent_)) {
-        while (!dmaComplete_) { /* two bytes */ }
-      }
+      (void)region_spi_[r]->transfer(&zero, nullptr, 1, dmaEvent_);
     }
+    dmaComplete_ = false;
     endPanelSetTransaction();
   }
 #endif
 }
 
+#ifndef PERF_ASYNC_FRAME
 bool SpiManager::armRefreshTimer(uint32_t frequency_hz) {
   if (frequency_hz == 0) return false;
   if (armed_hz_ == frequency_hz) return true;  // free-running: already ticking at this rate, leave the PIT alone
@@ -294,14 +544,17 @@ void SpiManager::disarmRefreshTimer() {
   armed_hz_   = 0;
   refreshFlag = false;
 }
+#endif  // !PERF_ASYNC_FRAME
 
 void SpiManager::setSpiClockMhz(uint16_t mhz) {
-  waitFrameDone();  // never retime a frame that is on the wire
   if (mhz < 1)  mhz = 1;
   if (mhz > 30) mhz = 30;
+  // Between two pairs: the send interrupts read these three together.
+  holdSend(true);
   spi_clock_hz_      = (uint32_t)mhz * 1'000'000UL;
   cs_setup_delay_ns_ = (uint32_t)((1'000'000'000ULL * cs_setup_sck_periods) / spi_clock_hz_);
   cs_hold_delay_ns_  = (uint32_t)((1'000'000'000ULL * cs_hold_sck_periods)  / spi_clock_hz_);
+  holdSend(false);
 #ifdef DEBUG_SERIAL
   cipo_realign_bits_ = (spi_clock_hz_ >= 20'000'000UL) ? 1 : 0;
 #endif
@@ -380,7 +633,6 @@ bool SpiManager::transferSinglePanel(uint8_t panel_index, const uint8_t *copi,
   // (it sees CS low but no SCK on its own bus, so it ingests nothing).
   // A row above the active-rows setting is never addressed (ArenaRows.h).
   if (panel_index >= ArenaRows::panels()) return false;
-  waitFrameDone();  // a non-blocking frame may still be on the wire
   int set = -1;
   uint8_t bus = 0;
   for (uint8_t i = 0; i < panel_set_count; ++i) {
@@ -392,6 +644,7 @@ bool SpiManager::transferSinglePanel(uint8_t panel_index, const uint8_t *copi,
   SPIClass *region = region_spi_[bus];
   const uint8_t cs = panel_sets[set].cs_pin;
 
+  holdSend(true);   // the spread send keeps off the wire; a pair on it ends first
   SPISettings settings(spi_clock_hz_, spi_bit_order, spi_data_mode);
   beginBus(bus, settings);
   digitalWriteFast(cs, LOW);
@@ -408,6 +661,7 @@ bool SpiManager::transferSinglePanel(uint8_t panel_index, const uint8_t *copi,
   // Neither is judged on its next reply (PanelReply.h).
   PanelReply::forget(panel_sets[set].panel_b0);
   PanelReply::forget(panel_sets[set].panel_b1);
+  holdSend(false);
   return true;
 }
 
@@ -417,10 +671,10 @@ void SpiManager::transferFrame(const uint8_t *frame_buf,
   if (block_byte_count != G6::block_byte_count_gs2 &&
       block_byte_count != G6::block_byte_count_gs16 &&
       block_byte_count != G6::block_byte_count_psram &&
-      block_byte_count != G6::block_byte_count_psram_duty) {
+      block_byte_count != G6::block_byte_count_psram_range) {
     return;
   }
-  waitFrameDone();  // a non-blocking frame may still be on the wire
+  holdSend(true);   // the spread send keeps off the wire; a pair on it ends first
   ++frames_sent_;
   Health::mark(Health::OP_SPI_FRAME);  // #50 breadcrumb; cleared at function end
 
@@ -496,6 +750,7 @@ void SpiManager::transferFrame(const uint8_t *frame_buf,
   if (framescan_pin_a_ >= 0) digitalWrite((uint8_t)framescan_pin_a_, LOW);
   if (framescan_pin_b_ >= 0) digitalWrite((uint8_t)framescan_pin_b_, LOW);
   Health::clear();  // SPI frame done (the diag dump below is USB, not SPI)
+  holdSend(false);
 
 #ifdef DEBUG_SERIAL
   if (capture) {

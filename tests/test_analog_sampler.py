@@ -2,8 +2,13 @@
 GET_ANALOG_IN_CONFIG 0x91, telemetry STATE kind ain_sample (src/AinSampler.h).
 
 Needs no signal on the BNCs: the tests check rates, counters, record shape and
-that the sampled value agrees with a direct read. They leave sampling off, as
-at boot. Nothing is written to EEPROM or the SD card.
+that the sampled value agrees with a direct read. They leave the configuration
+as at boot (no channel active, no logging). Nothing is written to EEPROM or the
+SD card.
+
+Metronome builds (0xC2 feature bit 15) sample from boot, whatever the mask: the
+mask there only selects the channels that are logged, and the "sampling" flag is
+always set.
 """
 import struct
 import time
@@ -13,6 +18,7 @@ import pytest
 from .commands import (
     ALL_OFF_CMD,
     FEATURE_AI_SAMPLER,
+    FEATURE_MODES_METRONOME,
     GET_ANALOG_IN_CMD,
     GET_ANALOG_IN_CONFIG_CMD,
     GET_ANALOG_IN_RAW_CMD,
@@ -81,7 +87,11 @@ def sampler(transport):
 def test_off_at_start_and_record_shape(sampler):
     r = get(sampler)
     assert r["ver"] == 1 and r["sample_hz"] == 1000
-    assert (r["mask"], r["log_hz"], r["flags"]) == (0, 0, 0)
+    st, _, info, _ = sampler.command(GET_CONTROLLER_INFO_CMD)
+    assert st == 0
+    # A metronome build samples from boot: no channel is active, and the sampling flag is set.
+    always_on = bool(controller_features(info) & (1 << FEATURE_MODES_METRONOME))
+    assert (r["mask"], r["log_hz"], r["flags"]) == (0, 0, FLAG_SAMPLING if always_on else 0)
 
 
 def test_rejects_bad_args(sampler):
@@ -173,7 +183,10 @@ def test_recording_flag_follows_telemetry(sampler):
 def test_no_misses_during_a_fingerprint_sweep(sampler):
     """The panel fingerprint sweep reprograms the watchdog twice per panel. That used to hold
     interrupts off long enough to delay a sampler tick (bench 2026-12-14: 10 missed pairs in
-    15 sweeps of 20 panels). Skips on a controller with no panels (the sweep has nothing to do)."""
+    15 sweeps of 20 panels). Skips on a controller with no panels (the sweep has nothing to do).
+    A blocking build must miss nothing; a metronome build has a few milliseconds without a
+    sample per panel by design (bench 2026-12-30: 141 ms in 3 sweeps of 20 panels), and that
+    must end with the sweep."""
     from .test_health import WDOG_ARMED, WDOG_CONFIG_FAILED, WDOG_SUSPENDED, read_health
     from .test_panel_inventory import FLAG_FP_IN_PROGRESS, PRESENT, _parse_page, read_all
 
@@ -212,6 +225,23 @@ def test_no_misses_during_a_fingerprint_sweep(sampler):
     assert r["flags"] & FLAG_SAMPLING, "sampling stopped during the sweeps"
     assert r["samples"] - before["samples"] >= 0.95 * 1000 * elapsed - 50, \
         f"only {r['samples'] - before['samples']} sample pairs in {elapsed:.1f} s"
-    assert r["missed"] == 0, f"{r['missed']} sample pairs missed during 3 fingerprint sweeps of {present} panels"
+    st, _, info, _ = t.command(GET_CONTROLLER_INFO_CMD)
+    assert st == 0
+    if controller_features(info) & (1 << FEATURE_MODES_METRONOME):
+        # Metronome builds: `missed` counts the milliseconds with no conversion of either input
+        # (Metronome.cpp, closeWindow). No conversion is started while a blocking panel exchange
+        # holds the bus, and the sweep is made of such exchanges, so each panel costs a few
+        # milliseconds of samples (the display is stopped for a sweep). What must hold: the loss
+        # is of that size, and it ends with the sweep.
+        sweeps = 3
+        assert r["missed"] <= 6 * present * sweeps, \
+            f"{r['missed']} ms without a sample during {sweeps} fingerprint sweeps of {present} panels (expected a few per panel)"
+        time.sleep(1.0)
+        after = get(t)
+        assert after["missed"] == r["missed"], \
+            f"{after['missed'] - r['missed']} ms without a sample in the second after the sweeps (nothing blocks then)"
+        print(f"\n{r['missed']} ms without a sample in {sweeps} sweeps of {present} panels ({elapsed:.1f} s)")
+    else:
+        assert r["missed"] == 0, f"{r['missed']} sample pairs missed during 3 fingerprint sweeps of {present} panels"
     assert h.wdog_flags & WDOG_ARMED and not h.wdog_flags & (WDOG_SUSPENDED | WDOG_CONFIG_FAILED), \
         f"watchdog not back to normal after the sweeps: flags {h.wdog_flags:#04x}"

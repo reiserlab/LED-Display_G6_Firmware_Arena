@@ -41,7 +41,6 @@ from tests.test_health import read_health  # noqa: E402
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port")
-    ap.add_argument("--ip")
     ap.add_argument("--seconds", type=float, default=20.0)
     ap.add_argument("--rlen", type=int, default=0, choices=range(0, 65), metavar="0..64",
                     help="read at least this many bytes per transfer (default: the ID register's size; "

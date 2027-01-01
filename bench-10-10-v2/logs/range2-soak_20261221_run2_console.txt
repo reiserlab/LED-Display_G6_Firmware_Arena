@@ -1,0 +1,28 @@
+hours 4.343; run 2 after the read-back fix
+-> bench-10-10-v2/logs/range2-soak_20261221_run2.csv, bench-10-10-v2/logs/range2-soak_20261221_run2_readbacks.jsonl, bench-10-10-v2/logs/range2-soak_20261221_run2_summary.json; lit panels 1-20; sensor on panel 3; seed 20261221; git 3e72dde script cff1ace1c1eff080
+baseline: checksums ['0x3d29', '0x5790']; errors_shown [0, 1]; queue_drops [0]; scan_faults [0]
+  REF Persistent range 0: VIS 1.0702 (1.0000 of the halving), 56 % FS
+  REF Persistent range 1: VIS 0.53325 (0.9965 of the halving), 28 % FS
+  REF Persistent range 2: VIS 0.27195 (1.0164 of the halving), 38 % FS
+  REF Persistent range 3: VIS 0.13855 (1.0356 of the halving), 19 % FS
+  REF Persistent range 4: VIS 0.067163 (1.0041 of the halving), 37 % FS
+  REF pattern 1 / pattern 0 = 1.0052; level 1 x 15 / level 15 = 1.0071
+  REF Triggered: T8000_0 0.133, T8000_1 0.06655, T8000_2 0.03291, T16000_0 0.2595, T16000_1 0.1296, T16000_2 0.06419, TB 0.09583
+  C1 after the references: 20 panels answer; pages, checksums, fault counters as the baseline; temperature 31.8 to 38.8 C
+cycle 1 02:02:44
+  C1 start of the cycle: 20 panels answer; pages, checksums, fault counters as the baseline; temperature 31.8 to 38.8 C
+  C2 first cycle ladder: range 2 x 4 / range 0 = 1.0206; range 4 x 16 = 1.0097; level 1 x 15 = 1.0090; One-shot 200 x 5 = 1.0086
+  C2 P r0 L15 1.000; P r2 L15 1.000; P r4 L15 1.000; P r0 L1 1.000; P r4 L1 1.000; O200 r0 L15 1.000; O200 r4 L15 1.000; all-off dark
+  C3 40 trials, 0 repeated and then inside the limit
+  cycle 1 took 10.3 min; trials so far 40, failures none
+cycle 2 02:13:03
+  C1 start of the cycle: 20 panels answer; pages, checksums, fault counters as the baseline; temperature 30.9 to 37.4 C
+  C2 P r0 L15 1.005; P r2 L15 1.003; P r4 L15 1.005; P r0 L1 1.004; P r4 L1 1.005; O200 r0 L15 0.996; O200 r4 L15 1.003; all-off dark
+  C3 40 trials, 0 repeated and then inside the limit
+  cycle 2 took 9.4 min; trials so far 80, failures none
+cycle 3 02:22:30
+  C1 start of the cycle: 20 panels answer; pages, checksums, fault counters as the baseline; temperature 30.4 to 37.0 C
+  C2 P r0 L15 1.007; P r2 L15 1.005; P r4 L15 1.007; P r0 L1 1.006; P r4 L1 1.006; O200 r0 L15 0.997; O200 r4 L15 1.005; all-off dark
+STOP RULE 02:30:43: ValueError: sleep length must be non-negative
+shutdown procedure: arena dark, every panel answers
+cleanup done

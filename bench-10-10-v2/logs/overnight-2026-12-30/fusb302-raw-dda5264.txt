@@ -1,0 +1,12 @@
+Raw FUSB302 registers of the bench arena (Teensy 20852340), 2026-12-30 about 09:56, commit
+dda5264, environment teensy41-10-10-async-pd-boot. Reads only: [01 9B], then six times
+[02 9B 01] 0.27 s apart. Copied from the session's output (the one-off script was not kept).
+Bytes of a raw read: registers 0x01..0x10, then 0x3C..0x42.
+
+status 0 010f0000009107227c030000000000000000000000000000
+raw 0: sw0 07 sw1 20 meas 31 ctl0 24 ctl2 02 power 07 st0a 04 st1a 00 status0 80 status1 28  (23 B 9107203160240002060007000f00000004000000802800)
+raw 1: sw0 0b sw1 20 meas 31 ctl0 24 ctl2 02 power 07 st0a 04 st1a 00 status0 80 status1 28  (23 B 910b203160240002060007000f00000004000000802800)
+raw 2: sw0 0b sw1 20 meas 31 ctl0 24 ctl2 02 power 07 st0a 04 st1a 00 status0 80 status1 28  (23 B 910b203160240002060007000f00000004000000802800)
+raw 3: sw0 07 sw1 20 meas 31 ctl0 24 ctl2 02 power 07 st0a 04 st1a 00 status0 80 status1 28  (23 B 9107203160240002060007000f00000004000000802800)
+raw 4: sw0 0b sw1 20 meas 31 ctl0 24 ctl2 02 power 07 st0a 04 st1a 00 status0 80 status1 28  (23 B 910b203160240002060007000f00000004000000802800)
+raw 5: sw0 07 sw1 20 meas 31 ctl0 24 ctl2 02 power 07 st0a 04 st1a 00 status0 80 status1 28  (23 B 9107203160240002060007000f00000004000000802800)

@@ -27,7 +27,7 @@ constexpr uint8_t kNack      = 2;  // address or data byte not acknowledged
 constexpr uint8_t kBusError  = 4;  // arbitration lost, FIFO error, pin stuck low, timeout
 constexpr uint8_t kShortRead = 5;
 
-constexpr uint8_t  kWriteMax = 251;  // largest wlen the 0xB1 length byte allows (hosts must stay <= 45, see tests/qwiic_sensors.py)
+constexpr uint8_t  kWriteMax = 251;  // largest wlen a 0xB1 command holds (short_command_byte_count_max)
 constexpr uint8_t  kReadMax  = 112;  // >= qwiic_i2c_read_byte_count_max and one scan result
 constexpr uint32_t kOpTimeoutUs    = 50000;  // one transaction (a 251-byte write is 23 ms at 100 kHz)
 constexpr uint32_t kDrainTimeoutUs = 5000;   // waiting for the bus to go idle after a NACK

@@ -26,7 +26,7 @@ Sources:
   stream2  host streams 2-level frames with random pixels at the frame rate
   stream16 the same with 16-level frames
   open     open-loop playback of an SD pattern (--pattern N) at the frame rate
-  psram    DISPLAY_PSRAM_INDEX of stored frame 0, re-sent at the refresh rate (5-byte index + duty blocks)
+  psram    DISPLAY_PSRAM_INDEX of stored frame 0, re-sent at the refresh rate (5-byte index + range blocks)
 
 With --cost every cell runs twice, check on and check off, to show what the
 check costs in CPU load.
@@ -57,13 +57,13 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from tests.commands import (  # noqa: E402
-    ALL_ON_CMD, FEATURE_PANEL_REPLY_CHECK, GET_CONTROLLER_INFO_CMD, GET_FIRMWARE_VERSION_CMD, GET_HEALTH_CMD, GET_PANEL_REPLY_STATS_CMD, GET_REFRESH_RATE_CMD,
+    ALL_ON_CMD, FEATURE_PANEL_REPLY_CHECK, FEATURE_RANGE_BYTE, GET_CONTROLLER_INFO_CMD, GET_FIRMWARE_VERSION_CMD, GET_HEALTH_CMD, GET_PANEL_REPLY_STATS_CMD, GET_REFRESH_RATE_CMD,
     GET_SPI_CLOCK_CMD, DISPLAY_PSRAM_INDEX_CMD, SET_PANEL_REPLY_CHECK_CMD, SET_REFRESH_RATE_CMD, SET_SPI_CLOCK_CMD,
     STOP_DISPLAY_CMD, STREAM_FRAME_CMD, TRIAL_PARAMS_CMD, controller_features,
 )
 from tests.panel_reply_codec import CLASS_NAMES, SET_FLAG_CHECK, SET_FLAG_CLEAR, parse_summary  # noqa: E402
 from tests.test_health import HEALTH_FMT, Health  # noqa: E402
-from tests.transport import SerialTransport, parse_response  # noqa: E402
+from tests.transport import SerialTransport, build_frame  # noqa: E402
 
 
 SOURCES = ("allon", "stream2", "stream16", "open", "psram")
@@ -81,11 +81,11 @@ def stamp(block: bytearray) -> bytes:
     return bytes(block)
 
 
-def random_frame(rng, panels, levels16, duty):
+def random_frame(rng, panels, levels16, range_byte):
     n, cmd = (203, 0x30) if levels16 else (53, 0x10)
     out = bytearray(b"FR\x00\x00")
     for _ in range(panels):
-        b = bytearray([0x01, cmd]) + bytearray(rng.getrandbits(8) for _ in range(n - 3)) + bytearray([duty])
+        b = bytearray([0x01, cmd]) + bytearray(rng.getrandbits(8) for _ in range(n - 3)) + bytearray([range_byte])
         out += stamp(b)
     return bytes(out)
 
@@ -109,8 +109,7 @@ class Bench:
 
     def stream(self, frame):
         n = len(frame)
-        self.t._send(bytes([STREAM_FRAME_CMD, n & 0xFF, (n >> 8) & 0xFF]) + frame)
-        return parse_response(self.t._recv_raw(5.0))[0]
+        return self.t.exchange(build_frame(STREAM_FRAME_CMD, frame), 5.0)[0]
 
     def stop(self):
         self.cmd(STOP_DISPLAY_CMD, what="stop the display")
@@ -119,15 +118,13 @@ class Bench:
         """After a command failed or got no reply: get the controller answering again. True if it does.
 
         Sends nothing extra. The firmware drops an incomplete command after 250 ms without
-        input (src/SerialManager.h), so waiting and reading away late replies is enough; a
+        input (src/FrameLink.h), so waiting and reading away late replies is enough; a
         firmware without that timeout stays stuck and the sweep stops.
         """
-        ser = getattr(self.t, "_ser", None)
         time.sleep(1.0)
         for _ in range(3):
             try:
-                if ser is not None:
-                    ser.reset_input_buffer()
+                self.t.drop_input()
                 st, echo, _, _ = self.t.command(GET_HEALTH_CMD, b"", 2.0)
                 if st == 0 and echo == GET_HEALTH_CMD:
                     return True
@@ -137,10 +134,20 @@ class Bench:
         return False
 
 
+class RateRefused(RuntimeError):
+    """The controller refused the refresh rate (status 1): not a rate this build can send."""
+
+
 def run_cell(b, source, mhz, fps, secs, check_on, args, rng):
     b.stop()
     applied = struct.unpack("<H", b.cmd(SET_SPI_CLOCK_CMD, struct.pack("<H", mhz))[:2])[0]
-    b.cmd(SET_REFRESH_RATE_CMD, struct.pack("<H", fps), what="set refresh rate")
+    # A metronome build takes only refresh rates that divide its tick rate with
+    # at least one tick per panel pair (8 kHz: 100, 200, 400, 500, not 300).
+    st, echo, payload, _ = b.t.command(SET_REFRESH_RATE_CMD, struct.pack("<H", fps), 2.0)
+    if echo == SET_REFRESH_RATE_CMD and st == 1:
+        raise RateRefused(bytes(payload)[:80].decode("ascii", "replace"))
+    if st != 0 or echo != SET_REFRESH_RATE_CMD:
+        raise RuntimeError(f"set refresh rate failed: status {st} echo {echo:#x} {bytes(payload)[:60]!r}")
     b.cmd(SET_PANEL_REPLY_CHECK_CMD, bytes([(SET_FLAG_CHECK if check_on else 0) | SET_FLAG_CLEAR]))
     h0 = b.health()
     busy = []
@@ -153,9 +160,9 @@ def run_cell(b, source, mhz, fps, secs, check_on, args, rng):
         b.cmd(TRIAL_PARAMS_CMD, bytes([2]) + struct.pack("<HhHhH", args.pattern, fps, 0, 0, 0), timeout=10.0,
               what="open-loop trial")
     elif source == "psram":
-        b.cmd(DISPLAY_PSRAM_INDEX_CMD, struct.pack("<HB", 0, args.duty), what="PSRAM index")
+        b.cmd(DISPLAY_PSRAM_INDEX_CMD, struct.pack("<HB", 0, args.range), what="PSRAM index")
     if source.startswith("stream"):
-        frames = [random_frame(rng, h0_panels(b), source == "stream16", args.duty) for _ in range(16)]
+        frames = [random_frame(rng, h0_panels(b), source == "stream16", args.range) for _ in range(16)]
         k = 0
         next_health = 1.05
         while (now := time.monotonic() - t0) < secs:
@@ -216,7 +223,7 @@ def main():
     ap.add_argument("--fps", type=ints, default=[100, 200, 300, 400, 500])
     ap.add_argument("--seconds", type=float, default=5.0)
     ap.add_argument("--pattern", type=int, default=0, help="1-based SD pattern for the 'open' source")
-    ap.add_argument("--duty", type=int, default=20, help="duty byte of the streamed random frames")
+    ap.add_argument("--range", type=int, default=4, choices=range(7), help="brightness range byte (0 full, each step half) of the streamed random frames")
     ap.add_argument("--cost", action="store_true", help="run every cell with the check off as well")
     ap.add_argument("--csv", default="")
     ap.add_argument("--seed", type=int, default=1)
@@ -240,6 +247,8 @@ def main():
         v = b.cmd(GET_FIRMWARE_VERSION_CMD)
         if not controller_features(b.cmd(GET_CONTROLLER_INFO_CMD)) & (1 << FEATURE_PANEL_REPLY_CHECK):
             raise SystemExit("this firmware has no panel reply check (0xC2 feature bit 3)")
+        if not controller_features(b.cmd(GET_CONTROLLER_INFO_CMD)) & (1 << FEATURE_RANGE_BYTE):
+            raise SystemExit("this firmware takes a duty, not a range, as the last block byte (0xC2 feature bit 14 is clear)")
         supported = True
         mhz0 = struct.unpack("<H", b.cmd(GET_SPI_CLOCK_CMD)[:2])[0]
         hz0 = struct.unpack("<H", b.cmd(GET_REFRESH_RATE_CMD)[:2])[0]
@@ -256,6 +265,10 @@ def main():
                     for check_on in ((True, False) if args.cost else (True,)):
                         try:
                             row = run_cell(b, source, mhz, fps, args.seconds, check_on, args, rng)
+                        except RateRefused as e:
+                            print(f"{source:>9s} {mhz:>9d} {fps:>9d} {int(check_on):>9d} skipped: the controller "
+                                  f"does not take this refresh rate ({e})", flush=True)
+                            continue
                         except RuntimeError as e:
                             stalls += 1
                             line = (f"{source:>9s} {mhz:>9d} {fps:>9d} {int(check_on):>9d} FAILED (no reply or "
@@ -312,6 +325,9 @@ def main():
             if csv_file:
                 csv_file.close()
                 print(f"wrote {args.csv}")
+    if not rows:
+        print("no cell ran (every refresh rate refused, or every cell failed): nothing was tested")
+        return 1
     return 1 if stalls or cleanup_failed or any(r["account"] or r["reset"] or r["stream_errors"] for r in rows) else 0
 
 

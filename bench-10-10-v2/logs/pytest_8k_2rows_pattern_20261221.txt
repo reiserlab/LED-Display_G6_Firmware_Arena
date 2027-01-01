@@ -1,0 +1,34 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.14.5, pytest-9.1.0, pluggy-1.6.0 -- /Users/reiserm/Documents/GitHub/LED-Display_G6_Firmware_Arena/.claude/worktrees/fw-modes-range-54bd3d/.pixi/envs/default/bin/python3.14
+cachedir: .pytest_cache
+rootdir: /
+plugins: anyio-4.13.0
+collecting ... collected 19 items
+
+tests/test_trial_range.py::test_range_omitted_defaults_to_stored PASSED  [  5%]
+tests/test_trial_range.py::test_explicit_zero_is_stored PASSED           [ 10%]
+tests/test_trial_range.py::test_range_trial_accepted[1] PASSED           [ 15%]
+tests/test_trial_range.py::test_range_trial_accepted[2] PASSED           [ 21%]
+tests/test_trial_range.py::test_range_trial_accepted[3] PASSED           [ 26%]
+tests/test_trial_range.py::test_range_trial_accepted[4] PASSED           [ 31%]
+tests/test_trial_range.py::test_range_trial_accepted[5] PASSED           [ 36%]
+tests/test_trial_range.py::test_range_trial_accepted[6] PASSED           [ 42%]
+tests/test_trial_range.py::test_range_trial_accepted[7] PASSED           [ 47%]
+tests/test_trial_range.py::test_stored_pattern_unmodified PASSED         [ 52%]
+tests/test_trial_range.py::test_set_pattern_id_clears_range PASSED       [ 57%]
+tests/test_trial_range.py::test_bad_range_refused[8] PASSED              [ 63%]
+tests/test_trial_range.py::test_bad_range_refused[64] PASSED             [ 68%]
+tests/test_trial_range.py::test_bad_range_refused[255] PASSED            [ 73%]
+tests/test_trial_range.py::test_old_file_needs_a_trial_range SKIPPED     [ 78%]
+tests/test_gh18_pattern_info.py::test_info_matches_header PASSED         [ 84%]
+tests/test_gh18_pattern_info.py::test_bad_index_rejected PASSED          [ 89%]
+tests/test_gh18_pattern_info.py::test_zero_frames_rejected PASSED        [ 94%]
+tests/test_lab385_open_loop_frames.py::test_open_loop_sends_every_frame_in_order PASSED [100%]
+
+=============================== warnings summary ===============================
+.pixi/envs/default/lib/python3.14/site-packages/_pytest/cacheprovider.py:469
+  /Users/reiserm/Documents/GitHub/LED-Display_G6_Firmware_Arena/.claude/worktrees/fw-modes-range-54bd3d/.pixi/envs/default/lib/python3.14/site-packages/_pytest/cacheprovider.py:469: PytestCacheWarning: could not create cache path /.pytest_cache/v/cache/nodeids: [Errno 30] Read-only file system: '/pytest-cache-files-sm5r5uh9'
+    config.cache.set("cache/nodeids", sorted(self.cached_nodeids))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+================== 18 passed, 1 skipped, 1 warning in 36.10s ===================

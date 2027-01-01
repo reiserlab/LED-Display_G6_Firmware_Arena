@@ -1,0 +1,9 @@
+# Note added afterward: run 2 was made with an earlier form of the tool than the one in the repository (run 3 is that one).
+02:32:03 build: sha 4e666984 flags 0xFC; one reply is 49 bytes
+02:32:06 1 queries in one write (0 ms), reading from 0.5 s later: 1 replies (49 bytes); not received 0
+02:32:08 10 queries in one write (0 ms), reading from 0.5 s later: 10 replies (490 bytes); not received 0
+02:32:11 100 queries in one write (0 ms), reading from 0.5 s later: 90 replies (4410 bytes); not received 10
+02:32:14 500 queries in one write (0 ms), reading from 0.5 s later: 496 replies (24304 bytes); not received 4
+02:32:16 2000 queries in one write (0 ms), reading from 0.5 s later: 1997 replies (97853 bytes); not received 3
+02:32:17 afterward: one query is answered as itself
+02:32:17 Stop -> status 0 echo 0x30

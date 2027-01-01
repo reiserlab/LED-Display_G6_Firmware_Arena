@@ -6,33 +6,20 @@ platforms = ["linux-64", "osx-arm64", "win-64", "osx-64"]
 version = "0.1.0"
 
 [tasks]
-# arena_10-10 (current production board).
-deploy-10-10 = "pio run -e teensy41-10-10 -t upload"
-deploy-10-10-performance = "pio run -e teensy41-10-10-performance -t upload"
-build-10-10 = "pio run -e teensy41-10-10"
+# One build per supported board (platformio.ini). The same three tasks for
+# each: keep them in sync. deploy-* uploads to whichever Teensy answers: with
+# more than one attached, flash by serial number (bench-10-10-v2/flash_one.py).
 # monitor-*: scripts/monitor.py wraps `pio device monitor` so the task runs
-# unchanged on Linux/macOS/Windows and logs to log/<ts>_<variant>.log. Forward
-# args after `--`, e.g.  pixi run monitor-10-10 -- --port COM5
-monitor-10-10 = "python scripts/monitor.py -e teensy41-10-10"
-# arena_10-14 (4x10, same CS map as 10-10). ARENA_HW_10_14 build flag; same
-# quartet, keep in sync.
-deploy-10-14 = "pio run -e teensy41-10-14 -t upload"
-deploy-10-14-performance = "pio run -e teensy41-10-14-performance -t upload"
-build-10-14 = "pio run -e teensy41-10-14"
-monitor-10-14 = "python scripts/monitor.py -e teensy41-10-14"
-# arena_12-18 (12-column arena). Same envs, ARENA_HW_12_18 build flag instead
-# -- see platformio.ini. Keep this task quartet in sync with the 10-10 one
-# above whenever build/upload/monitor flags change.
-deploy-12-18 = "pio run -e teensy41-12-18 -t upload"
-deploy-12-18-performance = "pio run -e teensy41-12-18-performance -t upload"
-build-12-18 = "pio run -e teensy41-12-18"
-monitor-12-18 = "python scripts/monitor.py -e teensy41-12-18"
-# G6_2x10 (arena_10-10 board populated with 2 panel rows -- the CSHL course
-# controllers). ARENA_HW_2_10 build flag; same quartet, keep in sync.
-deploy-2-10 = "pio run -e teensy41-2-10 -t upload"
-deploy-2-10-performance = "pio run -e teensy41-2-10-performance -t upload"
-build-2-10 = "pio run -e teensy41-2-10"
-monitor-2-10 = "python scripts/monitor.py -e teensy41-2-10"
+# unchanged on Linux/macOS/Windows and logs to log/<ts>_<env>.log. Forward
+# args after `--`, e.g.  pixi run monitor-10-10-v2 -- --port COM5
+# arena_10-10 v2 (USB-C power input, Qwiic jack).
+build-10-10-v2 = "pio run -e arena-10-10-v2"
+deploy-10-10-v2 = "pio run -e arena-10-10-v2 -t upload"
+monitor-10-10-v2 = "python scripts/monitor.py -e arena-10-10-v2"
+# arena_10-14.
+build-10-14 = "pio run -e arena-10-14"
+deploy-10-14 = "pio run -e arena-10-14 -t upload"
+monitor-10-14 = "python scripts/monitor.py -e arena-10-14"
 # Serve scripts/web-serial on http://localhost:8000 AND open a Chromium-based
 # browser in parallel. The previous one-liner used `;`, which is sequential:
 # http.server blocks, so the browser only launched after the server was killed.
@@ -43,7 +30,7 @@ webserial = "bash scripts/web-serial/serve.sh"
 # USB-CDC CIPO bench tools (pyserial ships with the platformio env). Forward args
 # after `--`, e.g.  pixi run all-on-serial -- --port /dev/ttyACM0 --label A
 all-on-serial = "python scripts/all_on_serial.py"
-# Qwiic/STEMMA QT jack (arena_12-18 J2): scan the I2C bus, identify the LAB-211
+# Qwiic/STEMMA QT jack (arena_10-10 v2, arena_10-14): scan the I2C bus, identify the LAB-211
 # sensors, take readings. Args after `--`, e.g. -- --port /dev/cu.usbmodem1234 --loop 20
 qwiic-probe = "python scripts/qwiic_probe.py"
 # Continuous one-line-per-sample readout of the TSL2591 / VEML7700 (Ctrl-C -> stats).
@@ -61,18 +48,20 @@ qwiic-servo = "python scripts/qwiic_servo.py"
 qwiic-display-soak = "python scripts/qwiic_display_soak.py"
 # Faulted-bus check: run with SDA or SCL jumpered to GND (--expect fault), then again without.
 qwiic-fault = "python scripts/qwiic_fault.py"
+# Host checks: no controller, no serial port. CI (.github/workflows/ci.yml) runs
+# both on every pull request. check-commands compares the firmware's opcodes and
+# feature bits with tests/commands.py; test-host runs every test that does not
+# take the `transport` fixture (tests/conftest.py). --host-only is a flag of its
+# own: `pixi run test-host -- --transport=serial` still opens nothing.
+check-commands = "python scripts/check_commands.py"
+test-host    = "pytest tests --host-only -q"
 test-diag    = "pytest tests/test_serial_only.py -v --transport=serial"
 # Automated suite excludes guided visual tests (they need a human at the arena).
 test-serial  = "pytest tests -v --transport=serial -m 'not visual'"
-# Pass controller address after --: pixi run test-tcp -- --ip 10.0.0.x
-test-tcp     = "pytest tests -v --transport=tcp -m 'not visual'"
 # Guided VISUAL tests only — needs an observer at the arena. Supply a multi-frame
 # pattern after --, e.g.:
 #   pixi run test-serial-visual -- --pat ../webDisplayTools/patterns/g6_2x10/patterns/002_grating_sq.pat
-#   pixi run test-tcp-visual    -- --ip 10.0.0.x --pat .../002_grating_sq.pat
-# NOTE: keep the serial/tcp task pair in sync — any change to one must mirror in the other.
 test-serial-visual = "pytest tests -v --transport=serial -m visual --visual -s"
-test-tcp-visual    = "pytest tests -v --transport=tcp -m visual --visual -s"
 test         = { depends-on = ["test-serial"] }
 multi-capture = "python scripts/multi_port_capture.py"
 
@@ -102,9 +91,7 @@ node-scope  = "python debug/measure_shared_node.py"
 compare-node = "python debug/compare_pin4_node.py"
 cs-count    = "python debug/cs_count.py"
 # AD3-instrumented HIL tests (needs an AD3 wired per tests/ad3_row_probe.py).
-# NOTE: keep this serial/tcp task pair in sync — any change to one must mirror in the other.
 test-serial-ad3 = "pytest tests -v --transport=serial -m ad3 --ad3"
-test-tcp-ad3    = "pytest tests -v --transport=tcp -m ad3 --ad3"
 
 [environments]
 debugad3 = ["debugad3"]

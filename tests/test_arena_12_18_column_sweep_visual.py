@@ -12,11 +12,13 @@ right across the whole 12-column width. It complements
 test_pr42_four_rows.py (which confirms per-ROW CS wiring on the 4x10 board)
 by confirming per-COLUMN wiring and pixel bit-order on the wider 4x12 board.
 
-Requires the arena flashed with the teensy41-12-18[-performance] build (see
-platformio.ini) -- panel_count_per_frame there is 48 (4 rows x 12 cols), not
-40. Run against a 10-10-flashed arena and the very first STREAM_FRAME will
-fail its status==0 assertion ("Bad stream-frame size"), which is itself a
-useful signal that the wrong firmware variant is on the board.
+SKIPPED since 2026-12-30: the 12-18 environments were retired from
+platformio.ini (the board is no longer supported), and every build that is
+left has 10 columns. Its 48-panel frame (4 rows x 12 cols) is longer than the
+receive buffer of those builds, so the test would end in a timeout, not in a
+refusal. The source behind -DARENA_HW_12_18 is still there: to run this test,
+put an environment with that flag back, flash an arena_12-18, and remove the
+skip mark below.
 
 Run: pixi run test-serial-visual -- -s   (pair with -s so prompts are shown)
 """
@@ -28,7 +30,7 @@ import pytest
 
 from .commands import ALL_OFF_CMD, SET_PANEL_DISPLAY_MODE_CMD, STOP_DISPLAY_CMD, STREAM_FRAME_CMD
 from .test_stream_trigger import PANEL_CMD_GS16_ONESHOT, PANEL_SIZE, build_block, pack_gray_16
-from .transport import parse_response
+from .transport import build_frame
 
 MODE_PERSIST = 1
 
@@ -56,7 +58,7 @@ def _column_grid(local_col, level=15):
 # only WHICH panel gets it changes, not the block bytes) plus a single dark
 # block for every panel not in the currently-lit column.
 _ON_BLOCKS = [
-    build_block(PANEL_CMD_GS16_ONESHOT, pack_gray_16(_column_grid(c), 255))
+    build_block(PANEL_CMD_GS16_ONESHOT, pack_gray_16(_column_grid(c), 0))
     for c in range(PANEL_SIZE)
 ]
 _OFF_BLOCK = build_block(PANEL_CMD_GS16_ONESHOT, pack_gray_16(_column_grid(None), 0))
@@ -76,7 +78,7 @@ def _led_column_frame(target_panel_col, target_local_col):
         blocks += on_block if (target_panel_col is not None and col == target_panel_col) else _OFF_BLOCK
     frame = _FRAME_PREFIX + bytes(blocks)
     n = len(frame)
-    return bytes([STREAM_FRAME_CMD, n & 0xFF, (n >> 8) & 0xFF]) + frame
+    return build_frame(STREAM_FRAME_CMD, frame)
 
 
 def _set_panel_display_mode(transport, mode):
@@ -90,9 +92,7 @@ def _stream_led_column(transport, panel_col, local_col):
     STOP_DISPLAY_CMD between steps (see test_pr15_stuck_row_timeout.py) --
     the arena keeps re-delivering each frame at its refresh rate until the
     next call, which is what makes the sweep look continuous."""
-    transport._send(_led_column_frame(panel_col, local_col))
-    raw = transport._recv_raw(timeout=4.0)
-    st, echo, _, _ = parse_response(raw)
+    st, echo, _, _ = transport.exchange(_led_column_frame(panel_col, local_col), 4.0)
     assert st == 0, (
         f"STREAM_FRAME panel_col={panel_col} local_col={local_col} failed: "
         f"status={st} (mismatched ARENA_HW_* build? expected 48-panel frame)"
@@ -122,6 +122,7 @@ def _restore(transport):
     transport.command(SET_PANEL_DISPLAY_MODE_CMD, bytes([MODE_PERSIST]))
 
 
+@pytest.mark.skip(reason="arena_12-18 retired 2026-12-30: no build with 12 columns (see the module text)")
 @pytest.mark.visual
 def test_visual_led_column_sweep(transport):
     """Sweep a single lit LED column across the whole arena width, from the

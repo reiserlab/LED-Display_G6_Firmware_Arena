@@ -1,0 +1,44 @@
+07:38:55  range 5 level 15, drifting grating, One-shot 200 /s, 25 s
+07:39:21  range 5 level 1, drifting grating, One-shot 200 /s, 25 s
+07:39:48  range 6 level 15, drifting grating, One-shot 200 /s, 25 s
+07:40:14  range 6 level 1, drifting grating, One-shot 200 /s, 25 s
+07:40:41  done, dark
+07:40:41  range 6 level 15, drifting grating, One-shot 200 /s, 40 s
+07:41:23  range 6 level 1, drifting grating, One-shot 200 /s, 40 s
+07:42:04  done, dark
+color 2 (0 violet, 2 yellow, 3 red) 07:42:05
+07:42:05  range 6 level 15, drifting grating, One-shot 200 /s, 10 s
+07:42:17  range 6 level 1, drifting grating, One-shot 200 /s, 10 s
+07:42:28  done, dark
+color 3 (0 violet, 2 yellow, 3 red) 07:42:28
+07:42:29  range 6 level 15, drifting grating, One-shot 200 /s, 10 s
+07:42:40  range 6 level 1, drifting grating, One-shot 200 /s, 10 s
+07:42:52  done, dark
+color 0 (0 violet, 2 yellow, 3 red) 07:42:52
+07:42:52  range 6 level 15, drifting grating, One-shot 200 /s, 10 s
+07:43:04  range 6 level 1, drifting grating, One-shot 200 /s, 10 s
+07:43:15  done, dark
+color 0 (0 violet, 1 blue, 2 yellow, 3 red) pass 1 07:47:48
+07:47:49  range 6 level 1, drifting grating, One-shot 200 /s, 15 s
+07:48:06  done, dark
+color 1 (0 violet, 1 blue, 2 yellow, 3 red) pass 1 07:48:06
+07:48:07  range 6 level 1, drifting grating, One-shot 200 /s, 15 s
+07:48:23  done, dark
+color 2 (0 violet, 1 blue, 2 yellow, 3 red) pass 1 07:48:23
+07:48:24  range 6 level 1, drifting grating, One-shot 200 /s, 15 s
+07:48:40  done, dark
+color 3 (0 violet, 1 blue, 2 yellow, 3 red) pass 1 07:48:40
+07:48:41  range 6 level 1, drifting grating, One-shot 200 /s, 15 s
+07:48:57  done, dark
+color 0 (0 violet, 1 blue, 2 yellow, 3 red) pass 2 07:48:57
+07:48:58  range 6 level 1, drifting grating, One-shot 200 /s, 15 s
+07:49:14  done, dark
+color 1 (0 violet, 1 blue, 2 yellow, 3 red) pass 2 07:49:14
+07:49:15  range 6 level 1, drifting grating, One-shot 200 /s, 15 s
+07:49:31  done, dark
+color 2 (0 violet, 1 blue, 2 yellow, 3 red) pass 2 07:49:31
+07:49:32  range 6 level 1, drifting grating, One-shot 200 /s, 15 s
+07:49:48  done, dark
+color 3 (0 violet, 1 blue, 2 yellow, 3 red) pass 2 07:49:48
+07:49:49  range 6 level 1, drifting grating, One-shot 200 /s, 15 s
+07:50:05  done, dark

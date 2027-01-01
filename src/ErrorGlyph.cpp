@@ -97,14 +97,15 @@ uint16_t buildErrorFrame(uint8_t *frame_buf, uint8_t code, uint8_t panel_count) 
   frame_buf[3] = 0;
 
   const uint16_t block_size = panel_block_byte_count_gs16;
-  const uint8_t duty_cycle = 0x80;  // mid brightness for a steady diagnostic
+  const uint8_t range = error_glyph_range;  // constants.h; never above G6::range_max
+  static_assert(G6::range_valid(error_glyph_range), "the error glyph's range must be a valid range");
   for (uint8_t p = 0; p < panel_count; ++p) {
     uint8_t *block = frame_buf + stream_frame_prefix_byte_count
                      + (uint32_t)p * block_size;
     block[0] = G6::header_version_v1;       // parity stamped below
     block[1] = G6::cmd_disp_16lvl_oneshot;  // 0x30
     memcpy(block + 2, pixels, sizeof(pixels));
-    block[2 + sizeof(pixels)] = duty_cycle;
+    block[2 + sizeof(pixels)] = range;
     G6::stamp_header_parity(block, block_size);
   }
 

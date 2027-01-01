@@ -1,0 +1,18 @@
+-> bench-10-10-v2/logs/triggered_20261220_095227.csv
+Triggered frames, duty 255, level 15, panels [3], trigger 4000.0 Hz on Digital IO 2
+table                                  windows ns    sum        VIS   VIS/sum      mA  sensor
+derived (standard / 3)        2567 3300 5367 3767  15001    0.05885     1.000   74.06  gain 32 x 2847 ms, 8 % FS
+as derived (set)              2567 3300 5367 3767  15001    0.05898     1.002   72.06  gain 32 x 2847 ms, 8 % FS
+x 2                          5134 6600 10734 7534  30002     0.1176     1.000   80.19  gain 32 x 2847 ms, 16 % FS
+x 1/2                         1284 1650 2684 1884   7502    0.02919     0.992   68.86  gain 32 x 2847 ms, 4 % FS
+x 1/4                            642 825 1342 942   3751    0.01407     0.956   65.92  gain 32 x 2847 ms, 2 % FS
+x 1/16                            160 206 335 235    936    0.00299     0.814   64.25  gain 32 x 2847 ms, 0 % FS
+2000 each                     2000 2000 2000 2000   8000    0.03245     1.034   68.25  gain 32 x 2847 ms, 5 % FS
+8000 each                     8000 8000 8000 8000  32000     0.1307     1.041   80.54  gain 32 x 2847 ms, 22 % FS
+12000 each (48 us)        12000 12000 12000 12000  48000     0.1958     1.040   89.14  gain 32 x 2847 ms, 33 % FS
+violet only 4000                       4000 0 0 0   4000     0.0185     1.179   65.79  gain 32 x 2847 ms, 11 % FS
+blue only 4000                         0 4000 0 0   4000    0.01742     1.110   64.66  gain 32 x 2847 ms, 5 % FS
+green only 4000                        0 0 4000 0   4000    0.01234     0.786   66.37  gain 32 x 2847 ms, 3 % FS
+yellow only 4000                       0 0 0 4000   4000     0.0172     1.096   65.24  gain 32 x 2847 ms, 5 % FS
+all zero                                  0 0 0 0      0 -1.098e-05       nan   63.69  gain 32 x 2847 ms, 0 % FS
+standard tables back to {3: (1, (7700, 9900, 16100, 11300))}, display stopped

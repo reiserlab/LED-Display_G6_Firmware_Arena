@@ -1,0 +1,470 @@
+dark set pd_A4_dark_set1.npz: level 15.071 mV, noise 0.576 mV, highest sample 18.798 mV
+
+pd_A3_yellow_L15_r0.npz  [shape] step A3 yellow_L15_r0
+  records 2000 (lit 905, lined up 905), noise 1.008 mV, peak 56.64 mV
+  area per row shown 306.0729 +- 0.0751 nV s (rows weighted equally); per edge sent 276.6950 +- 2.9426 nV s
+  pulses 15, width 1.045 us (1.045 to 1.046), spacing 3.080 us, first to last light 44.164 us (model: 15 pulses, round 3.080 us, row 46.267 us)
+  last pulse / median area 0.996, smallest / median 0.996; rise 10-90 % 0.049 us, fall 0.092 us
+  records with the last pulse below 0.8 of the one before it: 0 of 905 lined up
+  edge to first light 1.875 / 2.063 / 3.618 us (min / median / max, 905 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.636 / 0.824 / 2.378 us
+  rows followed through the set: 187 edges lit no row and moved nothing (records [17, 50, 58, 63, 93, 105, 117, 120, 134, 152, 154, 162] ...), 0 moved on by two, 0 dark but moved on; each row seen 90 to 91 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 187 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_A4_dark_set1.npz  [timing] step A4 dark_set1
+  records 500 (500 analyzed), period 125.000 us, lines 5000: lit 0, dark 5000; rows found 0
+  dark 15.071 mV, noise 0.576 mV, threshold 18.525 mV (from pd_A4_dark_set1.npz)
+  light later than 21.003 us after its edge (3 us + 1.1 x the model row), edge by edge: 0 lines; light before the first edge of a record: 0 records
+  NOTE: the trigger line was not recorded: the edges are where the acquisition computed them from the start of the generator. Every time 'after the edge' holds a fixed delay of a few samples that was not measured, and an edge that the generator did not make cannot be told from one the panel did not take
+pd_A4_dark_set2.npz  [timing] step A4 dark_set2
+  records 500 (500 analyzed), period 125.000 us, lines 5000: lit 0, dark 5000; rows found 0
+  dark 15.071 mV, noise 0.576 mV, threshold 18.525 mV (from pd_A4_dark_set1.npz)
+  light later than 21.003 us after its edge (3 us + 1.1 x the model row), edge by edge: 0 lines; light before the first edge of a record: 0 records
+  NOTE: the trigger line was not recorded: the edges are where the acquisition computed them from the start of the generator. Every time 'after the edge' holds a fixed delay of a few samples that was not measured, and an edge that the generator did not make cannot be told from one the panel did not take
+pd_B1_blue_L1_r0.npz  [shape] step B1 blue_L1_r0
+  records 2000 (lit 880, lined up 880), noise 0.990 mV, peak 87.84 mV
+  area per row shown 21.5696 +- 0.0663 nV s (rows weighted equally); per edge sent 18.9632 +- 0.2115 nV s
+  pulses 1, width 0.634 us (0.634 to 0.634), spacing n/a us, first to last light 0.634 us (model: 1 pulses, round 3.080 us, row 46.267 us)
+  last pulse / median area 1.000, smallest / median 1.000; rise 10-90 % 0.046 us, fall 0.481 us
+  edge to first light 1.196 / 1.385 / 4.340 us (min / median / max, 880 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.638 / 0.827 / 3.781 us
+  rows followed through the set: 238 edges lit no row and moved nothing (records [19, 20, 29, 30, 33, 34, 43, 50, 55, 61, 70, 71] ...), 0 moved on by two, 0 dark but moved on; each row seen 88 to 89 times; 41 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 238 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+  VOID: 41 of 2000 records do not fit the row that was due (more than 2 %): the row order could not be followed, so the rows cannot be weighted
+pd_B1_orange-red_L1_r0.npz  [shape] step B1 orange-red_L1_r0
+  records 2000 (lit 880, lined up 880), noise 1.025 mV, peak 83.51 mV
+  area per row shown 22.1763 +- 0.0825 nV s (rows weighted equally); per edge sent 19.4582 +- 0.2694 nV s
+  pulses 1, width 0.737 us (0.737 to 0.737), spacing n/a us, first to last light 0.737 us (model: 1 pulses, round 3.080 us, row 46.267 us)
+  last pulse / median area 1.000, smallest / median 1.000; rise 10-90 % 0.042 us, fall 0.685 us
+  edge to first light 2.950 / 3.146 / 6.995 us (min / median / max, 880 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.630 / 0.826 / 4.675 us
+  rows followed through the set: 238 edges lit no row and moved nothing (records [19, 34, 39, 41, 66, 69, 71, 83, 96, 115, 124, 125] ...), 0 moved on by two, 0 dark but moved on; each row seen 88 to 89 times; 34 records off their row
+  20-row profile: first half against second half r = 0.999
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 238 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B1_violet_L1_r0.npz  [shape] step B1 violet_L1_r0
+  records 2000 (lit 880, lined up 880), noise 0.978 mV, peak 104.46 mV
+  area per row shown 19.1359 +- 0.0853 nV s (rows weighted equally); per edge sent 16.7034 +- 0.1651 nV s
+  pulses 1, width 0.473 us (0.473 to 0.473), spacing n/a us, first to last light 0.473 us (model: 1 pulses, round 3.080 us, row 46.267 us)
+  last pulse / median area 1.000, smallest / median 1.000; rise 10-90 % 0.048 us, fall 0.045 us
+  edge to first light 0.678 / 0.873 / 3.897 us (min / median / max, 880 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.639 / 0.834 / 3.858 us
+  rows followed through the set: 237 edges lit no row and moved nothing (records [5, 16, 18, 36, 38, 45, 66, 70, 74, 89, 91, 97] ...), 0 moved on by two, 0 dark but moved on; each row seen 88 to 89 times; 51 records off their row
+  20-row profile: first half against second half r = 0.999
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 237 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+  VOID: 51 of 2000 records do not fit the row that was due (more than 2 %): the row order could not be followed, so the rows cannot be weighted
+pd_B1_yellow_L1_r0.npz  [shape] step B1 yellow_L1_r0
+  records 2000 (lit 880, lined up 880), noise 0.993 mV, peak 56.20 mV
+  area per row shown 21.5883 +- 0.0966 nV s (rows weighted equally); per edge sent 18.9124 +- 0.1341 nV s
+  pulses 1, width 1.044 us (1.044 to 1.044), spacing n/a us, first to last light 1.044 us (model: 1 pulses, round 3.080 us, row 46.267 us)
+  last pulse / median area 1.000, smallest / median 1.000; rise 10-90 % 0.049 us, fall 0.395 us
+  edge to first light 1.879 / 2.073 / 4.151 us (min / median / max, 880 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.639 / 0.833 / 2.912 us
+  rows followed through the set: 239 edges lit no row and moved nothing (records [11, 24, 28, 38, 45, 51, 56, 57, 74, 86, 89, 90] ...), 0 moved on by two, 0 dark but moved on; each row seen 88 to 89 times; 39 records off their row
+  20-row profile: first half against second half r = 0.999
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 239 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B2_all_L15_r0.npz  [shape] step B2 all_L15_r0
+  records 2000 (lit 1098, lined up 1098), noise 1.004 mV, peak 106.67 mV
+  area per row shown 1198.0996 +- 0.0969 nV s (rows weighted equally); per edge sent 1096.1850 +- 8.0177 nV s
+  pulses not measured one by one: more than one LED type is lit (the pulses run into each other); first to last light 45.460 us (model row 46.267 us)
+  edge to first light 0.675 / 0.891 / 4.087 us (min / median / max, 1098 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.636 / 0.852 / 4.048 us
+  rows followed through the set: 169 edges lit no row and moved nothing (records [6, 18, 33, 37, 78, 80, 104, 136, 144, 149, 175, 176] ...), 0 moved on by two, 0 dark but moved on; each row seen 91 to 92 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: the 20-row pattern is nearly the same when shifted by some rows (all rows alike, or a pattern that repeats within the 20): a slip by that many rows is not seen
+  NOTE: of 2000 edges, 169 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B2_blue_L15_r0.npz  [shape] step B2 blue_L15_r0
+  records 2000 (lit 880, lined up 880), noise 1.033 mV, peak 88.85 mV
+  area per row shown 310.0990 +- 0.0818 nV s (rows weighted equally); per edge sent 272.7790 +- 2.4535 nV s
+  pulses 15, width 0.634 us (0.634 to 0.634), spacing 3.080 us, first to last light 43.754 us (model: 15 pulses, round 3.080 us, row 46.267 us)
+  last pulse / median area 0.998, smallest / median 0.998; rise 10-90 % 0.047 us, fall 0.478 us
+  records with the last pulse below 0.8 of the one before it: 0 of 880 lined up
+  edge to first light 1.196 / 1.390 / 5.336 us (min / median / max, 880 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.638 / 0.831 / 4.778 us
+  rows followed through the set: 238 edges lit no row and moved nothing (records [15, 22, 30, 32, 33, 54, 56, 103, 106, 115, 119, 137] ...), 0 moved on by two, 0 dark but moved on; each row seen 88 to 89 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 238 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B2_orange-red_L15_r0.npz  [shape] step B2 orange-red_L15_r0
+  records 2000 (lit 891, lined up 891), noise 1.010 mV, peak 84.48 mV
+  area per row shown 318.0736 +- 0.0768 nV s (rows weighted equally); per edge sent 283.4632 +- 2.8633 nV s
+  pulses 15, width 0.738 us (0.737 to 0.738), spacing 3.080 us, first to last light 43.856 us (model: 15 pulses, round 3.080 us, row 46.267 us)
+  last pulse / median area 0.998, smallest / median 0.997; rise 10-90 % 0.042 us, fall 0.686 us
+  records with the last pulse below 0.8 of the one before it: 0 of 891 lined up
+  edge to first light 2.945 / 3.141 / 5.989 us (min / median / max, 891 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.626 / 0.821 / 3.669 us
+  rows followed through the set: 217 edges lit no row and moved nothing (records [3, 22, 41, 42, 44, 45, 48, 54, 57, 62, 63, 78] ...), 0 moved on by two, 0 dark but moved on; each row seen 89 to 90 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 217 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B2_violet_L15_r0.npz  [shape] step B2 violet_L15_r0
+  records 2000 (lit 870, lined up 870), noise 1.030 mV, peak 105.81 mV
+  area per row shown 269.1710 +- 0.0884 nV s (rows weighted equally); per edge sent 234.2176 +- 1.7652 nV s
+  pulses 15, width 0.474 us (0.473 to 0.474), spacing 3.080 us, first to last light 43.593 us (model: 15 pulses, round 3.080 us, row 46.267 us)
+  last pulse / median area 0.998, smallest / median 0.998; rise 10-90 % 0.047 us, fall 0.045 us
+  records with the last pulse below 0.8 of the one before it: 0 of 870 lined up
+  edge to first light 0.667 / 0.857 / 4.001 us (min / median / max, 870 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.628 / 0.818 / 3.962 us
+  rows followed through the set: 257 edges lit no row and moved nothing (records [12, 19, 20, 26, 31, 49, 51, 56, 72, 78, 83, 88] ...), 0 moved on by two, 0 dark but moved on; each row seen 87 to 88 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 257 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B2_yellow_L15_r0.npz  [shape] step B2 yellow_L15_r0
+  records 2000 (lit 885, lined up 885), noise 1.164 mV, peak 56.63 mV
+  area per row shown 306.4722 +- 0.0922 nV s (rows weighted equally); per edge sent 270.8101 +- 3.2839 nV s
+  pulses 15, width 1.045 us (1.045 to 1.046), spacing 3.080 us, first to last light 44.164 us (model: 15 pulses, round 3.080 us, row 46.267 us)
+  last pulse / median area 0.996, smallest / median 0.996; rise 10-90 % 0.050 us, fall 0.278 us
+  records with the last pulse below 0.8 of the one before it: 0 of 885 lined up
+  edge to first light 1.877 / 2.063 / 5.974 us (min / median / max, 885 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.638 / 0.823 / 4.735 us
+  rows followed through the set: 230 edges lit no row and moved nothing (records [5, 10, 25, 27, 31, 32, 38, 56, 70, 78, 79, 82] ...), 0 moved on by two, 0 dark but moved on; each row seen 88 to 89 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 230 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B3_blue_L15_r4.npz  [shape] step B3 blue_L15_r4
+  records 2000 (lit 897, lined up 897), noise 0.993 mV, peak 69.44 mV
+  area per row shown 20.4667 +- 0.0176 nV s (rows weighted equally); per edge sent 18.3639 +- 0.0942 nV s
+  pulses 15, width 0.051 us (0.051 to 0.052), spacing 0.367 us, first to last light 5.184 us (model: 15 pulses, round 0.367 us, row 5.567 us)
+  last pulse / median area 0.996, smallest / median 0.996; rise 10-90 % 0.037 us, fall 0.031 us
+  records with the last pulse below 0.8 of the one before it: 0 of 897 lined up
+  edge to first light 0.724 / 0.932 / 3.635 us (min / median / max, 897 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.613 / 0.821 / 3.523 us
+  rows followed through the set: 206 edges lit no row and moved nothing (records [8, 13, 14, 17, 22, 44, 66, 67, 85, 101, 128, 129] ...), 0 moved on by two, 0 dark but moved on; each row seen 89 to 90 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 206 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B3_blue_L15_r5.npz  [shape] step B3 blue_L15_r5
+  records 2000 (lit 870, lined up 870), noise 0.976 mV, peak 42.91 mV
+  area per row shown 10.7928 +- 0.0146 nV s (rows weighted equally); per edge sent 9.3677 +- 0.1120 nV s
+  pulses 15, width 0.045 us (0.044 to 0.045), spacing 0.273 us, first to last light 3.871 us (model: 15 pulses, round 0.273 us, row 4.167 us)
+  last pulse / median area 1.000, smallest / median 0.991; rise 10-90 % 0.029 us, fall 0.030 us
+  records with the last pulse below 0.8 of the one before it: 0 of 870 lined up
+  edge to first light 0.717 / 0.911 / 3.617 us (min / median / max, 870 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.618 / 0.813 / 3.519 us
+  rows followed through the set: 261 edges lit no row and moved nothing (records [9, 11, 20, 27, 29, 30, 33, 46, 51, 52, 54, 76] ...), 0 moved on by two, 0 dark but moved on; each row seen 86 to 87 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 261 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B3_blue_L15_r6.npz  [shape] step B3 blue_L15_r6
+  records 2000 (lit 880, lined up 880), noise 0.991 mV, peak 21.36 mV
+  area per row shown 4.9531 +- 0.0128 nV s (rows weighted equally); per edge sent 4.3592 +- 0.0426 nV s
+  pulses 15, width 0.043 us (0.042 to 0.043), spacing 0.227 us, first to last light 3.216 us (model: 15 pulses, round 0.227 us, row 3.467 us)
+  last pulse / median area 0.999, smallest / median 0.962; rise 10-90 % 0.025 us, fall 0.030 us
+  records with the last pulse below 0.8 of the one before it: 23 of 880 lined up
+  edge to first light 0.716 / 0.892 / 3.567 us (min / median / max, 475 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.624 / 0.801 / 3.475 us
+  rows followed through the set: 243 edges lit no row and moved nothing (records [12, 15, 17, 18, 21, 23, 24, 27, 52, 63, 67, 77] ...), 0 moved on by two, 0 dark but moved on; each row seen 87 to 88 times; 0 records off their row
+  20-row profile: first half against second half r = 0.999
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 243 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B3_orange-red_L15_r4.npz  [shape] step B3 orange-red_L15_r4
+  records 2000 (lit 898, lined up 898), noise 0.975 mV, peak 71.91 mV
+  area per row shown 20.5166 +- 0.0163 nV s (rows weighted equally); per edge sent 18.4199 +- 0.1901 nV s
+  pulses 15, width 0.052 us (0.051 to 0.052), spacing 0.367 us, first to last light 5.184 us (model: 15 pulses, round 0.367 us, row 5.567 us)
+  last pulse / median area 0.998, smallest / median 0.981; rise 10-90 % 0.036 us, fall 0.030 us
+  records with the last pulse below 0.8 of the one before it: 0 of 898 lined up
+  edge to first light 0.923 / 1.116 / 3.252 us (min / median / max, 898 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.623 / 0.817 / 2.953 us
+  rows followed through the set: 204 edges lit no row and moved nothing (records [20, 22, 42, 58, 78, 89, 110, 123, 124, 131, 151, 154] ...), 0 moved on by two, 0 dark but moved on; each row seen 89 to 90 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 204 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B3_orange-red_L15_r5.npz  [shape] step B3 orange-red_L15_r5
+  records 2000 (lit 859, lined up 859), noise 0.979 mV, peak 38.39 mV
+  area per row shown 8.9758 +- 0.0204 nV s (rows weighted equally); per edge sent 7.7080 +- 0.1049 nV s
+  pulses 15, width 0.043 us (0.041 to 0.043), spacing 0.273 us, first to last light 3.868 us (model: 15 pulses, round 0.273 us, row 4.167 us)
+  last pulse / median area 1.000, smallest / median 0.946; rise 10-90 % 0.027 us, fall 0.032 us
+  records with the last pulse below 0.8 of the one before it: 0 of 859 lined up
+  edge to first light 0.851 / 1.037 / 3.907 us (min / median / max, 859 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.618 / 0.804 / 3.674 us
+  rows followed through the set: 279 edges lit no row and moved nothing (records [19, 22, 30, 37, 42, 67, 70, 74, 75, 77, 79, 97] ...), 0 moved on by two, 1 dark but moved on; each row seen 86 to 87 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 279 lit no row and did not move the panel on, 0 moved it on by two rows, 1 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B3_orange-red_L15_r6.npz  [shape] step B3 orange-red_L15_r6
+  records 2000 (lit 882, lined up 882), noise 0.993 mV, peak 27.55 mV
+  area per row shown 6.2394 +- 0.0180 nV s (rows weighted equally); per edge sent 5.5036 +- 0.0739 nV s
+  pulses 15, width 0.042 us (0.040 to 0.042), spacing 0.227 us, first to last light 3.214 us (model: 15 pulses, round 0.227 us, row 3.467 us)
+  last pulse / median area 1.002, smallest / median 0.913; rise 10-90 % 0.026 us, fall 0.032 us
+  records with the last pulse below 0.8 of the one before it: 5 of 882 lined up
+  edge to first light 0.814 / 1.002 / 3.637 us (min / median / max, 851 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.621 / 0.809 / 3.444 us
+  rows followed through the set: 236 edges lit no row and moved nothing (records [3, 20, 30, 34, 40, 47, 51, 52, 54, 68, 73, 98] ...), 0 moved on by two, 0 dark but moved on; each row seen 88 to 89 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 236 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B3_violet_L15_r4.npz  [shape] step B3 violet_L15_r4
+  records 2000 (lit 889, lined up 889), noise 1.029 mV, peak 60.90 mV
+  area per row shown 15.7526 +- 0.0231 nV s (rows weighted equally); per edge sent 13.9880 +- 0.1356 nV s
+  pulses 15, width 0.046 us (0.046 to 0.047), spacing 0.367 us, first to last light 5.179 us (model: 15 pulses, round 0.367 us, row 5.567 us)
+  last pulse / median area 1.000, smallest / median 0.995; rise 10-90 % 0.032 us, fall 0.030 us
+  records with the last pulse below 0.8 of the one before it: 0 of 889 lined up
+  edge to first light 0.656 / 0.846 / 3.041 us (min / median / max, 889 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.617 / 0.807 / 3.002 us
+  rows followed through the set: 224 edges lit no row and moved nothing (records [23, 24, 33, 39, 42, 44, 60, 68, 72, 76, 79, 86] ...), 0 moved on by two, 0 dark but moved on; each row seen 88 to 89 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 224 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B3_violet_L15_r5.npz  [shape] step B3 violet_L15_r5
+  records 2000 (lit 885, lined up 885), noise 0.967 mV, peak 35.95 mV
+  area per row shown 8.5359 +- 0.0160 nV s (rows weighted equally); per edge sent 7.5473 +- 0.0751 nV s
+  pulses 15, width 0.044 us (0.043 to 0.044), spacing 0.273 us, first to last light 3.870 us (model: 15 pulses, round 0.273 us, row 4.167 us)
+  last pulse / median area 0.998, smallest / median 0.978; rise 10-90 % 0.027 us, fall 0.030 us
+  records with the last pulse below 0.8 of the one before it: 6 of 885 lined up
+  edge to first light 0.653 / 0.836 / 3.106 us (min / median / max, 885 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.614 / 0.797 / 3.067 us
+  rows followed through the set: 231 edges lit no row and moved nothing (records [6, 8, 12, 24, 48, 50, 62, 65, 68, 103, 127, 128] ...), 0 moved on by two, 0 dark but moved on; each row seen 88 to 89 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 231 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B3_violet_L15_r6.npz  [shape] step B3 violet_L15_r6
+  records 2000 (lit 891, lined up 891), noise 0.980 mV, peak 23.33 mV
+  area per row shown 5.4059 +- 0.0145 nV s (rows weighted equally); per edge sent 4.8008 +- 0.0427 nV s
+  pulses 15, width 0.043 us (0.041 to 0.043), spacing 0.227 us, first to last light 3.215 us (model: 15 pulses, round 0.227 us, row 3.467 us)
+  last pulse / median area 0.995, smallest / median 0.947; rise 10-90 % 0.026 us, fall 0.031 us
+  records with the last pulse below 0.8 of the one before it: 27 of 891 lined up
+  edge to first light 0.643 / 0.829 / 3.389 us (min / median / max, 586 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.604 / 0.790 / 3.350 us
+  rows followed through the set: 216 edges lit no row and moved nothing (records [15, 16, 17, 25, 47, 59, 69, 71, 75, 78, 85, 92] ...), 0 moved on by two, 0 dark but moved on; each row seen 89 to 90 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 216 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B3_yellow_L15_r4.npz  [shape] step B3 yellow_L15_r4
+  records 2000 (lit 885, lined up 885), noise 0.984 mV, peak 54.79 mV
+  area per row shown 20.4153 +- 0.0279 nV s (rows weighted equally); per edge sent 18.0259 +- 0.1838 nV s
+  pulses 15, width 0.069 us (0.068 to 0.069), spacing 0.367 us, first to last light 5.201 us (model: 15 pulses, round 0.367 us, row 5.567 us)
+  last pulse / median area 1.000, smallest / median 0.985; rise 10-90 % 0.048 us, fall 0.032 us
+  records with the last pulse below 0.8 of the one before it: 0 of 885 lined up
+  edge to first light 0.840 / 1.012 / 2.213 us (min / median / max, 885 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.641 / 0.813 / 2.013 us
+  rows followed through the set: 231 edges lit no row and moved nothing (records [6, 10, 16, 35, 46, 48, 54, 56, 62, 87, 97, 107] ...), 0 moved on by two, 0 dark but moved on; each row seen 88 to 89 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 231 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B3_yellow_L15_r5.npz  [shape] step B3 yellow_L15_r5
+  records 2000 (lit 865, lined up 865), noise 0.966 mV, peak 37.62 mV
+  area per row shown 10.0319 +- 0.0179 nV s (rows weighted equally); per edge sent 8.6357 +- 0.0817 nV s
+  pulses 15, width 0.049 us (0.047 to 0.049), spacing 0.273 us, first to last light 3.873 us (model: 15 pulses, round 0.273 us, row 4.167 us)
+  last pulse / median area 1.002, smallest / median 0.949; rise 10-90 % 0.036 us, fall 0.032 us
+  records with the last pulse below 0.8 of the one before it: 1 of 865 lined up
+  edge to first light 0.796 / 0.983 / 3.748 us (min / median / max, 865 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.630 / 0.817 / 3.582 us
+  rows followed through the set: 267 edges lit no row and moved nothing (records [9, 13, 19, 20, 22, 30, 43, 46, 49, 60, 64, 65] ...), 0 moved on by two, 0 dark but moved on; each row seen 86 to 87 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 267 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_B3_yellow_L15_r6.npz  [shape] step B3 yellow_L15_r6
+  records 2000 (lit 886, lined up 886), noise 0.993 mV, peak 19.43 mV
+  area per row shown 4.5155 +- 0.0117 nV s (rows weighted equally); per edge sent 3.9830 +- 0.0533 nV s
+  pulses 15, width 0.044 us (0.041 to 0.044), spacing 0.227 us, first to last light 3.215 us (model: 15 pulses, round 0.227 us, row 3.467 us)
+  last pulse / median area 1.000, smallest / median 0.896; rise 10-90 % 0.033 us, fall 0.036 us
+  records with the last pulse below 0.8 of the one before it: 17 of 886 lined up
+  edge to first light 0.778 / 0.966 / 4.125 us (min / median / max, 379 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.632 / 0.820 / 3.979 us
+  rows followed through the set: 224 edges lit no row and moved nothing (records [6, 24, 30, 31, 46, 77, 82, 83, 87, 88, 91, 100] ...), 0 moved on by two, 0 dark but moved on; each row seen 88 to 89 times; 1 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 224 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_C1_derived_fall_8k.npz  [timing] step C1 derived_fall_8k
+  records 500 (265 analyzed), period 125.000 us, lines 2650: lit 1590, dark 1060; rows found 1745
+  dark 15.071 mV, noise 0.576 mV, threshold 18.525 mV (from pd_A4_dark_set1.npz)
+  edge to first light, 1172 bright whole rows with all the frame's types: 0.710 / 0.910 / 4.270 us (min / median / max)
+  first to last light, all 1745 bright whole rows: 15.600 / 16.280 / 16.320 us (min / median / max)
+  edge to LAST light, all rows: 16.350 / 17.150 / 20.550 us (min / median / max)
+  rows of level 15: 1745 bright, 1172 of them with all the frame's types: lit 16.280 us, model 16.241 us
+  measured minus model, median over the bright rows: 0.039 us (the detector's tail; a row is odd beyond +- 0.127 us from the model plus this)
+  lines with violet + blue + yellow + orange-red: 1172 rows, first light 0.710 / 0.910 / 4.270 us after the edge (model: 0.000 us after a full line's), lit 16.280 us (model 16.241 us)
+  lines with violet + blue: 270 rows, first light 0.710 / 0.910 / 3.430 us after the edge (model: 0.000 us after a full line's), lit 15.640 us (model 15.588 us)
+  lines with yellow + orange-red: 303 rows, first light 1.110 / 1.310 / 2.190 us after the edge (model: 0.420 us after a full line's), lit 15.880 us (model 15.821 us)
+  pulses not counted row by row: more than one LED type is lit (the pulses run into each other)
+  smallest late pulse that would be seen: 4.8 % of a bright row's level; odd rows 3; dark lines between two bright ones (skipped) 0; rows cut by the record end 0
+  lit lines in a row (between dark ones): {'6': 81}; dark lines in a row (between lit ones): {'4': 133} (length: count); stretches of a rare length: 0
+    odd: record 68 edge 8: first light 4.270 us, lit 16.280 us, last light 20.550 us (ends late)
+    odd: record 224 edge 3: first light 3.470 us, lit 16.280 us, last light 19.750 us (ends late)
+    odd: record 347 edge 5: first light 3.430 us, lit 15.640 us, last light 19.070 us (ends late)
+  light later than 21.003 us after its edge (3 us + 1.1 x the model row), edge by edge: 0 lines; light before the first edge of a record: 0 records
+  NOTE: the trigger line was not recorded: the edges are where the acquisition computed them from the start of the generator. Every time 'after the edge' holds a fixed delay of a few samples that was not measured, and an edge that the generator did not make cannot be told from one the panel did not take
+  NOTE: 3 of the records left out took as long on the host clock as a whole record (records [175, 437, 485]): for these the acquisition is not shown to be the cause; the host clock scatters by about 1 ms, so a few are expected by chance
+  NOTE: 235 of 500 records show no light after their first fifth and are left out; their light is not judged. Two such records follow each other 0 times; they were finished 1.75 ms sooner than the others on the host clock (median). That fits a scope that started on the train of the record before, which the acquisition then stopped (it arms the scope first and stops the generator after); the trigger line was not recorded, so it is not shown directly
+pd_C3_TB_fall_8k.npz  [timing] step C3 TB_fall_8k
+  records 200 (108 analyzed), period 125.000 us, lines 1080: lit 648, dark 432; rows found 710
+  dark 15.071 mV, noise 0.576 mV, threshold 18.525 mV (from pd_A4_dark_set1.npz)
+  edge to first light, 478 bright whole rows with all the frame's types: 0.710 / 0.910 / 3.590 us (min / median / max)
+  first to last light, all 710 bright whole rows: 10.920 / 11.400 / 11.400 us (min / median / max)
+  edge to LAST light, all rows: 11.630 / 12.270 / 14.990 us (min / median / max)
+  rows of level 15: 710 bright, 478 of them with all the frame's types: lit 11.400 us, model 11.341 us
+  measured minus model, median over the bright rows: 0.059 us (the detector's tail; a row is odd beyond +- 0.120 us from the model plus this)
+  lines with violet + blue + yellow + orange-red: 478 rows, first light 0.710 / 0.910 / 3.590 us after the edge (model: 0.000 us after a full line's), lit 11.400 us (model 11.341 us)
+  lines with violet + blue: 101 rows, first light 0.670 / 0.910 / 1.510 us after the edge (model: 0.000 us after a full line's), lit 10.960 us (model 10.908 us)
+  lines with yellow + orange-red: 131 rows, first light 1.030 / 1.190 / 2.790 us after the edge (model: 0.314 us after a full line's), lit 11.080 us (model 11.027 us)
+  pulses not counted row by row: more than one LED type is lit (the pulses run into each other)
+  smallest late pulse that would be seen: 4.7 % of a bright row's level; odd rows 3; dark lines between two bright ones (skipped) 0; rows cut by the record end 0
+  lit lines in a row (between dark ones): {'6': 36}; dark lines in a row (between lit ones): {'4': 51} (length: count); stretches of a rare length: 0
+    odd: record 19 edge 5: first light 3.310 us, lit 11.400 us, last light 14.710 us (ends late)
+    odd: record 76 edge 8: first light 2.790 us, lit 11.040 us, last light 13.830 us (ends late)
+    odd: record 135 edge 4: first light 3.590 us, lit 11.400 us, last light 14.990 us (ends late)
+  light later than 15.613 us after its edge (3 us + 1.1 x the model row), edge by edge: 0 lines; light before the first edge of a record: 0 records
+  NOTE: the trigger line was not recorded: the edges are where the acquisition computed them from the start of the generator. Every time 'after the edge' holds a fixed delay of a few samples that was not measured, and an edge that the generator did not make cannot be told from one the panel did not take
+  NOTE: 1 of the records left out took as long on the host clock as a whole record (records [45]): for these the acquisition is not shown to be the cause; the host clock scatters by about 1 ms, so a few are expected by chance
+  NOTE: 92 of 200 records show no light after their first fifth and are left out; their light is not judged. Two such records follow each other 0 times; they were finished 1.74 ms sooner than the others on the host clock (median). That fits a scope that started on the train of the record before, which the acquisition then stopped (it arms the scope first and stops the generator after); the trigger line was not recorded, so it is not shown directly
+pd_C3_std_fall_8k.npz  [timing] step C3 std_fall_8k
+  records 200 (112 analyzed), period 125.000 us, lines 1120: lit 672, dark 448; rows found 736
+  dark 15.071 mV, noise 0.576 mV, threshold 18.525 mV (from pd_A4_dark_set1.npz)
+  edge to first light, 448 bright whole rows with all the frame's types: 0.710 / 0.870 / 2.590 us (min / median / max)
+  first to last light, all 672 bright whole rows: 44.320 / 46.160 / 46.200 us (min / median / max)
+  edge to LAST light, all rows: 17.550 / 47.030 / 48.750 us (min / median / max)
+  rows of level 15: 672 bright, 448 of them with all the frame's types: lit 46.200 us, model 46.141 us
+  measured minus model, median over the bright rows: 0.059 us (the detector's tail; a row is odd beyond +- 0.377 us from the model plus this)
+  lines with violet + blue + yellow + orange-red: 448 rows, first light 0.710 / 0.870 / 2.590 us after the edge (model: 0.000 us after a full line's), lit 46.200 us (model 46.141 us)
+  lines with violet + blue: 104 rows, first light 0.710 / 0.910 / 3.310 us after the edge (model: 0.000 us after a full line's), lit 44.320 us (model 44.274 us)
+  lines with yellow + orange-red: 120 rows, first light 1.910 / 2.070 / 3.750 us after the edge (model: 1.200 us after a full line's), lit 45.000 us (model 44.941 us)
+  pulses not counted row by row: more than one LED type is lit (the pulses run into each other)
+  smallest late pulse that would be seen: 4.5 % of a bright row's level; odd rows 0; dark lines between two bright ones (skipped) 0; rows cut by the record end 64
+  lit lines in a row (between dark ones): {'6': 39}; dark lines in a row (between lit ones): {'4': 52} (length: count); stretches of a rare length: 0
+  light later than 53.893 us after its edge (3 us + 1.1 x the model row), edge by edge: 0 lines; light before the first edge of a record: 0 records
+  NOTE: the trigger line was not recorded: the edges are where the acquisition computed them from the start of the generator. Every time 'after the edge' holds a fixed delay of a few samples that was not measured, and an edge that the generator did not make cannot be told from one the panel did not take
+  NOTE: 2 of the records left out took as long on the host clock as a whole record (records [111, 122]): for these the acquisition is not shown to be the cause; the host clock scatters by about 1 ms, so a few are expected by chance
+  NOTE: 88 of 200 records show no light after their first fifth and are left out; their light is not judged. Two such records follow each other 0 times; they were finished 1.70 ms sooner than the others on the host clock (median). That fits a scope that started on the train of the record before, which the acquisition then stopped (it arms the scope first and stops the generator after); the trigger line was not recorded, so it is not shown directly
+pd_C4_TB_rise_8k.npz  [timing] step C4 TB_rise_8k
+  records 200 (154 analyzed), period 125.000 us, lines 1232: lit 745, dark 487; rows found 836
+  dark 15.071 mV, noise 0.576 mV, threshold 18.525 mV (from pd_A4_dark_set1.npz)
+  edge to first light, 556 bright whole rows with all the frame's types: 0.700 / 0.900 / 5.100 us (min / median / max)
+  first to last light, all 836 bright whole rows: 10.960 / 11.400 / 11.400 us (min / median / max)
+  edge to LAST light, all rows: 11.660 / 12.260 / 16.500 us (min / median / max)
+  rows of level 15: 836 bright, 556 of them with all the frame's types: lit 11.400 us, model 11.341 us
+  measured minus model, median over the bright rows: 0.059 us (the detector's tail; a row is odd beyond +- 0.120 us from the model plus this)
+  lines with violet + blue + yellow + orange-red: 556 rows, first light 0.700 / 0.900 / 5.100 us after the edge (model: 0.000 us after a full line's), lit 11.400 us (model 11.341 us)
+  lines with violet + blue: 140 rows, first light 0.700 / 0.940 / 3.140 us after the edge (model: 0.000 us after a full line's), lit 10.960 us (model 10.908 us)
+  lines with yellow + orange-red: 140 rows, first light 1.020 / 1.220 / 2.140 us after the edge (model: 0.314 us after a full line's), lit 11.080 us (model 11.027 us)
+  pulses not counted row by row: more than one LED type is lit (the pulses run into each other)
+  smallest late pulse that would be seen: 4.7 % of a bright row's level; odd rows 5; dark lines between two bright ones (skipped) 0; rows cut by the record end 0
+  lit lines in a row (between dark ones): {'4': 1, '6': 15}; dark lines in a row (between lit ones): {'4': 44} (length: count); stretches of a rare length: 1
+    rare stretch: record 157 from line 1: 4 lit lines
+    odd: record 61 edge 3: first light 2.900 us, lit 10.960 us, last light 13.860 us (ends late)
+    odd: record 82 edge 5: first light 5.100 us, lit 11.400 us, last light 16.500 us (ends late)
+    odd: record 101 edge 7: first light 2.060 us, lit 11.400 us, last light 13.460 us (ends late)
+    odd: record 122 edge 6: first light 3.620 us, lit 11.400 us, last light 15.020 us (ends late)
+    odd: record 197 edge 4: first light 3.140 us, lit 10.960 us, last light 14.100 us (ends late)
+  light later than 15.613 us after its edge (3 us + 1.1 x the model row), edge by edge: 1 lines; light before the first edge of a record: 0 records
+    late light: record 82 edge 5: at 15.580 us
+  NOTE: the trigger line was not recorded: the edges are where the acquisition computed them from the start of the generator. Every time 'after the edge' holds a fixed delay of a few samples that was not measured, and an edge that the generator did not make cannot be told from one the panel did not take
+  NOTE: 3 of the records left out took as long on the host clock as a whole record (records [10, 12, 156]): for these the acquisition is not shown to be the cause; the host clock scatters by about 1 ms, so a few are expected by chance
+  NOTE: 46 of 200 records show no light after their first fifth and are left out; their light is not judged. Two such records follow each other 0 times; they were finished 1.63 ms sooner than the others on the host clock (median). That fits a scope that started on the train of the record before, which the acquisition then stopped (it arms the scope first and stops the generator after); the trigger line was not recorded, so it is not shown directly
+  NOTE: 100 % of the rows start within 3 us after a point half a period from the computed edges, 0 % at the computed edges: the edge places were moved by half a period (the scope trigger sits at the start of a generator period here, not in its middle). The time from the edge to the light of this set is therefore not an independent measurement
+pd_C5_std_fall_32k.npz  [timing] step C5 std_fall_32k
+  records 200 (100 analyzed), period 31.250 us, lines 4100: lit 1195, dark 2905; rows found 1221
+  dark 15.071 mV, noise 0.576 mV, threshold 18.525 mV (from pd_A4_dark_set1.npz)
+  edge to first light, 777 bright whole rows with all the frame's types: 0.687 / 0.897 / 2.857 us (min / median / max)
+  first to last light, all 1166 bright whole rows: 44.320 / 46.200 / 46.200 us (min / median / max)
+  edge to LAST light, all rows: 11.217 / 47.047 / 50.057 us (min / median / max)
+  rows of level 15: 1166 bright, 777 of them with all the frame's types: lit 46.200 us, model 46.141 us
+  measured minus model, median over the bright rows: 0.059 us (the detector's tail; a row is odd beyond +- 0.377 us from the model plus this)
+  lines with violet + blue + yellow + orange-red: 777 rows, first light 0.687 / 0.897 / 2.857 us after the edge (model: 0.000 us after a full line's), lit 46.200 us (model 46.141 us)
+  lines with violet + blue: 194 rows, first light 0.707 / 0.907 / 3.087 us after the edge (model: 0.000 us after a full line's), lit 44.320 us (model 44.274 us)
+  lines with yellow + orange-red: 195 rows, first light 1.907 / 2.097 / 5.057 us after the edge (model: 1.200 us after a full line's), lit 45.000 us (model 44.941 us)
+  pulses not counted row by row: more than one LED type is lit (the pulses run into each other)
+  smallest late pulse that would be seen: 4.4 % of a bright row's level; odd rows 2; dark lines between two bright ones (skipped) 894; rows cut by the record end 55
+  lit lines in a row (between dark ones): {'1': 1113}; dark lines in a row (between lit ones): {'1': 894, '2': 25, '3': 30, '9': 126, '10': 5, '11': 12, '12': 3} (length: count); stretches of a rare length: 75
+    rare stretch: record 0 from line 15: 11 dark lines
+    rare stretch: record 10 from line 9: 12 dark lines
+    rare stretch: record 12 from line 33: 3 dark lines
+    rare stretch: record 14 from line 1: 2 dark lines
+    rare stretch: record 16 from line 1: 2 dark lines
+    rare stretch: record 18 from line 11: 3 dark lines
+    rare stretch: record 18 from line 15: 2 dark lines
+    rare stretch: record 24 from line 3: 3 dark lines
+    rare stretch: record 24 from line 7: 2 dark lines
+    rare stretch: record 26 from line 19: 11 dark lines
+    rare stretch: record 28 from line 1: 2 dark lines
+    rare stretch: record 32 from line 11: 12 dark lines
+    rare stretch: record 34 from line 35: 3 dark lines
+    rare stretch: record 36 from line 1: 2 dark lines
+    rare stretch: record 38 from line 1: 10 dark lines
+    rare stretch: record 40 from line 15: 11 dark lines
+    rare stretch: record 46 from line 37: 3 dark lines
+    rare stretch: record 50 from line 3: 3 dark lines
+    rare stretch: record 50 from line 7: 10 dark lines
+    rare stretch: record 52 from line 29: 3 dark lines
+    odd: record 10 edge 21: first light 5.057 us, lit 45.000 us, last light 50.057 us (start)
+    odd: record 164 edge 12: first light 4.467 us, lit 45.000 us, last light 49.467 us (start)
+    skipped: record 0 line 5
+    skipped: record 0 line 7
+    skipped: record 0 line 9
+    skipped: record 0 line 11
+    skipped: record 0 line 13
+    skipped: record 0 line 27
+    skipped: record 0 line 29
+    skipped: record 0 line 31
+    skipped: record 0 line 33
+    skipped: record 0 line 35
+    skipped: record 2 line 3
+    skipped: record 2 line 5
+    skipped: record 2 line 7
+    skipped: record 2 line 9
+    skipped: record 2 line 11
+    skipped: record 2 line 23
+    skipped: record 2 line 25
+    skipped: record 2 line 27
+    skipped: record 2 line 29
+    skipped: record 2 line 31
+  light later than 53.893 us after its edge (3 us + 1.1 x the model row), edge by edge: 0 lines; light before the first edge of a record: 0 records
+  NOTE: the trigger line was not recorded: the edges are where the acquisition computed them from the start of the generator. Every time 'after the edge' holds a fixed delay of a few samples that was not measured, and an edge that the generator did not make cannot be told from one the panel did not take
+  NOTE: 1 of the records left out took as long on the host clock as a whole record (records [39]): for these the acquisition is not shown to be the cause; the host clock scatters by about 1 ms, so a few are expected by chance
+  NOTE: 100 of 200 records show no light after their first fifth and are left out; their light is not judged. Two such records follow each other 0 times; they were finished 1.72 ms sooner than the others on the host clock (median). That fits a scope that started on the train of the record before, which the acquisition then stopped (it arms the scope first and stops the generator after); the trigger line was not recorded, so it is not shown directly
+pd_D3_yellow_L15_r1.npz  [shape] step D3 yellow_L15_r1
+  records 2000 (lit 885, lined up 885), noise 0.994 mV, peak 56.80 mV
+  area per row shown 153.3632 +- 0.0495 nV s (rows weighted equally); per edge sent 135.5657 +- 1.0865 nV s
+  pulses 15, width 0.519 us (0.518 to 0.519), spacing 1.620 us, first to last light 23.198 us (model: 15 pulses, round 1.620 us, row 24.367 us)
+  last pulse / median area 0.995, smallest / median 0.995; rise 10-90 % 0.050 us, fall 0.053 us
+  records with the last pulse below 0.8 of the one before it: 0 of 885 lined up
+  edge to first light 1.310 / 1.509 / 4.165 us (min / median / max, 885 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.631 / 0.829 / 3.485 us
+  rows followed through the set: 229 edges lit no row and moved nothing (records [23, 26, 33, 50, 55, 61, 62, 75, 84, 89, 105, 118] ...), 0 moved on by two, 0 dark but moved on; each row seen 88 to 89 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 229 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+pd_D3_yellow_L15_r4.npz  [shape] step D3 yellow_L15_r4
+  records 2000 (lit 858, lined up 858), noise 1.027 mV, peak 54.78 mV
+  area per row shown 20.4556 +- 0.0279 nV s (rows weighted equally); per edge sent 17.5356 +- 0.2303 nV s
+  pulses 15, width 0.069 us (0.068 to 0.069), spacing 0.367 us, first to last light 5.201 us (model: 15 pulses, round 0.367 us, row 5.567 us)
+  last pulse / median area 0.997, smallest / median 0.984; rise 10-90 % 0.048 us, fall 0.032 us
+  records with the last pulse below 0.8 of the one before it: 0 of 858 lined up
+  edge to first light 0.835 / 1.022 / 4.358 us (min / median / max, 858 records)
+  edge to row start (first light minus the model's place of this frame's first pulse) 0.636 / 0.823 / 4.158 us
+  rows followed through the set: 284 edges lit no row and moved nothing (records [4, 35, 50, 71, 87, 92, 96, 102, 105, 122, 140, 147] ...), 0 moved on by two, 0 dark but moved on; each row seen 85 to 86 times; 0 records off their row
+  20-row profile: first half against second half r = 1.000
+  NOTE: the trigger line was not recorded: the edge is taken at the scope's trigger point, so every time 'after the edge' holds an unmeasured fixed delay and cannot show its jitter
+  NOTE: of 2000 edges, 284 lit no row and did not move the panel on, 0 moved it on by two rows, 0 moved it on without light (inferred from the repeating 20-row pattern)
+
+Area per row shown against step B2 of the same frame (model: lit time past the dead time)
+  pd_A3_yellow_L15_r0.npz / pd_B2_yellow_L15_r0.npz: 0.9987 +- 0.0004   model 1.0000   measured / model 0.999   per edge sent 1.0217   row profile off by 0.4 %
+  pd_B1_orange-red_L1_r0.npz / pd_B2_orange-red_L15_r0.npz: 0.0697 +- 0.0003   model 0.0667   measured / model 1.046   per edge sent 0.0686   row profile off by 4.2 %
+  pd_B1_yellow_L1_r0.npz / pd_B2_yellow_L15_r0.npz: 0.0704 +- 0.0003   model 0.0667   measured / model 1.057   per edge sent 0.0698   row profile off by 4.8 %
+  pd_B3_blue_L15_r4.npz / pd_B2_blue_L15_r0.npz: 0.0660 +- 0.0001   model 0.0656   measured / model 1.006   per edge sent 0.0673   row profile off by 2.3 %
+  pd_B3_blue_L15_r5.npz / pd_B2_blue_L15_r0.npz: 0.0348 +- 0.0000   model 0.0341   measured / model 1.020   per edge sent 0.0343   row profile off by 4.8 %
+  pd_B3_blue_L15_r6.npz / pd_B2_blue_L15_r0.npz: 0.0160 +- 0.0000   model 0.0131   measured / model 1.217   per edge sent 0.0160   row profile off by 8.7 %
+  pd_B3_orange-red_L15_r4.npz / pd_B2_orange-red_L15_r0.npz: 0.0645 +- 0.0001   model 0.0635   measured / model 1.016   per edge sent 0.0650   row profile off by 1.2 %
+  pd_B3_orange-red_L15_r5.npz / pd_B2_orange-red_L15_r0.npz: 0.0282 +- 0.0001   model 0.0275   measured / model 1.027   per edge sent 0.0272   row profile off by 2.8 %
+  pd_B3_orange-red_L15_r6.npz / pd_B2_orange-red_L15_r0.npz: 0.0196 +- 0.0001   model 0.0185   measured / model 1.063   per edge sent 0.0194   row profile off by 4.6 %
+  pd_B3_violet_L15_r4.npz / pd_B2_violet_L15_r0.npz: 0.0585 +- 0.0001   model 0.0583   measured / model 1.003   per edge sent 0.0597   row profile off by 1.9 %
+  pd_B3_violet_L15_r5.npz / pd_B2_violet_L15_r0.npz: 0.0317 +- 0.0001   model 0.0302   measured / model 1.049   per edge sent 0.0322   row profile off by 2.6 %
+  pd_B3_violet_L15_r6.npz / pd_B2_violet_L15_r0.npz: 0.0201 +- 0.0001   model 0.0162   measured / model 1.243   per edge sent 0.0205   row profile off by 3.8 %
+  pd_B3_yellow_L15_r4.npz / pd_B2_yellow_L15_r0.npz: 0.0666 +- 0.0001   model 0.0643   measured / model 1.036   per edge sent 0.0666   row profile off by 1.4 %
+  pd_B3_yellow_L15_r5.npz / pd_B2_yellow_L15_r0.npz: 0.0327 +- 0.0001   model 0.0325   measured / model 1.008   per edge sent 0.0319   row profile off by 2.5 %
+  pd_B3_yellow_L15_r6.npz / pd_B2_yellow_L15_r0.npz: 0.0147 +- 0.0000   model 0.0134   measured / model 1.102   per edge sent 0.0147   row profile off by 5.0 %
+  pd_D3_yellow_L15_r1.npz / pd_B2_yellow_L15_r0.npz: 0.5004 +- 0.0002   model 0.4971   measured / model 1.007   per edge sent 0.5006   row profile off by 0.2 %
+  pd_D3_yellow_L15_r4.npz / pd_B2_yellow_L15_r0.npz: 0.0667 +- 0.0001   model 0.0643   measured / model 1.038   per edge sent 0.0648   row profile off by 1.4 %
+  NOTE: pd_B1_blue_L1_r0.npz: void, no ratio
+  NOTE: pd_B1_violet_L1_r0.npz: void, no ratio
+
+Measured minus model row length in the timing sets (the detector's tail): median 0.059 us
+
+INTEGRITY problems: 2
+  pd_B1_blue_L1_r0.npz: VOID: 41 of 2000 records do not fit the row that was due (more than 2 %): the row order could not be followed, so the rows cannot be weighted
+  pd_B1_violet_L1_r0.npz: VOID: 51 of 2000 records do not fit the row that was due (more than 2 %): the row order could not be followed, so the rows cannot be weighted

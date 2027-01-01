@@ -1,0 +1,489 @@
+{
+ "tag": "range2-soak_20261221_run2",
+ "started": "2026-12-21 01:59:24",
+ "git": "3e72dde",
+ "script_sha256": "cff1ace1c1eff080",
+ "args": {
+  "port": "/dev/cu.usbmodem208523401",
+  "sensor_panel": 3,
+  "lit": "1-20",
+  "fitted": 20,
+  "v04": "11-20",
+  "hours": 4.343,
+  "cycles": 0,
+  "trials": 40,
+  "triggered": true,
+  "rising": true,
+  "gated": true,
+  "gray2": false,
+  "no_long": false,
+  "long_s": 600.0,
+  "first_long_min": 12.0,
+  "power_outlet": "",
+  "seed": 20261221,
+  "tag": "range2-soak_20261221_run2",
+  "out_dir": "bench-10-10-v2/logs"
+ },
+ "sensor_ladder": [
+  [
+   0.5,
+   255,
+   1499
+  ],
+  [
+   2,
+   255,
+   1499
+  ],
+  [
+   8,
+   255,
+   1499
+  ],
+  [
+   32,
+   255,
+   1499
+  ],
+  [
+   32,
+   255,
+   3999
+  ],
+  [
+   128,
+   255,
+   3999
+  ]
+ ],
+ "cycles": 2,
+ "trials": {
+  "oneshot": 31,
+  "persist2": 10,
+  "persist": 8,
+  "dark": 8,
+  "triggered": 15,
+  "gated": 8
+ },
+ "fail": {},
+ "repeats": 0,
+ "stop": "ValueError: sleep length must be non-negative",
+ "checkpoints": {
+  "P r0 L15": {
+   "first": 0.4665823005657974,
+   "min": 1.0,
+   "max": 1.0067079706166835
+  },
+  "P r2 L15": {
+   "first": 0.11904782814373502,
+   "min": 1.0,
+   "max": 1.00485645785947
+  },
+  "P r4 L15": {
+   "first": 0.02944543779039269,
+   "min": 1.0,
+   "max": 1.0068969802410837
+  },
+  "P r0 L1": {
+   "first": 0.03138663385697692,
+   "min": 1.0,
+   "max": 1.005654328184203
+  },
+  "P r4 L1": {
+   "first": 0.0019759582958633094,
+   "min": 1.0,
+   "max": 1.0060185185185184
+  },
+  "O200 r0 L15": {
+   "first": 0.09411782097759293,
+   "min": 0.9963065199642316,
+   "max": 1.0
+  },
+  "O200 r4 L15": {
+   "first": 0.005894027453818195,
+   "min": 1.0,
+   "max": 1.0052770448548813
+  }
+ },
+ "panels": {
+  "1": {
+   "temp_min": 32.3,
+   "temp_max": 34.2,
+   "frames_skipped": 0
+  },
+  "2": {
+   "temp_min": 34.6,
+   "temp_max": 36.5,
+   "frames_skipped": 0
+  },
+  "3": {
+   "temp_min": 30.4,
+   "temp_max": 31.8,
+   "frames_skipped": 0
+  },
+  "4": {
+   "temp_min": 32.3,
+   "temp_max": 33.7,
+   "frames_skipped": 0
+  },
+  "5": {
+   "temp_min": 32.3,
+   "temp_max": 34.2,
+   "frames_skipped": 0
+  },
+  "6": {
+   "temp_min": 35.6,
+   "temp_max": 37.0,
+   "frames_skipped": 0
+  },
+  "7": {
+   "temp_min": 34.2,
+   "temp_max": 35.6,
+   "frames_skipped": 0
+  },
+  "8": {
+   "temp_min": 36.0,
+   "temp_max": 37.4,
+   "frames_skipped": 0
+  },
+  "9": {
+   "temp_min": 33.7,
+   "temp_max": 35.1,
+   "frames_skipped": 0
+  },
+  "10": {
+   "temp_min": 31.8,
+   "temp_max": 33.7,
+   "frames_skipped": 0
+  },
+  "11": {
+   "temp_min": 35.6,
+   "temp_max": 38.4,
+   "frames_skipped": 0
+  },
+  "12": {
+   "temp_min": 35.6,
+   "temp_max": 37.9,
+   "frames_skipped": 0
+  },
+  "13": {
+   "temp_min": 32.8,
+   "temp_max": 35.1,
+   "frames_skipped": 0
+  },
+  "14": {
+   "temp_min": 34.2,
+   "temp_max": 36.5,
+   "frames_skipped": 0
+  },
+  "15": {
+   "temp_min": 35.6,
+   "temp_max": 37.4,
+   "frames_skipped": 0
+  },
+  "16": {
+   "temp_min": 36.0,
+   "temp_max": 37.9,
+   "frames_skipped": 0
+  },
+  "17": {
+   "temp_min": 37.0,
+   "temp_max": 38.8,
+   "frames_skipped": 0
+  },
+  "18": {
+   "temp_min": 32.3,
+   "temp_max": 34.6,
+   "frames_skipped": 0
+  },
+  "19": {
+   "temp_min": 33.2,
+   "temp_max": 35.6,
+   "frames_skipped": 0
+  },
+  "20": {
+   "temp_min": 35.1,
+   "temp_max": 37.4,
+   "frames_skipped": 0
+  }
+ },
+ "baseline": {
+  "1": {
+   "p0": "00010901141eac26e43e242cff0000000000000000",
+   "p1": "00020900070ae40cf714b70eff0000000000000000",
+   "p2": "00030132d500d1972daafc00000000000000009057",
+   "ck": 22416,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48614,
+   "temp": 35.1
+  },
+  "2": {
+   "p0": "00010901141eac26e43e242cff0000000000000000",
+   "p1": "00020900070ae40cf714b70eff0000000000000000",
+   "p2": "000301319b3150b3cf6bcb00000000000000009057",
+   "ck": 22416,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48607,
+   "temp": 37.4
+  },
+  "3": {
+   "p0": "00010901141eac26e43e242cff0000000000000000",
+   "p1": "00020900070ae40cf714b70eff0000000000000000",
+   "p2": "000301b3ea0a711f247dd400000000000000009057",
+   "ck": 22416,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 1,
+   "frames_skipped": 0,
+   "msg_count": 1983338,
+   "samples": 61471,
+   "temp": 32.8
+  },
+  "4": {
+   "p0": "00010901141eac26e43e242cff0000000000000000",
+   "p1": "00020900070ae40cf714b70eff0000000000000000",
+   "p2": "000301841564c7c5f3f9f700000000000000009057",
+   "ck": 22416,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48612,
+   "temp": 34.2
+  },
+  "5": {
+   "p0": "00010901141eac26e43e242cff0000000000000000",
+   "p1": "00020900070ae40cf714b70eff0000000000000000",
+   "p2": "000301bd91147eb535b8a100000000000000009057",
+   "ck": 22416,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48612,
+   "temp": 34.6
+  },
+  "6": {
+   "p0": "00010901141eac26e43e242cff0000000000000000",
+   "p1": "00020900070ae40cf714b70eff0000000000000000",
+   "p2": "000301fa687e62b0d22e9000000000000000009057",
+   "ck": 22416,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48583,
+   "temp": 37.4
+  },
+  "7": {
+   "p0": "00010901141eac26e43e242cff0000000000000000",
+   "p1": "00020900070ae40cf714b70eff0000000000000000",
+   "p2": "0003017604ff843da423f900000000000000009057",
+   "ck": 22416,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48591,
+   "temp": 36.0
+  },
+  "8": {
+   "p0": "00010901141eac26e43e242cff0000000000000000",
+   "p1": "00020900070ae40cf714b70eff0000000000000000",
+   "p2": "0003013957592fea8242fa00000000000000009057",
+   "ck": 22416,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48593,
+   "temp": 38.4
+  },
+  "9": {
+   "p0": "00010901141eac26e43e242cff0000000000000000",
+   "p1": "00020900070ae40cf714b70eff0000000000000000",
+   "p2": "000301b58b3d9993580a3200000000000000009057",
+   "ck": 22416,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48587,
+   "temp": 36.0
+  },
+  "10": {
+   "p0": "00010901141eac26e43e242cff0000000000000000",
+   "p1": "00020900070ae40cf714b70eff0000000000000000",
+   "p2": "000301466a8444df12219a00000000000000009057",
+   "ck": 22416,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48578,
+   "temp": 34.2
+  },
+  "11": {
+   "p0": "00010901800c9411d827cc74ff0000000000000000",
+   "p1": "000209002b04dc05480def26ff0000000000000000",
+   "p2": "0003012fdde79152eedf920000000000000000293d",
+   "ck": 15657,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1560103,
+   "samples": 50231,
+   "temp": 39.3
+  },
+  "12": {
+   "p0": "00010901800c9411d827cc74ff0000000000000000",
+   "p1": "000209002b04dc05480def26ff0000000000000000",
+   "p2": "00030169128bf8e55308290000000000000000293d",
+   "ck": 15657,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48593,
+   "temp": 39.3
+  },
+  "13": {
+   "p0": "00010901800c9411d827cc74ff0000000000000000",
+   "p1": "000209002b04dc05480def26ff0000000000000000",
+   "p2": "00030195cd36c717ba9f560000000000000000293d",
+   "ck": 15657,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48565,
+   "temp": 36.0
+  },
+  "14": {
+   "p0": "00010901800c9411d827cc74ff0000000000000000",
+   "p1": "000209002b04dc05480def26ff0000000000000000",
+   "p2": "000301008645ab34fac3dd0000000000000000293d",
+   "ck": 15657,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48563,
+   "temp": 37.4
+  },
+  "15": {
+   "p0": "00010901800c9411d827cc74ff0000000000000000",
+   "p1": "000209002b04dc05480def26ff0000000000000000",
+   "p2": "00030102f3ea0e20bad5220000000000000000293d",
+   "ck": 15657,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48561,
+   "temp": 37.9
+  },
+  "16": {
+   "p0": "00010901800c9411d827cc74ff0000000000000000",
+   "p1": "000209002b04dc05480def26ff0000000000000000",
+   "p2": "000301a5756f36c13220d40000000000000000293d",
+   "ck": 15657,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48558,
+   "temp": 38.4
+  },
+  "17": {
+   "p0": "00010901800c9411d827cc74ff0000000000000000",
+   "p1": "000209002b04dc05480def26ff0000000000000000",
+   "p2": "0003017bd25a73ace31efe0000000000000000293d",
+   "ck": 15657,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48548,
+   "temp": 39.3
+  },
+  "18": {
+   "p0": "00010901800c9411d827cc74ff0000000000000000",
+   "p1": "000209002b04dc05480def26ff0000000000000000",
+   "p2": "000301eeb6487c35e3551f0000000000000000293d",
+   "ck": 15657,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48555,
+   "temp": 35.1
+  },
+  "19": {
+   "p0": "00010901800c9411d827cc74ff0000000000000000",
+   "p1": "000209002b04dc05480def26ff0000000000000000",
+   "p2": "00030191d7d7942e665ebe0000000000000000293d",
+   "ck": 15657,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48541,
+   "temp": 36.5
+  },
+  "20": {
+   "p0": "00010901800c9411d827cc74ff0000000000000000",
+   "p1": "000209002b04dc05480def26ff0000000000000000",
+   "p2": "0003013ade003dad6ca4130000000000000000293d",
+   "ck": 15657,
+   "queue_drops": 0,
+   "scan_faults": 0,
+   "errors_shown": 0,
+   "frames_skipped": 0,
+   "msg_count": 1494339,
+   "samples": 48539,
+   "temp": 38.4
+  }
+ },
+ "updated": "2026-12-21 02:30:59",
+ "ref": {
+  "R0": 1.0702278021332934,
+  "R1": 0.5332452787769785,
+  "R2": 0.271946749241232,
+  "R3": 0.13854760917828238,
+  "R4": 0.06716337135369829,
+  "P1": 1.0051878664101606,
+  "T8000_0": 0.13297833412957136,
+  "T8000_1": 0.0665541175458071,
+  "T8000_2": 0.03291251276322692,
+  "T16000_0": 0.25947259770308756,
+  "T16000_1": 0.12963384175472123,
+  "T16000_2": 0.06418937115932254,
+  "TB": 0.09583031816734112
+ },
+ "cleanup_problems": []
+}

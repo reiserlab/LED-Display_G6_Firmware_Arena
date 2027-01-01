@@ -1,0 +1,29 @@
+conversion skip timeline 2026-12-30 08:31:19 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+       telemetry: 447 earlier records read and discarded {'kind250': 4, 'kind249': 13, 'kind248': 2, 'cmd': 12, 'state_change': 3, 'kind251': 36, 'kind252': 36, 'kind253': 144, 'kind254': 144, 'panel_temp': 32, 'panel_status': 20, 'telemetry': 1}
+pattern 21 zz_overnight_range5.pat, 400 frames/s, 40 s; poll samples, ring read every 1000.0 s
+  FAIL  the telemetry ring dropped 14418 records
+metronome: conversions 362207, skipped 13, missed 1, ticks lost 0, frames 16000, late slots 0
+pair ends counted: 58142; us after the tick was due: count
+  91: 52255, 92: 558, 93: 3284, 94: 1925, 95: 62, 96: 53, 97: 5
+  50 %: 91 us, 99 %: 94 us, 99.9 %: 95 us, 99.99 %: 96 us; a conversion still starts up to 99 us
+tick interrupt start, us late: 0: 79995, 1: 5
+skips by reason: blocking transfer: 13
+skip events recorded: 13
+  +      0.0 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; tick at 65410 for 2; tick at 65410 for 2; tick at 65410 for 2
+  +      0.1 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -49 for 0; DMA at -74 for 0
+  +      0.2 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0
+  +      0.4 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0
+  +      0.5 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0
+  +      2.6 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -75 for 0
+  +      2.8 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0
+  +      2.9 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -49 for 0; DMA at -74 for 0
+  +      3.0 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -24 for 0; DMA at -49 for 0; DMA at -74 for 0
+  +      5.1 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; tick at 65410 for 2
+  +      5.2 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0
+  +      5.4 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -50 for 0; DMA at -74 for 0
+  +      5.5 ms  blocking transfer: pair end 0 us, tick 0 us late; interrupts (us after this tick was due, length): tick at -1 for ?; DMA at -25 for 0; DMA at -49 for 0; DMA at -74 for 0
+skips by what ran in that tick: no interrupt seen: 13
+seconds with a skip: 1 of 40; most in one second: 13
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 0
+FAILED: the telemetry ring dropped 14418 records

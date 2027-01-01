@@ -1,13 +1,12 @@
 """SD card file operation tests: upload, rename, download, delete.
 
-Transport-agnostic — runs under both serial and TCP via --transport.
 Each test starts with a freshly formatted SD (PURGE_MEMORY_CMD) via the
 autouse fixture.
 
 Upload/download flow:
   1. upload_file(idx=0, data)    → writes /patterns/pattern.temp (not yet listed)
   2. rename_file(idx=0, name)    → promotes temp to permanent; count becomes 1
-  3. download_file(idx=1)        → streams raw file bytes back
+  3. download_file(idx=1)        → reads the file in blocks
   4. command(DELETE_PATTERN_FILE, pack("<H", 1)) → removes by 1-based index
 """
 
@@ -17,16 +16,19 @@ import pytest
 
 from .commands import (
     ALL_OFF_CMD,
-    PURGE_MEMORY_CMD,
     DELETE_PATTERN_FILE_CMD,
+    GET_AO_VOLTAGE_CMD,
     GET_FILE_COUNT_CMD,
-    GET_PATTERN_FILE_CMD,
+    GET_PATTERN_BLOCK_CMD,
     GET_PATTERN_FILENAME_CMD,
-    SET_PATTERN_FILE_CMD,
+    PURGE_MEMORY_CMD,
+    SET_AO_VOLTAGE_CMD,
     SET_PATTERN_FILENAME_CMD,
+    STOP_DISPLAY_CMD,
+    UPLOAD_COMMIT_CMD,
 )
 
-# Small synthetic payload. GET_PATTERN_FILE streams raw bytes without parsing,
+# Small synthetic payload. A block read gives the bytes without parsing them,
 # so arbitrary content is fine for upload/download roundtrip.
 TEST_DATA = bytes(range(256)) * 2   # 512 bytes, each value distinctive
 TEST_NAME = "hil_test.pat"
@@ -50,20 +52,39 @@ def clean_sd(transport):
 
 # ── Basic SD state ──────────────────────────────────────────────────────────
 
+def _ao_mv(transport):
+    st, _, p, _ = transport.command(GET_AO_VOLTAGE_CMD)
+    assert st == 0, bytes(p)
+    return struct.unpack_from("<H", bytes(p))[0]
+
+
 def test_purge_memory_acks(transport):
-    st, echo, _, _ = transport.command(PURGE_MEMORY_CMD, timeout=30.0)
-    assert st == 0
-    assert echo == PURGE_MEMORY_CMD
-    assert _file_count(transport) == 0
+    """It also turns the outputs off (the other long operations: test_io_roles.py)."""
+    try:
+        assert transport.command(SET_AO_VOLTAGE_CMD, struct.pack("<H", 1000))[0] == 0
+        assert _ao_mv(transport) > 900
+        st, echo, _, _ = transport.command(PURGE_MEMORY_CMD, timeout=30.0)
+        assert st == 0
+        assert echo == PURGE_MEMORY_CMD
+        assert _file_count(transport) == 0
+        assert _ao_mv(transport) == 0
+    finally:
+        transport.command(STOP_DISPLAY_CMD)
 
 
-# ── Upload (SET_PATTERN_FILE 0x85) ──────────────────────────────────────────
+def test_purge_memory_with_arguments_is_refused(transport):
+    assert transport.upload_file(0, TEST_DATA)[0] == 0 and transport.rename_file(0, "kept.pat")[0] == 0
+    assert transport.command(PURGE_MEMORY_CMD, b"\0", timeout=30.0)[0] == 1
+    assert _file_count(transport) == 1
+
+
+# ── Upload (0x87, 0x89, 0x8B; more in test_file_upload.py) ──────────────────
 
 def test_upload_to_temp_acks(transport):
     """idx=0 writes to pattern.temp; count stays at 0 (temp is not listed)."""
     st, echo, _, _ = transport.upload_file(0, TEST_DATA)
     assert st == 0
-    assert echo == SET_PATTERN_FILE_CMD
+    assert echo == UPLOAD_COMMIT_CMD
     assert _file_count(transport) == 0
 
 
@@ -108,7 +129,7 @@ def test_get_filename_out_of_range_errors(transport):
     assert st != 0
 
 
-# ── Download (GET_PATTERN_FILE 0x84) ────────────────────────────────────────
+# ── Download (GET_PATTERN_BLOCK 0x8C) ───────────────────────────────────────
 
 def test_download_roundtrip(transport):
     """Bytes returned by download_file exactly match the bytes that were uploaded."""
@@ -116,41 +137,26 @@ def test_download_roundtrip(transport):
     transport.rename_file(0, TEST_NAME)
     st, echo, data, _ = transport.download_file(1)
     assert st == 0
-    assert echo == GET_PATTERN_FILE_CMD
+    assert echo == GET_PATTERN_BLOCK_CMD
     assert len(data) == len(TEST_DATA)
     assert data == TEST_DATA
 
 
 def test_download_index_zero_errors(transport):
-    """idx=0 is reserved for pattern.temp and is rejected by GET_PATTERN_FILE."""
+    """idx=0 is reserved for pattern.temp and is rejected by a block read."""
     st, echo, _, _ = transport.download_file(0)
     assert st != 0
-    assert echo == GET_PATTERN_FILE_CMD
+    assert echo == GET_PATTERN_BLOCK_CMD
 
 
 def test_download_out_of_range_errors(transport):
     """An index beyond the file count returns an error."""
     st, echo, _, _ = transport.download_file(99)
     assert st != 0
-    assert echo == GET_PATTERN_FILE_CMD
+    assert echo == GET_PATTERN_BLOCK_CMD
 
 
-# ── Bulk-transfer size sweep (happy-path regression guard) ───────────────────
-#
-# Round-trips a range of sizes and checks byte-for-byte integrity — a guard against
-# a regression that breaks large SD bulk transfers over serial.
-#
-# IMPORTANT: this does NOT reproduce the pre-fix "Break" crash. That crash needs the
-# host READER to stall so the controller's USB TX FIFO backs up (the condition that
-# tripped the old blocking Serial.write). This test's reader drains continuously and
-# the OS buffers the CDC stream, so the FIFO never backs up — the sweep PASSES on both
-# buggy and fixed firmware (verified 2026-07-01). The crash reproduces in the browser
-# (its read loop stalls under render/blob-save load), not over fast raw serial. Treat
-# this as "large transfers still work", not "the crash is fixed" — the latter rests on
-# the code review + the browser before/after.
-#
-# The 0x85 upload is SD-write bound (slow) but completes over raw serial — hence the
-# generous timeouts. Big *console* upload throttling is a separate browser issue.
+# ── Size sweep ──────────────────────────────────────────────────────────────
 #
 # Default sweep runs to 2 MB. Override (comma-separated bytes):
 #   HIL_BULK_SIZES="32768,65536,131072,262144" pixi run test-serial -- --port /dev/... -k bulk_roundtrip
@@ -171,13 +177,13 @@ def test_bulk_roundtrip(transport, size):
     """
     data = (bytes(range(256)) * ((size + 255) // 256))[:size]
     st, _, _, _ = transport.upload_file(0, data, timeout=240.0)
-    assert st == 0, f"upload (0x85) failed at {size} B: status={st}"
+    assert st == 0, f"upload failed at {size} B: status={st}"
     st, _, payload, _ = transport.rename_file(0, f"hil_{size}.pat")
     assert st == 0
     idx = struct.unpack("<H", payload)[0]
     st, echo, got, _ = transport.download_file(idx, timeout=240.0)
-    assert st == 0, f"download (0x84) failed at {size} B: status={st}"
-    assert echo == GET_PATTERN_FILE_CMD
+    assert st == 0, f"download failed at {size} B: status={st}"
+    assert echo == GET_PATTERN_BLOCK_CMD
     assert len(got) == size, f"short download at {size} B: {len(got)}/{size} bytes"
     assert got == data, f"corrupt download at {size} B"
 

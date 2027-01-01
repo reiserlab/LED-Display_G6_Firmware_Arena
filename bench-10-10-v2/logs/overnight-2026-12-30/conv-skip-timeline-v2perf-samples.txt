@@ -1,0 +1,49 @@
+conversion skip timeline 2026-12-30 08:36:22 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+       telemetry: 2361 earlier records read and discarded {'kind248': 5, 'kind247': 48, 'cmd': 12, 'state_change': 7, 'kind251': 214, 'kind252': 214, 'kind253': 856, 'kind254': 856, 'panel_temp': 80, 'kind249': 23, 'panel_status': 40, 'boot': 1, 'panel_reply': 2, 'panel_reply_raw': 2, 'telemetry': 1}
+pattern 21 zz_overnight_range5.pat, 400 frames/s, 30 s; poll samples, ring read every 0.25 s
+metronome: conversions 281767, skipped 101, missed 1, ticks lost 0, frames 12000, late slots 0
+pair ends counted: 240000; us after the tick was due: count
+  91: 215404, 92: 3206, 93: 12323, 94: 8698, 95: 249, 98: 28, 99: 91, 100: 1
+  50 %: 91 us, 99 %: 94 us, 99.9 %: 95 us, 99.99 %: 99 us; a conversion still starts up to 99 us
+tick interrupt start, us late: 0: 279978, 1: 22
+skips by reason: blocking transfer: 1763, under budget: 88, late pair end, conversion started: 32
+one conversion of both inputs (32 at start-up): 20.9 to 20.9 us
+events recorded: 133
+  behind a blocking transfer (the dark frames of a Stop or a trial end): 13; others, listed below: 120
+  +      0.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 165745 us before
+  +    250.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 415745 us before
+  +    500.0 ms  late pair end, conversion started: pair end 98 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 95 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 665745 us before
+  +    750.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 915745 us before
+  +   1000.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 1165745 us before
+  +   1250.0 ms  late pair end, conversion started: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 1415745 us before
+  +   1500.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 1665745 us before
+  +   1750.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 1915745 us before
+  +   2000.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 97 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 2165746 us before
+  +   2250.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 97 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 2415746 us before
+  +   2500.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 2665746 us before
+  +   2750.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 2915746 us before
+  +   3000.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 3165745 us before
+  +   3250.0 ms  late pair end, conversion started: pair end 98 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 95 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 3415745 us before
+  +   3500.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 3665746 us before
+  +   3750.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 3915746 us before
+  +   4000.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 4165745 us before
+  +   4250.0 ms  late pair end, conversion started: pair end 98 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 95 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 4415745 us before
+  +   4500.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 97 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 4665746 us before
+  +   4750.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 4915746 us before
+  +   5000.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 5165745 us before
+  +   5250.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 5415746 us before
+  +   5500.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 5665746 us before
+  +   5750.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 5915745 us before
+  +   6000.0 ms  under budget: pair end 99 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 96 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 6165745 us before
+  +   6250.0 ms  late pair end, conversion started: pair end 98 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 95 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 6415745 us before
+  +   6500.0 ms  late pair end, conversion started: pair end 98 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 95 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 6665745 us before
+  +   6750.0 ms  late pair end, conversion started: pair end 98 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 95 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 6915745 us before
+  +   7000.0 ms  late pair end, conversion started: pair end 98 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 95 for ?; DMA at 77 for 0; tick at -1 for 5; USB at -33 for 0; last command 0x08 7165745 us before
+  +   7250.0 ms  late pair end, conversion started: pair end 98 us, tick 0 us late; interrupts (us after this tick was due, length): DMA at 95 for ?; DMA at 77 for 0; tick at -1 for 5; DMA at -37 for 3; last command 0x08 7415745 us before
+events by what ran in that tick: late pair end, conversion started / main loop in power input service / USB interrupt: 2, late pair end, conversion started / main loop in power input service / no interrupt seen: 30, under budget / main loop in power input service / USB interrupt: 2, under budget / main loop in power input service / no interrupt seen: 86
+skips within 2 ms after a host command arrived: 0 of 120 
+seconds with a skip: 30 of 30; most in one second: 4
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 0
+ALL PASS
+wrote bench-10-10-v2/logs/conv_skip_timeline_20261230_083657.txt

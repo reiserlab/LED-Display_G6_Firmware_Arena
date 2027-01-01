@@ -1,22 +1,23 @@
-"""Binary framing and transport backends for the Arena-Firmware HIL test suite.
+"""The host link (README.md, "Host link") and the serial port, for the tests and the scripts.
 
-Wire format:
-  Command frame:   [length, cmd, params...] — length excludes itself
-  Response frame:  [length, status, echo_cmd, payload...]  — status==0 is success
-  Diagnostic line: 0xFF <ascii text> \\n   — emitted before response when diag is on
+One frame, both directions:
 
-Bulk and opcode-first commands (not length-prefixed):
-  SET_PATTERN_FILE (0x85):     [0x85, idx_lo, idx_hi, size_b0..b7, data...]
-  SET_PATTERN_FILENAME (0x83): [0x83, idx_lo, idx_hi, name_len, chars...]
+    F5 | N u16 LE | request | opcode | body (N - 1 bytes) | CRC-16/CCITT-FALSE u16 LE over bytes 1..3+N
 
-GET_PATTERN_FILE (0x84) response:
-  Framed header [len=10, 0, 0x84, size_b0..b7] followed immediately by raw file bytes.
+On the wire every byte behind the F5 is escaped (F5 as F6 01, F6 as F6 02), so an F5 is always the
+start of a frame. N and the check sum are counted before that.
 
-Ported from scripts/test_diag_flag.py (_read_frame) and scripts/cipo_common.py (open_cdc).
+A command's body is its arguments. A reply's body is a status byte (0 = done) and the payload,
+and it carries the request number and the opcode of its command. Request number 0 is a frame
+the controller sends by itself: debug text, which the functions here collect as `diag_lines`.
+
+Every result is (status, echo, payload_bytes, diag_lines), echo being the reply's opcode.
 """
 
-from abc import ABC, abstractmethod
-import socket
+import binascii
+import os
+import random
+import re
 import struct
 import time
 
@@ -25,405 +26,231 @@ try:
 except ImportError:
     serial = None
 
-DIAG_SENTINEL = 0xFF
-TCP_PORT = 62222
+from .commands import (GET_PATTERN_BLOCK_CMD, SET_PATTERN_FILENAME_CMD, UPLOAD_BEGIN_CMD,
+                       UPLOAD_CANCEL_CMD, UPLOAD_CHUNK_CMD, UPLOAD_COMMIT_CMD)
 
-# Opcodes used by transport helper methods.
-_CMD_SET_PATTERN_FILE     = 0x85
-_CMD_SET_PATTERN_FILENAME = 0x83
-_CMD_GET_PATTERN_FILE     = 0x84
-_CMD_GET_SD_ARCHIVE       = 0x8A
+# Set to "1" by tests/conftest.py for a host-only run (`--host-only`, pixi run
+# test-host): no transport of this module opens, whoever constructs it. It is an
+# environment variable so that a program started by a test inherits it.
+HOST_ONLY_ENV = "ARENA_HOST_ONLY"
+
+MARKER = 0xF5
+COMMAND_N_MAX = 8125      # a 16-level frame of 40 panels
+REPLY_N_MAX = 4110        # a block read of 4096 bytes
+_BAD_ESCAPE = re.compile(rb"\xF6(?![\x01\x02]|\Z)")
+UPLOAD_STAGING = 0        # upload targets besides the pattern indexes 1..n
+UPLOAD_FIRMWARE = 0xFF02
+CHUNK = 4096
+
+
+def _refuse_in_host_only_run(what):
+    if os.environ.get(HOST_ONLY_ENV) == "1":
+        raise RuntimeError(f"host tests only (--host-only): {what} is not opened")
+
+
+def encode_frame(request: int, opcode: int, body: bytes = b"") -> bytes:
+    core = struct.pack("<HBB", 1 + len(body), request, opcode) + bytes(body)
+    core += struct.pack("<H", binascii.crc_hqx(core, 0xFFFF))
+    return bytes([MARKER]) + core.replace(b"\xF6", b"\xF6\x02").replace(b"\xF5", b"\xF6\x01")
+
+
+_request = random.randrange(255)
+
+
+def next_request() -> int:
+    """1 to 255, from a random start: a reply to an earlier program does not fit."""
+    global _request
+    _request = _request % 255 + 1
+    return _request
 
 
 def build_frame(cmd: int, params: bytes = b"") -> bytes:
-    body = bytes([cmd]) + params
-    return bytes([len(body)]) + body
+    """A command as the next request."""
+    return encode_frame(next_request(), cmd, params)
 
 
-def _parse_response_ex(buf: bytes) -> tuple:
-    """Parse a raw buffer into (status, echo, payload_bytes, diag_lines, bytes_consumed).
+def _decode(part: bytes, n_max: int):
+    """What stands behind one marker: (request, opcode, body) of a good frame, None when it is
+    none, or False when bytes are missing."""
+    bad = _BAD_ESCAPE.search(part)
+    if bad:
+        part = part[:bad.start()]
+    elif part.endswith(b"\xF6"):
+        part = part[:-1]                      # the other half of the escape is missing
+    core = part.replace(b"\xF6\x01", b"\xF5").replace(b"\xF6\x02", b"\xF6")
+    n = int.from_bytes(core[:2], "little")
+    if len(core) >= 2 and not 1 <= n <= n_max:
+        return None
+    if len(core) < 2 or len(core) < n + 5:
+        return None if bad else False
+    if binascii.crc_hqx(core[:n + 3], 0xFFFF) != core[n + 3] | core[n + 4] << 8:
+        return None
+    return core[2], core[3], core[4:n + 3]
 
-    bytes_consumed is the number of bytes in buf belonging to the response frame
-    (including any leading diagnostic lines). Bytes beyond that offset are not
-    part of the frame — e.g. raw file data that follows a GET_PATTERN_FILE header.
 
-    Raises ValueError if buf does not yet contain a complete response frame.
-    """
-    buf = bytes(buf)
-    diag_lines = []
-    i = 0
-    while i < len(buf):
-        if buf[i] == DIAG_SENTINEL:
-            nl = buf.find(b"\n", i)
-            if nl == -1:
-                raise ValueError("incomplete diag line")
-            diag_lines.append(buf[i + 1:nl].decode("ascii", errors="replace").strip())
-            i = nl + 1
-        else:
-            length = buf[i]
-            if i + 1 + length > len(buf):
-                raise ValueError("incomplete frame")
-            frame   = buf[i + 1:i + 1 + length]
-            status  = frame[0] if len(frame) > 0 else -1
-            echo    = frame[1] if len(frame) > 1 else -1
-            payload = frame[2:] if len(frame) > 2 else b""
-            return status, echo, payload, diag_lines, i + 1 + length
-    raise ValueError("empty buffer")
+def split_frames(buf: bytes, n_max: int = REPLY_N_MAX):
+    """([(request, opcode, body), ...], rest): the good frames in buf, and the start of an
+    incomplete one at its end. Bytes that are no frame are skipped."""
+    parts = bytes(buf).split(b"\xF5")[1:]     # an F5 is always the start of a frame
+    decoded = [_decode(p, n_max) for p in parts]
+    rest = b"\xF5" + parts[-1] if decoded and decoded[-1] is False else b""
+    return [f for f in decoded if f], rest
 
 
 def parse_response(buf: bytes) -> tuple:
-    """Parse a raw buffer into (status, echo, payload_bytes, diag_lines).
+    """(status, echo, payload, diag_lines) of the first reply in buf.
+    ValueError when there is no whole reply in it yet."""
+    diag_lines = []
+    for request, opcode, body in split_frames(buf)[0]:
+        if request == 0:
+            diag_lines.append(body.decode("utf-8", errors="replace"))
+        elif body:
+            return body[0], opcode, body[1:], diag_lines
+    raise ValueError("no whole reply yet")
 
-    Strips leading 0xFF diagnostic lines. Raises ValueError if buf does not
-    yet contain a complete response frame (used by SerialTransport to probe
-    for completeness while accumulating bytes).
-    """
-    st, echo, payload, diag_lines, _ = _parse_response_ex(bytes(buf))
-    return st, echo, payload, diag_lines
 
+class Transport:
+    """What a controller connection offers on top of _send() and _next_reply()."""
 
-class Transport(ABC):
-    @abstractmethod
-    def open(self): ...
+    def _send(self, data: bytes):
+        raise NotImplementedError
 
-    @abstractmethod
-    def close(self): ...
+    def _next_reply(self, timeout: float, request: int = None) -> tuple:
+        """The next reply (request, status, echo, payload, diag_lines), or the one to `request`:
+        others are dropped then. RuntimeError when the time is up."""
+        raise NotImplementedError
 
-    @abstractmethod
-    def _send(self, data: bytes): ...
-
-    @abstractmethod
-    def _recv_raw(self, timeout: float) -> bytes: ...
-
-    @abstractmethod
-    def _recv_more(self, n: int, timeout: float) -> bytes:
-        """Receive exactly n additional raw bytes (used after a framed header)."""
-        ...
+    def exchange(self, frame: bytes, timeout: float = 1.0) -> tuple:
+        """Send one built frame: (status, echo, payload, diag_lines) of its reply."""
+        request, opcode, _ = split_frames(frame, COMMAND_N_MAX)[0][0]
+        self._send(frame)
+        _, status, echo, payload, diag = self._next_reply(timeout, request=request)
+        if echo != opcode:
+            raise RuntimeError(f"reply to 0x{opcode:02X} names opcode 0x{echo:02X}")
+        return status, echo, payload, diag
 
     def command(self, cmd: int, params: bytes = b"", timeout: float = 1.0) -> tuple:
-        """Send a command frame and return (status, echo, payload_bytes, diag_lines)."""
-        self._send(build_frame(cmd, params))
-        raw = self._recv_raw(timeout)
-        return parse_response(raw)
+        return self.exchange(build_frame(cmd, params), timeout)
 
-    def upload_file(self, idx: int, data: bytes, timeout: float = 30.0) -> tuple:
-        """Upload file data via SET_PATTERN_FILE_CMD (0x85).
+    def upload_file(self, idx: int, data: bytes, timeout: float = 30.0, chunk: int = CHUNK) -> tuple:
+        """Store `data`: idx 0 = the staging file (rename_file(0, name) makes it a pattern),
+        1..n = replace that pattern, UPLOAD_FIRMWARE = the panel firmware image.
 
-        idx=0  → writes to /patterns/pattern.temp (staging slot for new files).
-        idx>0  → overwrites the existing 1-based pattern in place.
-
-        Wire: opcode-first, no length prefix:
-          [0x85, idx_lo, idx_hi, size_b0..b7, file_data...]   (11-byte header + data)
-        Response: standard ack frame.
+        Returns the reply that ended it: the commit's (its payload is the CRC-32), or the first
+        one with a status other than 0; that upload is then given up.
         """
-        header = bytes([_CMD_SET_PATTERN_FILE]) + struct.pack("<HQ", idx, len(data))
-        self._send(header + data)
-        raw = self._recv_raw(timeout)
-        return parse_response(raw)
+        deadline = time.monotonic() + timeout
+        crc = binascii.crc32(data)
+        r = self.command(UPLOAD_BEGIN_CMD, struct.pack("<HII", idx, len(data), crc), 5.0)
+        if r[0]:
+            return r
+        chunk = min(chunk, struct.unpack("<H", r[2])[0])
+        done = False
+        try:
+            for at in range(0, len(data), chunk):
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f"upload timeout ({timeout}s) at {at} of {len(data)} bytes")
+                r = self.command(UPLOAD_CHUNK_CMD, struct.pack("<I", at) + data[at:at + chunk], 5.0)
+                if r[0]:
+                    return r
+            r = self.command(UPLOAD_COMMIT_CMD, timeout=10.0)
+            done = r[0] == 0
+        finally:
+            if not done:                      # an open upload keeps other commands out for 30 s
+                try:
+                    self.command(UPLOAD_CANCEL_CMD, timeout=5.0)
+                except (RuntimeError, OSError):
+                    pass                      # the first error is the one to report
+        if done and struct.unpack("<I", r[2])[0] != crc:
+            raise RuntimeError("the commit names another CRC-32")
+        return r
 
     def rename_file(self, idx: int, new_name: str, timeout: float = 5.0) -> tuple:
-        """Rename a pattern via SET_PATTERN_FILENAME_CMD (0x83).
+        """Name the staging file (idx 0) or rename a pattern; the payload is its new index u16."""
+        name = new_name.encode("ascii")
+        return self.command(SET_PATTERN_FILENAME_CMD, struct.pack("<HB", idx, len(name)) + name, timeout)
 
-        idx=0  → promotes pattern.temp to a permanent pattern named new_name.
-        idx>0  → renames the existing 1-based pattern.
+    def read_block(self, idx: int, offset: int, length: int = CHUNK, timeout: float = 5.0) -> tuple:
+        """One GET_PATTERN_BLOCK: (status, echo, payload, diag_lines), the payload as sent."""
+        return self.command(GET_PATTERN_BLOCK_CMD, struct.pack("<HIH", idx, offset, length), timeout)
 
-        Wire: [0x83, idx_lo, idx_hi, name_len, chars...]  (opcode-first)
-        Response: (status=0, echo=0x83, payload=new_idx uint16 LE).
-        """
-        name_bytes = new_name.encode("ascii")
-        frame = (bytes([_CMD_SET_PATTERN_FILENAME])
-                 + struct.pack("<H", idx)
-                 + bytes([len(name_bytes)])
-                 + name_bytes)
-        self._send(frame)
-        raw = self._recv_raw(timeout)
-        return parse_response(raw)
-
-    def download_file(self, idx: int, timeout: float = 30.0) -> tuple:
-        """Download a pattern file via GET_PATTERN_FILE_CMD (0x84).
-
-        Wire (send): standard frame [0x03, 0x84, idx_lo, idx_hi]
-        Wire (recv): framed header  [len=10, 0, 0x84, size_b0..b7]
-                     then raw file bytes (size = uint64 LE from header payload).
-
-        Returns (status, echo, file_bytes, diag_lines).
-        On error (status != 0), file_bytes is empty.
-        """
-        self._send(build_frame(_CMD_GET_PATTERN_FILE, struct.pack("<H", idx)))
-        raw = self._recv_raw(timeout)
-        status, echo, payload, diag_lines, consumed = _parse_response_ex(raw)
-        if status != 0:
-            return status, echo, b"", diag_lines
-        if len(payload) < 8:
-            raise RuntimeError("GET_PATTERN_FILE: short size payload in header frame")
-        file_size = struct.unpack("<Q", payload[:8])[0]
-        leftover = raw[consumed:]
-        if len(leftover) >= file_size:
-            return status, echo, bytes(leftover[:file_size]), diag_lines
-        more = self._recv_more(file_size - len(leftover), timeout)
-        return status, echo, bytes(leftover) + more, diag_lines
-
-    def get_sd_archive(self, timeout: float = 60.0) -> tuple:
-        """Fetch the SD archive via GET_SD_ARCHIVE_CMD (0x8A).
-
-        Same bulk-response shape as download_file/GET_PATTERN_FILE: framed
-        header [len=10, status, 0x8A, size_b0..b7] then raw ZIP bytes on
-        success. On error (e.g. CE_DISPLAY_ACTIVE, or "Archive already in
-        progress") the handler returns a plain ack frame with no bulk data
-        following, so draining is skipped. Always drain on success, even if
-        the caller only cares about `status`: leftover ZIP bytes left in the
-        stream would otherwise desync the next command's response framing.
-
-        Returns (status, echo, archive_bytes, diag_lines).
-        """
-        self._send(build_frame(_CMD_GET_SD_ARCHIVE))
-        raw = self._recv_raw(timeout)
-        status, echo, payload, diag_lines, consumed = _parse_response_ex(raw)
-        if status != 0:
-            return status, echo, b"", diag_lines
-        if len(payload) < 8:
-            raise RuntimeError("GET_SD_ARCHIVE: short size payload in header frame")
-        archive_size = struct.unpack("<Q", payload[:8])[0]
-        leftover = raw[consumed:]
-        if len(leftover) >= archive_size:
-            return status, echo, bytes(leftover[:archive_size]), diag_lines
-        more = self._recv_more(archive_size - len(leftover), timeout)
-        return status, echo, bytes(leftover) + more, diag_lines
-
-    def begin_get_sd_archive(self, timeout: float = 5.0) -> tuple:
-        """Send GET_SD_ARCHIVE (0x8A) and return (status, echo, archive_size,
-        leftover_bytes, diag_lines) after parsing just the framed header,
-        WITHOUT draining the raw ZIP body.
-
-        Mirrors begin_download() above: used by tests that need to control
-        the pace/timing of draining themselves, e.g. to simulate a host that
-        stops reading entirely (a hard stall) partway through the archive.
-        """
-        self._send(build_frame(_CMD_GET_SD_ARCHIVE))
-        raw = self._recv_raw(timeout)
-        status, echo, payload, diag_lines, consumed = _parse_response_ex(raw)
-        if status != 0:
-            return status, echo, 0, b"", diag_lines
-        if len(payload) < 8:
-            raise RuntimeError("GET_SD_ARCHIVE: short size payload in header frame")
-        archive_size = struct.unpack("<Q", payload[:8])[0]
-        return status, echo, archive_size, raw[consumed:], diag_lines
+    def download_file(self, idx: int, timeout: float = 30.0, block: int = CHUNK) -> tuple:
+        """A whole file in block reads: (status, echo, file_bytes, diag_lines). idx 0xFF00 and
+        0xFF01 are the two manifests."""
+        deadline = time.monotonic() + timeout
+        data, first = bytearray(), None
+        while True:
+            st, echo, p, diag = self.read_block(idx, len(data), block)
+            if st:
+                return st, echo, b"", diag
+            size, offset, generation, index = struct.unpack_from("<IIHH", p)
+            if (offset, index) != (len(data), idx):
+                raise RuntimeError(f"block read: asked for {idx} at {len(data)}, got {index} at {offset}")
+            first = first or (size, generation)
+            if (size, generation) != first:
+                raise RuntimeError("the pattern list changed during the download")
+            data += p[12:]
+            if len(data) >= size:
+                return 0, echo, bytes(data), diag
+            if len(p) == 12:
+                raise RuntimeError(f"block read: no bytes at {len(data)} of {size}")
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"download timeout ({timeout}s) at {len(data)} of {size} bytes")
 
 
 class SerialTransport(Transport):
-    """USB-CDC backend. Mirrors open_cdc() from scripts/cipo_common.py."""
+    """The controller's USB serial port."""
 
     def __init__(self, port: str, baud: int = 115200, settle: float = 0.3):
         self.port = port
         self.baud = baud
         self.settle = settle
         self._ser = None
+        self._buf = b""          # the start of a frame
+        self._frames = []        # whole ones not asked for yet
 
     def open(self):
-        self._ser = serial.Serial(self.port, baudrate=self.baud, timeout=0.2)
+        _refuse_in_host_only_run(f"serial port {self.port}")
+        self._ser = serial.Serial(self.port, baudrate=self.baud, timeout=0.2, write_timeout=5.0)
         time.sleep(self.settle)
+        self.drop_input()
+
+    def drop_input(self):
+        """Forget what came so far. Reads until 20 ms bring nothing (at most 1 s): macOS holds up
+        to 1 MB outside the buffer that reset_input_buffer() empties."""
         self._ser.reset_input_buffer()
+        self._ser.timeout = 0.02
+        end = time.monotonic() + 1.0
+        while time.monotonic() < end and self._ser.read(max(1, self._ser.in_waiting)):
+            pass
+        self._buf, self._frames = b"", []
 
     def close(self):
         if self._ser:
             ser, self._ser = self._ser, None
-            # Drain bytes the Teensy may still be sending (e.g. end of a file
-            # download). Reading them allows the USB TX buffer to drain so
-            # sendRaw() on the firmware side can exit its spin-wait before the
-            # port closes — otherwise the Teensy locks up for up to 5 seconds
-            # and the USB CDC device becomes unreachable.
             try:
-                deadline = time.monotonic() + 2.0
-                while time.monotonic() < deadline:
-                    waiting = ser.in_waiting
-                    if waiting:
-                        ser.read(waiting)
-                    else:
-                        time.sleep(0.05)
-                        if not ser.in_waiting:
-                            break
+                ser.close()
             except OSError:
-                pass  # the CDC node is gone (controller reset): nothing left to drain
-            finally:
-                try:
-                    ser.close()
-                except OSError:
-                    pass
+                pass   # the CDC node is gone (controller reset)
 
     def _send(self, data: bytes):
+        # No flush(): it has no time limit, and the controller stops reading while a reply waits.
         self._ser.write(data)
-        self._ser.flush()
 
-    def _recv_raw(self, timeout: float = 1.0) -> bytes:
-        """Accumulate bytes until parse_response succeeds or deadline passes.
-
-        Mirrors the _read_frame accumulation loop in scripts/test_diag_flag.py.
-        Raises RuntimeError on timeout.
-        """
+    def _next_reply(self, timeout: float, request: int = None) -> tuple:
         deadline = time.monotonic() + timeout
-        buf = bytearray()
-        while time.monotonic() < deadline:
-            chunk = self._ser.read(max(1, self._ser.in_waiting))
-            if chunk:
-                buf.extend(chunk)
-            try:
-                parse_response(buf)
-                return bytes(buf)
-            except ValueError:
-                pass
-        raise RuntimeError(f"serial response timeout ({timeout}s)")
-
-    def _recv_more(self, n: int, timeout: float) -> bytes:
-        """Receive n additional raw bytes (e.g. file payload after header frame)."""
-        deadline = time.monotonic() + timeout
-        buf = bytearray()
-        while len(buf) < n and time.monotonic() < deadline:
-            chunk = self._ser.read(max(1, self._ser.in_waiting))
-            if chunk:
-                buf.extend(chunk)
-        if len(buf) < n:
-            raise RuntimeError(
-                f"serial recv_more timeout: got {len(buf)}/{n} bytes"
-            )
-        return bytes(buf[:n])
-
-    def begin_download(self, idx: int, timeout: float = 2.0) -> tuple:
-        """Send GET_PATTERN_FILE (0x84) and return (status, echo, file_size,
-        leftover_bytes, diag_lines) after parsing just the framed header,
-        WITHOUT draining the raw body.
-
-        Used by download_file_throttled() below, and directly by tests that
-        need to control the pace/timing of draining themselves — e.g. to
-        simulate a host that stops reading entirely (a hard stall) rather
-        than just a slow one.
-        """
-        self._send(build_frame(_CMD_GET_PATTERN_FILE, struct.pack("<H", idx)))
-        raw = self._recv_raw(timeout)
-        status, echo, payload, diag_lines, consumed = _parse_response_ex(raw)
-        if status != 0:
-            return status, echo, 0, b"", diag_lines
-        if len(payload) < 8:
-            raise RuntimeError("GET_PATTERN_FILE: short size payload in header frame")
-        file_size = struct.unpack("<Q", payload[:8])[0]
-        return status, echo, file_size, raw[consumed:], diag_lines
-
-    def download_file_throttled(self, idx: int, bytes_per_sec: float,
-                                idle_timeout: float = 20.0,
-                                overall_timeout: float = 600.0) -> tuple:
-        """Download via GET_PATTERN_FILE (0x84), pacing host reads to ~bytes_per_sec
-        on AVERAGE via a token bucket with a CAPPED burst allowance, so the total
-        transfer takes roughly file_size/bytes_per_sec — not just "eventually
-        completes" — while never leaving the OS read buffer undrained for more
-        than one poll interval (~20 ms), well under the controller's stall bound
-        (fix 1, ~1.5 s).
-
-        Three earlier versions of this helper got the pacing wrong, all
-        confirmed empirically via GET_CONTROLLER_INFO's debug fields (see
-        debug/issue-16-bulk-download-notes.md investigation):
-          v1: read a fixed chunk once per 200 ms window, then went fully idle for
-              the rest of that window (up to ~180 ms of true silence, repeated)
-              — bursty enough to look like a stall.
-          v2: a token bucket with an UNCAPPED debt — the running total could get
-              ahead of the target trajectory (e.g. from whatever the controller
-              pushed into the ~4 KB kernel buffer before the first read), and
-              then reads were withheld entirely until wall-clock time paid the
-              debt down, which took over 1.5 s and starved the controller for
-              real, not just on average.
-          v3: dropped pacing on the READ side entirely (always drained all of
-              `in_waiting`) and tried to pace by varying the sleep between
-              checks — but with nothing capping how much a single read could
-              grab, an initial burst let the whole file drain in a few checks,
-              finishing in ~10 s instead of the intended ~80 s: not a stall, but
-              not a paced transfer either.
-        v4 fixed the pacing itself (token bucket capped at half a second's
-        worth: no debt, no unbounded burst credit), but still used a FIXED
-        overall deadline from the start — exactly the wall-clock-not-idle bug
-        fix 3 exists to fix, just relocated to the test harness: a transfer
-        that was still progressing, only slower than bytes_per_sec would
-        ideally allow (real SD/USB throughput varies under sustained test-
-        session load — see debug/issue-16-bulk-download-notes.md), got killed
-        by an arbitrary total-time cutoff even though the controller's own
-        debug fields confirmed it was never actually stalled.
-        `idle_timeout` mirrors the controller's own idle-based deadline: it
-        resets on every chunk actually read, so only a genuine stall (no
-        forward progress at all) trips it. `overall_timeout` is a generous
-        absolute backstop against a truly-hung transfer, not the primary bound.
-        """
-        status, echo, file_size, leftover, diag_lines = self.begin_download(idx, 2.0)
-        if status != 0:
-            return status, echo, b"", diag_lines
-        data = bytearray(leftover)
-        start = time.monotonic()
-        overall_deadline = start + overall_timeout
-        idle_deadline = start + idle_timeout
-        poll_interval = 0.02
-        max_tokens = max(1.0, bytes_per_sec * 0.5)
-        tokens = 0.0
-        last = start
-        while len(data) < file_size:
-            now = time.monotonic()
-            if now > overall_deadline:
-                raise RuntimeError(
-                    f"throttled download exceeded overall cap ({overall_timeout}s): "
-                    f"got {len(data)}/{file_size} bytes"
-                )
-            if now > idle_deadline:
-                raise RuntimeError(
-                    f"throttled download idle for {idle_timeout}s: "
-                    f"got {len(data)}/{file_size} bytes"
-                )
-            tokens = min(max_tokens, tokens + bytes_per_sec * (now - last))
-            last = now
-            if tokens >= 1.0:
-                avail = self._ser.in_waiting
-                if avail:
-                    want = min(avail, int(tokens), file_size - len(data))
-                    if want > 0:
-                        chunk = self._ser.read(want)
-                        data.extend(chunk)
-                        tokens -= len(chunk)
-                        idle_deadline = time.monotonic() + idle_timeout
-            time.sleep(poll_interval)
-        return status, echo, bytes(data[:file_size]), diag_lines
-
-class TcpTransport(Transport):
-    """TCP backend. Mirrors the socket pattern in scripts/all_on.py and controller_info.py."""
-
-    def __init__(self, ip: str, port: int = TCP_PORT):
-        self.ip = ip
-        self.port = port
-        self._sock = None
-
-    def open(self):
-        self._sock = socket.create_connection((self.ip, self.port), timeout=2.0)
-        self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-
-    def close(self):
-        if self._sock:
-            self._sock.close()
-            self._sock = None
-
-    def _send(self, data: bytes):
-        self._sock.sendall(data)
-
-    def _recv_raw(self, timeout: float = 1.0) -> bytes:
-        self._sock.settimeout(timeout)
-        return self._sock.recv(4096)
-
-    def _recv_more(self, n: int, timeout: float) -> bytes:
-        """Receive n additional raw bytes by looping recv until n bytes accumulated."""
-        deadline = time.monotonic() + timeout
-        buf = bytearray()
-        self._sock.settimeout(1.0)
-        while len(buf) < n and time.monotonic() < deadline:
-            try:
-                chunk = self._sock.recv(min(4096, n - len(buf)))
-                if chunk:
-                    buf.extend(chunk)
-            except socket.timeout:
-                pass
-        if len(buf) < n:
-            raise RuntimeError(
-                f"TCP recv_more timeout: got {len(buf)}/{n} bytes"
-            )
-        return bytes(buf[:n])
+        diag = []
+        while True:
+            frames, self._buf = split_frames(self._buf)
+            self._frames += frames
+            while self._frames:
+                number, opcode, body = self._frames.pop(0)
+                if number == 0:
+                    diag.append(body.decode("utf-8", errors="replace"))
+                elif body and request in (None, number):
+                    return number, body[0], opcode, body[1:], diag
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise RuntimeError(f"serial response timeout ({timeout}s)")
+            self._ser.timeout = min(0.2, max(0.001, left))
+            self._buf += self._ser.read(max(1, self._ser.in_waiting))

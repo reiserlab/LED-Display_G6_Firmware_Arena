@@ -1,0 +1,24 @@
+Triggered pages 2026-12-21 17:54:01 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 2 active rows, 20 panels, 10 pairs, metronome 8000 Hz, board id 2
+panel  1: 00020900070ae40cf714b70eff0000000000000000  derived, edge in use 0, windows in use [2567, 3300, 5367, 3767] ns, stored edge None, stored windows None
+panel  2: 00020900070ae40cf714b70eff0000000000000000  derived, edge in use 0, windows in use [2567, 3300, 5367, 3767] ns, stored edge None, stored windows None
+panel  3: 00020900070ae40cf714b70eff0000000000000000  derived, edge in use 0, windows in use [2567, 3300, 5367, 3767] ns, stored edge None, stored windows None
+panel  4: 00020900070ae40cf714b70eff0000000000000000  derived, edge in use 0, windows in use [2567, 3300, 5367, 3767] ns, stored edge None, stored windows None
+panel  5: 00020900070ae40cf714b70eff0000000000000000  derived, edge in use 0, windows in use [2567, 3300, 5367, 3767] ns, stored edge None, stored windows None
+panel  6: 00020900070ae40cf714b70eff0000000000000000  derived, edge in use 0, windows in use [2567, 3300, 5367, 3767] ns, stored edge None, stored windows None
+panel  7: 00020900070ae40cf714b70eff0000000000000000  derived, edge in use 0, windows in use [2567, 3300, 5367, 3767] ns, stored edge None, stored windows None
+panel  8: 00020900070ae40cf714b70eff0000000000000000  derived, edge in use 0, windows in use [2567, 3300, 5367, 3767] ns, stored edge None, stored windows None
+panel  9: 00020900070ae40cf714b70eff0000000000000000  derived, edge in use 0, windows in use [2567, 3300, 5367, 3767] ns, stored edge None, stored windows None
+panel 10: 00020900070ae40cf714b70eff0000000000000000  derived, edge in use 0, windows in use [2567, 3300, 5367, 3767] ns, stored edge None, stored windows None
+panel 11: 000209002b04dc05480def26ff0000000000000000  derived, edge in use 0, windows in use [1067, 1500, 3400, 9967] ns, stored edge None, stored windows None
+panel 12: 000209002b04dc05480def26ff0000000000000000  derived, edge in use 0, windows in use [1067, 1500, 3400, 9967] ns, stored edge None, stored windows None
+panel 13: 000209002b04dc05480def26ff0000000000000000  derived, edge in use 0, windows in use [1067, 1500, 3400, 9967] ns, stored edge None, stored windows None
+panel 14: 000209002b04dc05480def26ff0000000000000000  derived, edge in use 0, windows in use [1067, 1500, 3400, 9967] ns, stored edge None, stored windows None
+panel 15: 000209002b04dc05480def26ff0000000000000000  derived, edge in use 0, windows in use [1067, 1500, 3400, 9967] ns, stored edge None, stored windows None
+panel 16: 000209002b04dc05480def26ff0000000000000000  derived, edge in use 0, windows in use [1067, 1500, 3400, 9967] ns, stored edge None, stored windows None
+panel 17: 000209002b04dc05480def26ff0000000000000000  derived, edge in use 0, windows in use [1067, 1500, 3400, 9967] ns, stored edge None, stored windows None
+panel 18: 000209002b04dc05480def26ff0000000000000000  derived, edge in use 0, windows in use [1067, 1500, 3400, 9967] ns, stored edge None, stored windows None
+panel 19: 000209002b04dc05480def26ff0000000000000000  derived, edge in use 0, windows in use [1067, 1500, 3400, 9967] ns, stored edge None, stored windows None
+panel 20: 000209002b04dc05480def26ff0000000000000000  derived, edge in use 0, windows in use [1067, 1500, 3400, 9967] ns, stored edge None, stored windows None
+  pass  0xDF with flags 0x02 refused for the flags, panel 1 unchanged: status 1 b'Trigger flags: bit0 = rising edge, every other bit must be 0', page after 00020900070ae40cf714b70eff0000000000000000 
+ALL PASS

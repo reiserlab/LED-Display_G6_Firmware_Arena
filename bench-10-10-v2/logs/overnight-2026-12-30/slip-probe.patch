@@ -1,0 +1,253 @@
+diff --git a/src/CommandProcessor.cpp b/src/CommandProcessor.cpp
+index b71dbab..707cb6d 100644
+--- a/src/CommandProcessor.cpp
++++ b/src/CommandProcessor.cpp
+@@ -3415,6 +3415,30 @@ void CommandProcessor::noteBufferReplaced() {
+   buf_presented_ = false;
+ }
+ 
++#ifdef SLIP_PROBE
++extern volatile uint32_t slip_probe[12];
++#endif
++#ifdef SLIP_PROBE
++namespace {
++__attribute__((noipa)) uint32_t probeSum(const uint8_t *b, size_t n) {
++  uint32_t s = 0;
++  for (size_t i = 0; i < n; ++i) s += b[i];
++  return s;
++}
++__attribute__((noipa)) uint32_t probeCrc(const uint8_t *b, size_t n) {
++  return G6::crc8_autosar_update(0xFF, b, n);
++}
++__attribute__((noipa)) uint32_t probePop(const uint8_t *b, size_t n) {
++  uint32_t s = 0;
++  for (size_t i = 0; i < n; ++i) s += (uint32_t)__builtin_popcount(b[i]);
++  return s;
++}
++volatile uint32_t probe_sink;
++uint32_t probe_bench[6];
++uint32_t probe_bench2[3];
++uint8_t probe_static[2120];
++}  // namespace
++#endif
+ void CommandProcessor::serviceDisplay() {
+   // A panel pair that cannot finish stops the main loop here (watchdog
+   // reset), whatever the display state: a static display hands nothing over.
+@@ -3443,8 +3467,58 @@ void CommandProcessor::serviceDisplay() {
+       break;
+ 
+     case ArenaState::OPEN_LOOP:
++#ifdef SLIP_PROBE   // temporary timing probe (bench, 2026-12-30): not for a commit
++    {
++      static uint32_t probe_prev = 0, probe_gap_max = 0;
++      const uint32_t p0 = micros();
++      if (probe_prev && p0 - probe_prev > probe_gap_max) probe_gap_max = p0 - probe_prev;
++      serviceOpenLoop();
++      const uint32_t p1 = micros();
++      transmitOnRefresh();
++      const uint32_t p2 = micros();
++      probe_prev = p2;
++      if (p1 - p0 > 100 || p2 - p1 > 100) {
++        auto clamp16 = [](uint32_t v) { return (uint16_t)(v > 0xFFFF ? 0xFFFF : v); };
++        Telemetry::stateAt(p0, 250, 0, clamp16(p1 - p0));          // serviceOpenLoop
++        Telemetry::stateAt(p1, 250, 1, clamp16(p2 - p1));          // transmitOnRefresh
++        Telemetry::stateAt(p2, 250, 2, clamp16(probe_gap_max));    // longest time outside the two, since the last report
++        if (p1 - p0 > 100) {
++          Telemetry::stateAt(p2, 250, 3, clamp16(slip_probe[5] - slip_probe[4]));   // loadFrame: start to end of readFrame
++          Telemetry::stateAt(p2, 250, 4, clamp16(slip_probe[6] - slip_probe[5]));   // the two patches
++          Telemetry::stateAt(p2, 250, 5, clamp16(slip_probe[7] - slip_probe[6]));   // range check
++          Telemetry::stateAt(p2, 250, 6, clamp16(slip_probe[8] - slip_probe[7]));   // analog out
++          Telemetry::stateAt(p2, 250, 7, clamp16(p1 - slip_probe[8]));              // after loadFrame
++          Telemetry::stateAt(p2, 250, 8, clamp16(slip_probe[4] - p0));              // before loadFrame
++        }
++        Telemetry::stateAt(p2, 250, 9, clamp16(slip_probe[1] - slip_probe[0]));     // submitFrame: checkStall
++        Telemetry::stateAt(p2, 250, 10, clamp16(slip_probe[2] - slip_probe[1]));    // copy
++        Telemetry::stateAt(p2, 250, 11, clamp16(slip_probe[3] - slip_probe[2]));    // expected replies
++        Telemetry::stateAt(p2, 250, 12, clamp16(slip_probe[0] - p1));               // transmitOnRefresh before submitFrame
++        Telemetry::stateAt(p2, 250, 13, clamp16(p2 - slip_probe[3]));               // after
++        if (slip_probe[9]) {
++          Telemetry::stateAt(p2, 250, 14, clamp16(slip_probe[9] / 60));    // check bytes, interrupts masked, 0.1 us
++          Telemetry::stateAt(p2, 250, 15, clamp16(slip_probe[10] / 60));   // the same, interrupts on, 0.1 us
++          slip_probe[9] = 0;
++          if (probe_bench2[0]) {
++            Telemetry::stateAt(p2, 250, 26, clamp16(probe_bench2[0] / 60));
++            Telemetry::stateAt(p2, 250, 27, clamp16(probe_bench2[1] / 60));
++            probe_bench2[0] = 0;
++          }
++          Telemetry::stateAt(p2, 250, 28, clamp16(probe_bench2[2] / 60));
++          for (uint8_t k = 0; k < 6; ++k) {
++            if (probe_bench[k]) Telemetry::stateAt(p2, 250, (uint8_t)(20 + k), clamp16(probe_bench[k] / 60));
++            probe_bench[k] = 0;
++          }
++          Telemetry::stateAt(p2, 250, 16, (uint16_t)(slip_probe[11] >> 16));   // frame_buf_ address, high half
++          Telemetry::stateAt(p2, 250, 17, (uint16_t)(slip_probe[11] & 0xFFFF)); // low half
++        }
++        probe_gap_max = 0;
++      }
++    }
++#else
+       serviceOpenLoop();
+       transmitOnRefresh();
++#endif
+       break;
+ 
+     case ArenaState::CLOSED_LOOP:
+@@ -4222,6 +4296,9 @@ bool CommandProcessor::loadFrame(uint16_t frame_index) {
+   // when handleSetFramePosition asked for it, else now (Mode 2/4 decided here).
+   noteBufferReplaced();  // counts the previous SD frame when it never reached the panels
+   frame_req_us_ = pending_req_valid_ ? pending_req_us_ : micros();
++#ifdef SLIP_PROBE
++  slip_probe[4] = micros();
++#endif
+   pending_req_valid_ = false;
+   frame_buf_is_frame_ = false;  // being overwritten; set again below on success
+   frame_src_flags_ = 0;
+@@ -4231,6 +4308,9 @@ bool CommandProcessor::loadFrame(uint16_t frame_index) {
+   uint8_t err = sd_.readFrame(frame_index, frame_buf_, sizeof(frame_buf_));
+   t_sd = micros() - t_sd;
+   Health::clear();
++#ifdef SLIP_PROBE
++  slip_probe[5] = micros();
++#endif
+   ++Health::stats.sd_reads;
+   ++open_reads_;
+   if ((open_reads_ % kSdReadsCheckpoint) == 0) {
+@@ -4278,8 +4358,62 @@ bool CommandProcessor::loadFrame(uint16_t frame_index) {
+   // per frame, which readFrame() checked and did not keep (PatternFit.h).
+   frame_byte_count_ = (uint16_t)(stream_frame_prefix_byte_count
+                                  + (uint32_t)sd_.info().sent_panels * block_byte_count_);
++#ifdef SLIP_PROBE
++  {
++    const uint32_t e0 = ARM_DWT_CYCCNT;
++    const uint32_t es = probePop(frame_buf_ + 4, 2120);
++    const uint32_t e1 = ARM_DWT_CYCCNT;
++    probe_sink = es;
++    probe_bench2[2] = e1 - e0;
++  }
++  const uint32_t pc0 = ARM_DWT_CYCCNT;
+   patchDispMode();
++  const uint32_t pc1 = ARM_DWT_CYCCNT;
+   patchTrialRange();
++  const uint32_t pc2 = ARM_DWT_CYCCNT;
++  slip_probe[9] = (pc1 - pc0) | 1;   // reported below in 0.1 us (codes 14 and 15)
++  slip_probe[10] = pc2 - pc1;
++  slip_probe[11] = (uint32_t)(uintptr_t)frame_buf_;
++  {
++    static uint8_t n = 0;
++    if ((++n & 63) == 10) {
++      uint8_t local[2120];
++      memcpy(local, frame_buf_ + 4, sizeof(local));
++      memcpy(probe_static, frame_buf_ + 4, sizeof(probe_static));
++      const uint32_t d0 = ARM_DWT_CYCCNT;
++      patchDispMode();                      // the same patch again, here
++      const uint32_t d1 = ARM_DWT_CYCCNT;
++      __disable_irq();
++      const uint32_t d2 = ARM_DWT_CYCCNT;
++      patchDispMode();                      // and with interrupts masked
++      const uint32_t d3 = ARM_DWT_CYCCNT;
++      __enable_irq();
++      probe_bench2[0] = d1 - d0; probe_bench2[1] = d3 - d2;
++      const uint32_t c0 = ARM_DWT_CYCCNT;
++      const uint32_t s0 = probeSum(frame_buf_ + 4, 2120);
++      const uint32_t c1 = ARM_DWT_CYCCNT;
++      const uint32_t s1 = probeCrc(frame_buf_ + 4, 2120);
++      const uint32_t c2 = ARM_DWT_CYCCNT;
++      const uint32_t s2 = probePop(frame_buf_ + 4, 2120);
++      const uint32_t c3 = ARM_DWT_CYCCNT;
++      const uint32_t s3 = probeCrc(local, 2120);
++      const uint32_t c4 = ARM_DWT_CYCCNT;
++      const uint32_t s4 = probeCrc(probe_static, 2120);
++      const uint32_t c5 = ARM_DWT_CYCCNT;
++      const uint32_t s5 = probeCrc(probe_static, 2120);
++      const uint32_t c6 = ARM_DWT_CYCCNT;
++      probe_sink = s0 + s1 + s2 + s3 + s4 + s5;
++      probe_bench[0] = c1 - c0; probe_bench[1] = c2 - c1; probe_bench[2] = c3 - c2;
++      probe_bench[3] = c4 - c3; probe_bench[4] = c5 - c4; probe_bench[5] = c6 - c5;
++    }
++  }
++#else
++  patchDispMode();
++  patchTrialRange();
++#endif
++#ifdef SLIP_PROBE
++  slip_probe[6] = micros();
++#endif
+   // A range byte above the largest range is never sent. Without a per-trial
+   // range the bytes are the file's own: one above the limit means the file
+   // was written for the retired duty byte (2026-12-21 default: rejected).
+@@ -4293,6 +4427,9 @@ bool CommandProcessor::loadFrame(uint16_t frame_index) {
+   frame_buf_is_frame_ = true;
+   frame_src_flags_ = (uint8_t)(Telemetry::kFrameFlagSdRead
+                                | (sd_.contiguous() ? Telemetry::kFrameFlagContiguous : 0));
++#ifdef SLIP_PROBE
++  slip_probe[7] = micros();
++#endif
+   bool outputs_ok = true;
+   if (ao_mode_ == 1) {
+     // frame_number AO (#135): DAC tracks the frame position, 0 V = frame 0 ..
+@@ -4309,6 +4446,9 @@ bool CommandProcessor::loadFrame(uint16_t frame_index) {
+   // actually applied: after an I²C failure the next 0x70 for the same index must
+   // come back through here and retry (whole-stack review, 2026-09-13).
+   sd_cache_ok_ = outputs_ok;
++#ifdef SLIP_PROBE
++  slip_probe[8] = micros();
++#endif
+   return true;
+ }
+ 
+diff --git a/src/SpiManager.cpp b/src/SpiManager.cpp
+index 228e616..b95bb2c 100644
+--- a/src/SpiManager.cpp
++++ b/src/SpiManager.cpp
+@@ -1,4 +1,5 @@
+ #include "SpiManager.h"
++#include "Crc.h"
+ #include "G6PanelProtocol.h"
+ #include "Health.h"
+ #include "Metronome.h"
+@@ -45,6 +46,9 @@ uint8_t SpiManager::pairsFor(uint8_t panels) {
+   return n;
+ }
+ 
++#ifdef SLIP_PROBE   // temporary timing probe (bench, 2026-12-30): not for a commit
++volatile uint32_t slip_probe[12];
++#endif
+ bool SpiManager::submitFrame(const uint8_t *frame_buf, uint16_t block_byte_count, uint32_t tag,
+                              bool *replaced, Presented *before) {
+   if (replaced) *replaced = false;
+@@ -56,7 +60,13 @@ bool SpiManager::submitFrame(const uint8_t *frame_buf, uint16_t block_byte_count
+       block_byte_count != G6::block_byte_count_psram_range) {
+     return false;
+   }
++#ifdef SLIP_PROBE
++  slip_probe[0] = micros();
++#endif
+   checkStall();
++#ifdef SLIP_PROBE
++  slip_probe[1] = micros();
++#endif
+   // Take the staged frame back first: from here the interrupt leaves the
+   // inactive buffer alone and does not change which one is active. In the
+   // same masked step, read what has started going out: nothing more can
+@@ -76,6 +86,9 @@ bool SpiManager::submitFrame(const uint8_t *frame_buf, uint16_t block_byte_count
+   __enable_irq();
+   const uint8_t panels = ArenaRows::panels();
+   memcpy(spread_buf_[idx], frame_buf + stream_frame_prefix_byte_count, (size_t)panels * block_byte_count);
++#ifdef SLIP_PROBE
++  slip_probe[2] = micros();
++#endif
+   staged_panels_ = panels;
+   staged_pairs_  = pairsFor(panels);
+   staged_blk_    = block_byte_count;
+@@ -84,6 +97,11 @@ bool SpiManager::submitFrame(const uint8_t *frame_buf, uint16_t block_byte_count
+   // expected replies wait with the frame until the interrupt takes both.
+   staged_check_ = PanelReply::enabled();
+   if (staged_check_) PanelReply::stageFrame(spread_buf_[idx], panels, block_byte_count);
++#ifdef SLIP_PROBE
++  slip_probe[3] = micros();
++#endif
++#ifdef SLIP_PROBE
++#endif
+   staged_ready_ = true;
+   if (replaced) *replaced = was_ready;
+   return true;

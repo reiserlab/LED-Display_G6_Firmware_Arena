@@ -235,6 +235,11 @@ void clearCounters();       // no frame may be in flight
 // `block_byte_count` long), the reply the panel must give in its NEXT
 // transaction. Call before the frame's first transaction.
 void expectFrame(const uint8_t *blocks, uint8_t panels, uint16_t block_byte_count);
+// The same for a frame that waits to be sent (the spread send prepares the
+// next frame while one is on the wire): stageFrame() in the main loop when the
+// frame is handed over, takeStaged() in the interrupt that starts sending it.
+void stageFrame(const uint8_t *blocks, uint8_t panels, uint16_t block_byte_count);
+void takeStaged(uint8_t panels);
 
 // Judge the reply `rx` (`rx_len` received bytes, at least kRawBytes) of
 // `panel` against the block it was sent in its previous transaction, then make

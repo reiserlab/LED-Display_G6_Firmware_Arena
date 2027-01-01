@@ -1,0 +1,7 @@
+A1  lit: rows 5-14 cols 5-14 of panel 3, standard table, 2 kHz, page 1 00020100141eac26e43e242cff0000000000000000; move the detector for the largest signal
+     11:04:46  detector +0.0000 .. +0.0000 V  (peak to peak 0.0000 V, mean +0.0000 V)  NO TRIGGER x3
+     11:04:52  detector +0.0000 .. +0.0000 V  (peak to peak 0.0000 V, mean +0.0000 V)  NO TRIGGER x3
+     11:04:58  detector +0.0000 .. +0.0000 V  (peak to peak 0.0000 V, mean +0.0000 V)  NO TRIGGER x3
+     11:05:04  detector +0.0000 .. +0.0000 V  (peak to peak 0.0000 V, mean +0.0000 V)  NO TRIGGER x3
+     11:05:10  detector +0.0000 .. +0.0000 V  (peak to peak 0.0000 V, mean +0.0000 V)  NO TRIGGER x3
+cleanup done: dark, derived table, AD3 off

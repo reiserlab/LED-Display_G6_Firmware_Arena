@@ -1,0 +1,32 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.14.5, pytest-9.1.0, pluggy-1.6.0 -- /Users/reiserm/Documents/GitHub/LED-Display_G6_Firmware_Arena/.claude/worktrees/fw-modes-range-54bd3d/.pixi/envs/default/bin/python3.14
+cachedir: .pytest_cache
+rootdir: /
+plugins: anyio-4.13.0
+collecting ... collected 18 items / 1 deselected / 17 selected
+
+tests/test_gh6_panel_display_mode.py::test_default_is_persist PASSED     [  5%]
+tests/test_gh6_panel_display_mode.py::test_set_and_get_roundtrip PASSED  [ 11%]
+tests/test_gh6_panel_display_mode.py::test_set_invalid_mode_rejected PASSED [ 17%]
+tests/test_gh6_panel_display_mode.py::test_mode_persists_across_commands PASSED [ 23%]
+tests/test_commands.py::test_all_off_acks PASSED                         [ 29%]
+tests/test_commands.py::test_stop_display_acks PASSED                    [ 35%]
+tests/test_commands.py::test_get_controller_info PASSED                  [ 41%]
+tests/test_commands.py::test_get_refresh_rate PASSED                     [ 47%]
+tests/test_commands.py::test_round_trip_refresh_rate PASSED              [ 52%]
+tests/test_commands.py::test_get_spi_clock PASSED                        [ 58%]
+tests/test_commands.py::test_round_trip_spi_clock PASSED                 [ 64%]
+tests/test_commands.py::test_get_frames_sent PASSED                      [ 70%]
+tests/test_commands.py::test_reset_frames_sent PASSED                    [ 76%]
+tests/test_commands.py::test_get_diag_output PASSED                      [ 82%]
+tests/test_commands.py::test_get_file_count PASSED                       [ 88%]
+tests/test_commands.py::test_get_frame_position_shape PASSED             [ 94%]
+tests/test_commands.py::test_switch_grayscale_dropped PASSED             [100%]
+
+=============================== warnings summary ===============================
+.pixi/envs/default/lib/python3.14/site-packages/_pytest/cacheprovider.py:469
+  /Users/reiserm/Documents/GitHub/LED-Display_G6_Firmware_Arena/.claude/worktrees/fw-modes-range-54bd3d/.pixi/envs/default/lib/python3.14/site-packages/_pytest/cacheprovider.py:469: PytestCacheWarning: could not create cache path /.pytest_cache/v/cache/nodeids: [Errno 30] Read-only file system: '/pytest-cache-files-fhaed45b'
+    config.cache.set("cache/nodeids", sorted(self.cached_nodeids))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+================= 17 passed, 1 deselected, 1 warning in 0.53s ==================

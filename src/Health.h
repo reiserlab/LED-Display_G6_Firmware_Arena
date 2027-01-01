@@ -144,9 +144,10 @@ struct Stats {
   uint32_t loop_count      = 0;  // loop() iterations since boot
   uint32_t loop_max_us     = 0;  // longest gap between successive loop() entries
   uint32_t loop_max_1s_us  = 0;  // same, over the most recent COMPLETED 1 s window
-  uint32_t sd_reads        = 0;  // readFrame() calls (loadFrame) since boot
+  uint32_t sd_reads        = 0;  // readFrame() calls since boot (loadFrame, and the reads ahead of open-loop playback)
   uint32_t sd_read_max_us  = 0;  // longest readFrame() since boot
-  uint32_t last_sd_read_us = 0;  // most recent readFrame() duration (telemetry FRAME.sd_load_us)
+  uint32_t last_sd_read_us = 0;  // duration of the readFrame() that filled frame_buf_ (telemetry FRAME.sd_load_us);
+                                 // a read ahead for open-loop playback counts when its frame is taken
   uint32_t cmd70_count     = 0;  // SET_FRAME_POSITION (0x70) commands received
   uint32_t cmd70_same_index = 0; // 0x70s answered without an SD read (index already in frame_buf_; SD fast path B). RAM only, not in GET_HEALTH
   uint32_t reset_cause     = 0;  // SRC_SRSR captured once at boot, then cleared
@@ -220,7 +221,7 @@ extern Stats stats;
 // and exit.
 // ---------------------------------------------------------------------------
 enum LoadSection : uint8_t {
-  LOAD_INPUT      = 0,  // loopTick (watchdog kick), serviceDisconnects, USB (and TCP) receive and parse
+  LOAD_INPUT      = 0,  // loopTick (watchdog kick), USB receive and parse
   LOAD_COMMANDS   = 1,  // processCommand
   LOAD_DISPLAY    = 2,  // serviceDisplay: SD frame reads + SPI frame transfers
   LOAD_BACKGROUND = 3,  // telemetry, download / upload / archive steps, late boot blank
@@ -301,8 +302,7 @@ constexpr uint32_t watchdog_longop_ms  = 30000;  // finite window for SD format 
 // counter tick rate and program the real 2 s timeout from it.
 void watchdogBegin();
 // Refresh. Called by loopTick(); ALSO call from any bounded spin that runs in
-// main-loop context for longer than the timeout (sendRaw, drainBulkData, the
-// synchronous 0xE0 upload loop). Honours the starve test flag itself. Never
+// main-loop context for longer than the timeout. Honours the starve test flag itself. Never
 // call from an ISR — an ISR that keeps kicking would defeat the point.
 void watchdogKick();
 // Runtime enable/disable (SET_TELEMETRY bit4+bit6). Returns false if the

@@ -1,0 +1,122 @@
+=== REF on tg2 22:36:25
+-> bench-10-10-v2/logs/range-ref_20261220.csv
+panel 3: page 0 flags 0x09 mode 1 table (7700, 9900, 16100, 11300); page 1 (9, (2567, 3300, 5367, 3767), None); counters [(0, 0, 0, 0)]; steps ['REF']; image tg2
+REF   0x31 lvl 15 last byte 255 AD3    off  VIS     0.92932  net  31746  gain 32 x 1068 ms, 48.5 % FS  ch 0.8149 0.5788 0.7824 0.5796  [B15: 0x31 BCM]
+REF   0x35 lvl 15 last byte 255 AD3    off  VIS     0.92129   0.991369 B15  net  31472  gain 32 x 1068 ms, 48.0 % FS  ch 0.7832 0.5697 0.7868 0.583  [C15: 0x35 513 660 1073 753]
+REF   0x35 lvl  1 last byte 255 AD3    off  VIS    0.062047   0.066766 B15  net  22609  gain 128 x 2847 ms, 34.5 % FS  ch 0.05288 0.0384 0.05318 0.03929  [C1]
+     REF C15 / B15 = 0.99137; C1 x 15 / C15 = 1.0102
+     REF counters, all 20 panels: unchanged
+RG16 counters over the run, all panels: unchanged
+display stopped; Triggered table as at the start; AD3 off; default dim table and mode 1 (tg2)
+=== RG0 upload and flash 22:37:27
+image 144440 bytes CRC 0xF83CB649, file 144472 bytes
+status 0 file CRC 0x6C59CAF5 OK
+magic b'G6PANFW\x00' name b'v05-range' image CRC 0xF83CB649 size 144440
+--- RG0 first flash attempt 1 22:37:28
+status 0 after 5.0 s: panel 3 flashed via OTA (144440 bytes) in 5.0 s (stream 680 + verify 52 + commit 2024 + boot 2258 ms, 565 pages)
+status 0 after 0.1 s: panel 3 running-app CRC=0xF83CB649 expected=0xF83CB649 -> MATCH (this firmware is installed)
+--- RG0 repeat 1 22:37:49
+status 0 after 3.5 s: panel 3 flashed via OTA (144440 bytes) in 3.5 s (stream 680 + verify 56 + commit 2013 + boot 753 ms, 565 pages)
+status 0 after 0.1 s: panel 3 running-app CRC=0xF83CB649 expected=0xF83CB649 -> MATCH (this firmware is installed)
+--- RG0 repeat 2 22:38:09
+status 0 after 3.5 s: panel 3 flashed via OTA (144440 bytes) in 3.5 s (stream 680 + verify 59 + commit 2022 + boot 754 ms, 565 pages)
+status 0 after 0.1 s: panel 3 running-app CRC=0xF83CB649 expected=0xF83CB649 -> MATCH (this firmware is installed)
+--- RG0 repeat 3 22:38:28
+status 0 after 3.5 s: panel 3 flashed via OTA (144440 bytes) in 3.5 s (stream 680 + verify 59 + commit 2025 + boot 754 ms, 565 pages)
+status 0 after 0.1 s: panel 3 running-app CRC=0xF83CB649 expected=0xF83CB649 -> MATCH (this firmware is installed)
+--- RG0 repeat 4 22:38:48
+status 0 after 3.5 s: panel 3 flashed via OTA (144440 bytes) in 3.4 s (stream 680 + verify 58 + commit 2002 + boot 754 ms, 565 pages)
+status 0 after 0.1 s: panel 3 running-app CRC=0xF83CB649 expected=0xF83CB649 -> MATCH (this firmware is installed)
+--- RG0 repeat 5 22:39:07
+status 0 after 3.5 s: panel 3 flashed via OTA (144440 bytes) in 3.5 s (stream 680 + verify 56 + commit 2022 + boot 754 ms, 565 pages)
+status 0 after 0.1 s: panel 3 running-app CRC=0xF83CB649 expected=0xF83CB649 -> MATCH (this firmware is installed)
+=== tests 22:39:12
+-> bench-10-10-v2/logs/range-panel3_20261220.csv
+panel 3: page 0 flags 0x09 mode 1 table (7700, 9900, 16100, 11300); page 1 (9, (2567, 3300, 5367, 3767), None); counters [(0, 0, 0, 0)]; steps ['RG1', 'RG2', 'RG3', 'RG4', 'RG5', 'RG8', 'RG9', 'RG11', 'RG12']; image range
+RG1   page 0: status 0 format 1 flags 0x09 bytes 01 14 1e ac 26 e4 3e 24 2c ff 00 00 00 00 00 00 00 00
+RG1   page 1: status 0 format 2 flags 0x09 bytes 00 07 0a e4 0c f7 14 b7 0e ff 00 00 00 00 00 00 00 00
+RG1   page 2: status 0 format 3 flags 0x01 bytes b3 ea 0a 71 1f 24 7d d4 00 00 00 00 00 00 00 00 90 57
+     RG1 counters, all 20 panels: unchanged
+RG2   0x31 lvl 15 last byte   0 AD3    off  VIS     0.92604   0.996472 B15  x1.0051 of expected  net  31634  gain 32 x 1068 ms, 48.3 % FS  ch 0.7873 0.5721 0.7915 0.5853
+     RG2 range 0 / range 0 x 1: VIS 1.0000; channels 1.0000 1.0000 1.0000 1.0000
+RG2   0x31 lvl 15 last byte   1 AD3    off  VIS     0.46008   0.495075 B15  x0.9988 of expected  net  15717  gain 32 x 1068 ms, 24.0 % FS  ch 0.3883 0.2839 0.3937 0.2908
+     RG2 range 1 / range 0 x 2: VIS 0.9937; channels 0.9865 0.9924 0.9949 0.9937
+RG2   0x31 lvl 15 last byte   2 AD3    off  VIS     0.23525   0.253145 B15  x1.0214 of expected  net   8036  gain 32 x 1068 ms, 12.3 % FS  ch 0.2003 0.1463 0.1998 0.1489
+     RG2 range 2 / range 0 x 4: VIS 1.0162; channels 1.0177 1.0226 1.0097 1.0177
+RG2   0x31 lvl 15 last byte   3 AD3    off  VIS     0.11992   0.129040 B15  x1.0413 of expected  net  10924  gain 32 x 2847 ms, 16.7 % FS  ch 0.101 0.07413 0.1023 0.07532
+     RG2 range 3 / range 0 x 8: VIS 1.0360; channels 1.0259 1.0367 1.0342 1.0294
+RG2   0x31 lvl 15 last byte   4 AD3    off  VIS    0.058186   0.062611 B15  x1.0105 of expected  net  21202  gain 128 x 2847 ms, 32.4 % FS  ch 0.04433 0.03626 0.05101 0.03693
+     RG2 range 4 / range 0 x 16: VIS 1.0053; channels 0.9009 1.0140 1.0312 1.0095
+     RG2 counters, all 20 panels: unchanged
+RG3   0x31 lvl  8 last byte   4 AD3    off  VIS    0.031242   0.033618 B15  x1.0068 of expected  net  11384  gain 128 x 2847 ms, 17.4 % FS  ch 0.024 0.01945 0.02731 0.01974
+RG3   0x31 lvl  4 last byte   4 AD3    off  VIS    0.015684   0.016877 B15  x1.0108 of expected  net   5715  gain 128 x 2847 ms, 8.7 % FS  ch 0.0122 0.009765 0.01367 0.009852
+RG3   0x31 lvl  2 last byte   4 AD3    off  VIS   0.0078599   0.008458 B15  x1.0131 of expected  net   2864  gain 128 x 2847 ms, 4.4 % FS  ch 0.006235 0.004901 0.006806 0.004899
+RG3   0x31 lvl  1 last byte   4 AD3    off  VIS   0.0039373   0.004237 B15  x1.0150 of expected  net   1435  gain 128 x 2847 ms, 2.2 % FS  ch 0.003233 0.002462 0.003373 0.002421
+RG3   0x31 lvl  8 last byte   0 AD3    off  VIS     0.49486   0.532500 B15  x1.0020 of expected  net  45079  gain 32 x 2847 ms, 68.8 % FS  ch 0.4208 0.3054 0.4229 0.3124
+RG3   0x31 lvl  4 last byte   0 AD3    off  VIS     0.24788   0.266730 B15  x1.0038 of expected  net  22580  gain 32 x 2847 ms, 34.5 % FS  ch 0.2109 0.1529 0.2117 0.1563
+RG3   0x31 lvl  2 last byte   0 AD3    off  VIS     0.12427   0.133722 B15  x1.0065 of expected  net  11320  gain 32 x 2847 ms, 17.3 % FS  ch 0.1058 0.07651 0.1062 0.07822
+RG3   0x31 lvl  1 last byte   0 AD3    off  VIS     0.06243   0.067179 B15  x1.0112 of expected  net  22748  gain 128 x 2847 ms, 34.7 % FS  ch 0.05354 0.03858 0.05347 0.03941
+RG3   0x31 lvl  8 last byte   2 AD3    off  VIS     0.12623   0.135828 B15  x1.0061 of expected  net  11499  gain 32 x 2847 ms, 17.5 % FS  ch 0.1075 0.07823 0.1074 0.07957
+RG3   0x31 lvl  4 last byte   2 AD3    off  VIS    0.063396   0.068218 B15  x1.0106 of expected  net  23100  gain 128 x 2847 ms, 35.3 % FS  ch 0.0543 0.03948 0.05402 0.04014
+RG3   0x31 lvl  2 last byte   2 AD3    off  VIS    0.031733   0.034147 B15  x1.0117 of expected  net  11563  gain 128 x 2847 ms, 17.6 % FS  ch 0.02722 0.01974 0.02703 0.02004
+RG3   0x31 lvl  1 last byte   2 AD3    off  VIS    0.015864   0.017071 B15  x1.0115 of expected  net   5781  gain 128 x 2847 ms, 8.8 % FS  ch 0.01365 0.009861 0.0135 0.009998
+     RG3 counters, all 20 panels: unchanged
+RG4   0x31 lvl 15 last byte   5 AD3    off  VIS           0   0.000000 B15  net      0  gain 128 x 2847 ms, 0.0 % FS  ch 0 0 0 -2.744e-06  [expect dark]
+RG4   0x31 lvl 15 last byte  16 AD3    off  VIS           0   0.000000 B15  net      0  gain 128 x 2847 ms, 0.0 % FS  ch 0 0 0 -2.744e-06  [expect dark]
+RG4   0x31 lvl 15 last byte 128 AD3    off  VIS           0   0.000000 B15  net      0  gain 128 x 2847 ms, 0.0 % FS  ch 0 0 0 -2.744e-06  [expect dark]
+RG4   0x31 lvl 15 last byte 255 AD3    off  VIS           0   0.000000 B15  net      0  gain 128 x 2847 ms, 0.0 % FS  ch 0 0 0 -2.744e-06  [expect dark]
+     RG4 counters, all 20 panels: unchanged
+RG5   0x30 One-shot 200 Hz, same frame 200 /s, range 0 level 15: 3616 frames in 18.08 s = 200 /s (244 late)  VIS 0.18546 (0.18551, 0.18541)  x1.0014 of expected  net 16890  25.8 % FS
+RG5   0x30 One-shot 200 Hz, same frame 200 /s, range 0 level 1: 3616 frames in 18.08 s = 200 /s (2 late)  VIS 0.012529 (0.012524, 0.012535)  x1.0035 of expected  net 4567  7.0 % FS
+RG5   0x30 One-shot 200 Hz, same frame 200 /s, range 2 level 15: 3616 frames in 18.08 s = 200 /s (2 late)  VIS 0.04768 (0.047675, 0.047685)  x1.0134 of expected  net 17375  26.5 % FS
+RG5   0x30 One-shot 200 Hz, same frame 200 /s, range 2 level 1: 3616 frames in 18.08 s = 200 /s (2 late)  VIS 0.0031716 (0.0031689, 0.0031743)  x0.9996 of expected  net 1157  1.8 % FS
+RG5   0x30 One-shot 200 Hz, same frame 200 /s, range 4 level 15: 3616 frames in 18.08 s = 200 /s (1 late)  VIS 0.011666 (0.011661, 0.011672)  x1.0025 of expected  net 4253  6.5 % FS
+RG5   0x30 One-shot 200 Hz, same frame 200 /s, range 4 level 1: 3616 frames in 18.08 s = 200 /s (3 late)  VIS 0.00078947 (0.00078947, 0.00078947)  x1.0026 of expected  net 288  0.4 % FS
+RG5   0x30 One-shot 400 Hz, same frame 400 /s, range 0 level 15: 2962 frames in 7.41 s = 400 /s (2 late)  VIS 0.37101 (0.37112, 0.37089)  x1.0016 of expected  net 12670  19.3 % FS
+RG5   0x30 One-shot 400 Hz, same frame 400 /s, range 0 level 1: 7232 frames in 18.08 s = 400 /s (9 late)  VIS 0.025046 (0.025049, 0.025043)  x1.0029 of expected  net 9125  13.9 % FS
+RG5   0x30 One-shot 400 Hz, same frame 400 /s, range 2 level 15: 7232 frames in 18.08 s = 400 /s (23 late)  VIS 0.094295 (0.094315, 0.094275)  x1.0021 of expected  net 8588  13.1 % FS
+RG5   0x30 One-shot 400 Hz, same frame 400 /s, range 2 level 1: 7233 frames in 18.08 s = 400 /s (8 late)  VIS 0.0063423 (0.0063423, 0.0063423)  x0.9995 of expected  net 2311  3.5 % FS
+RG5   0x30 One-shot 400 Hz, same frame 400 /s, range 4 level 15: 7232 frames in 18.08 s = 400 /s (22 late)  VIS 0.023318 (0.023325, 0.023312)  x1.0019 of expected  net 8494  13.0 % FS
+RG5   0x30 One-shot 400 Hz, same frame 400 /s, range 4 level 1: 7232 frames in 18.08 s = 400 /s (12 late)  VIS 0.0015799 (0.0015799, 0.0015799)  x1.0031 of expected  net 576  0.9 % FS
+     RG5 counters, all 20 panels: unchanged
+RG8   0x32 lvl 15 last byte   0 AD3   8000  VIS     0.11659   0.125458 B15  net  42483  gain 128 x 2847 ms, 64.8 % FS  ch 0.0904 0.07067 0.1037 0.07715  [Triggered, derived table]
+     RG8 range 0 / range 0 x 1: VIS 1.0000; channels 1.0000 1.0000 1.0000 1.0000
+RG8   0x32 lvl  1 last byte   0 AD3   8000  VIS   0.0077794   0.008371 B15  x1.0009 of expected  net   2835  gain 128 x 2847 ms, 4.3 % FS  ch 0.006021 0.004701 0.00691 0.005127  [level 1]
+RG8   0x32 lvl 15 last byte   1 AD3   8000  VIS    0.058537   0.062989 B15  net  21330  gain 128 x 2847 ms, 32.6 % FS  ch 0.04564 0.03477 0.0524 0.03897  [Triggered, derived table]
+     RG8 range 1 / range 0 x 2: VIS 1.0042; channels 1.0098 0.9840 1.0109 1.0104
+RG8   0x32 lvl 15 last byte   2 AD3   8000  VIS    0.028907   0.031105 B15  net  10533  gain 128 x 2847 ms, 16.1 % FS  ch 0.02238 0.0173 0.02572 0.01928  [Triggered, derived table]
+     RG8 range 2 / range 0 x 4: VIS 0.9917; channels 0.9904 0.9795 0.9925 0.9996
+RG8   0x32 lvl 15 last byte   3 AD3   8000  VIS    0.013112   0.014109 B15  net   4778  gain 128 x 2847 ms, 7.3 % FS  ch 0.009663 0.007684 0.01189 0.008425  [Triggered, derived table]
+     RG8 range 3 / range 0 x 8: VIS 0.8997; channels 0.8551 0.8699 0.9172 0.8737
+RG8   0x32 lvl 15 last byte   4 AD3   8000  VIS   0.0084765   0.009121 B15  net   3089  gain 128 x 2847 ms, 4.7 % FS  ch 0.005835 0.005382 0.007413 0.006298  [Triggered, derived table]
+     RG8 range 4 / range 0 x 16: VIS 1.1633; channels 1.0326 1.2185 1.1441 1.3063
+RG8   0x32 lvl  1 last byte   4 AD3   8000  VIS  0.00054156   0.000583 B15  x0.9583 of expected  net    197  gain 128 x 2847 ms, 0.3 % FS  ch 0.0003705 0.0003513 0.0004693 0.0003979  [level 1]
+     RG8 counters, all 20 panels: unchanged
+RG9   0x32 lvl 15 last byte   0 AD3   8000  VIS     0.11656   0.125425 B15  net  42472  gain 128 x 2847 ms, 64.8 % FS  ch 0.0904 0.07065 0.1036 0.07715  [Triggered, derived table]
+     RG9 8000 Hz: 1.0000 of the 8 kHz value x 1
+RG9   0x32 lvl 15 last byte   0 AD3  16000  VIS     0.22656   0.243791 B15  net  20638  gain 32 x 2847 ms, 31.5 % FS  ch 0.175 0.1367 0.2007 0.1493  [Triggered, derived table]
+     RG9 16000 Hz: 0.9719 of the 8 kHz value x 2
+RG9   0x32 lvl 15 last byte   0 AD3  32000  VIS     0.44523   0.479100 B15  net  40559  gain 32 x 2847 ms, 61.9 % FS  ch 0.3444 0.2693 0.3938 0.2944  [Triggered, derived table]
+     RG9 32000 Hz: 0.9550 of the 8 kHz value x 4
+     RG9 counters, all 20 panels: unchanged
+RG11  0x33 lvl 15 last byte   0 AD3   high  VIS     0.91933   0.989258 B15  x0.9928 of expected  net  31405  gain 32 x 1068 ms, 47.9 % FS  ch 0.7839 0.5714 0.7812 0.5857  [gate HIGH]
+RG11  0x33 lvl 15 last byte   1 AD3   high  VIS     0.45727   0.492051 B15  x0.9939 of expected  net  15621  gain 32 x 1068 ms, 23.8 % FS  ch 0.387 0.2838 0.3895 0.2911  [gate HIGH]
+RG11  0x33 lvl 15 last byte   2 AD3   high  VIS     0.23411   0.251916 B15  x0.9951 of expected  net   7997  gain 32 x 1068 ms, 12.2 % FS  ch 0.2 0.1462 0.1978 0.1492  [gate HIGH]
+RG11  0x33 lvl 15 last byte   3 AD3   high  VIS     0.11947   0.128560 B15  x0.9963 of expected  net  10883  gain 32 x 2847 ms, 16.6 % FS  ch 0.101 0.07418 0.1015 0.07542  [gate HIGH]
+RG11  0x33 lvl 15 last byte   4 AD3   high  VIS    0.057947   0.062354 B15  x0.9959 of expected  net  21115  gain 128 x 2847 ms, 32.2 % FS  ch 0.04419 0.03628 0.05064 0.03699  [gate HIGH]
+RG11  0x33 lvl 15 last byte   0 AD3    low  VIS           0   0.000000 B15  net      0  gain 128 x 2847 ms, 0.0 % FS  ch 0 0 -2.744e-06 -2.744e-06  [gate LOW, expect dark]
+RG11  0x33 lvl 15 last byte   2 AD3    500  VIS     0.11864   0.127667 B15  x1.0086 of expected  net  43231  gain 128 x 2847 ms, 66.0 % FS  ch 0.1018 0.07448 0.1013 0.07625  [gate 500 Hz]
+     RG11 counters, all 20 panels: unchanged
+RG12s 0x31 lvl 15 last byte   0 AD3    off  VIS     0.46765   0.503225 B15  net  42601  gain 32 x 2847 ms, 65.0 % FS  ch 0.4016 0.289 0.4004 0.2972  [still pattern 0]
+RG12s 0x31 lvl 15 last byte   0 AD3    off  VIS     0.47326   0.509257 B15  net  43112  gain 32 x 2847 ms, 65.8 % FS  ch 0.4054 0.2945 0.3991 0.2992  [still pattern 1]
+RG12  0x31 Persistent, two patterns in turn 200 /s, range 0: 1482 frames in 7.41 s = 200 /s (0 late)  VIS 0.46009 (0.46022, 0.45995)  x0.9780 of expected  net 15712  24.0 % FS
+RG12  0x31 Persistent, two patterns in turn 400 /s, range 0: 2962 frames in 7.41 s = 400 /s (4 late)  VIS 0.45106 (0.44984, 0.45227)  x0.9588 of expected  net 15450  23.6 % FS
+     RG12 counters, all 20 panels: unchanged
+RG16 counters over the run, all panels: unchanged
+display stopped; Triggered table as at the start; AD3 off; no 0xDD sent
+range exit 0
+=== SD back to v05-dim60-tg2 23:02:34
+image 146896 bytes CRC 0xB5C0EF67, file 146928 bytes
+status 0 file CRC 0x89F8B887 OK
+magic b'G6PANFW\x00' name b'v05-dim60-tg2' image CRC 0xB5C0EF67 size 146896
+=== done 23:02:35

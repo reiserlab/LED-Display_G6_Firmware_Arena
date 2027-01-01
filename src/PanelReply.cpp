@@ -27,6 +27,7 @@ DMAMEM uint8_t rx_[kBuses][kRxBytes] __attribute__((aligned(32)));
 bool       enabled_ = true;
 Expected   exp_[kPanels];    // what each panel must answer in its next transaction
 Expected   pend_[kPanels];   // ...and after the frame that is going out now
+Expected   stage_[kPanels];  // ...and after the frame that waits to go out (stageFrame / takeStaged)
 Totals     totals_;
 PanelStats stats_[kPanels];
 LastBad    last_bad_;
@@ -275,10 +276,28 @@ void clearCounters() {
   }
 }
 
+namespace {
+void computeExpected(Expected *dst, const uint8_t *blocks, uint8_t panels, uint16_t block_byte_count);
+}
+
 void expectFrame(const uint8_t *blocks, uint8_t panels, uint16_t block_byte_count) {
+  computeExpected(pend_, blocks, panels, block_byte_count);
+}
+
+void stageFrame(const uint8_t *blocks, uint8_t panels, uint16_t block_byte_count) {
+  computeExpected(stage_, blocks, panels, block_byte_count);
+}
+
+void takeStaged(uint8_t panels) {
+  if (panels > kPanels) panels = kPanels;
+  memcpy(pend_, stage_, (size_t)panels * sizeof(Expected));
+}
+
+namespace {
+void computeExpected(Expected *dst, const uint8_t *blocks, uint8_t panels, uint16_t block_byte_count) {
   if (panels > kPanels) panels = kPanels;
   const uint8_t kind = (block_byte_count == G6::block_byte_count_psram ||
-                        block_byte_count == G6::block_byte_count_psram_duty) ? KIND_PSRAM : KIND_PIXELS;
+                        block_byte_count == G6::block_byte_count_psram_range) ? KIND_PSRAM : KIND_PIXELS;
   for (uint8_t i = 0; i < panels; ++i, blocks += block_byte_count) {
     // The panel computes its check byte with the header's parity bit cleared.
     const uint8_t version = (uint8_t)(blocks[0] & 0x7F);
@@ -287,9 +306,10 @@ void expectFrame(const uint8_t *blocks, uint8_t panels, uint16_t block_byte_coun
     const uint8_t cmd = blocks[1];
     const unsigned ones = (unsigned)__builtin_popcount(version) + (unsigned)__builtin_popcount(cmd) +
                           (unsigned)__builtin_popcount(crc);
-    pend_[i] = { (uint8_t)(version | ((ones & 1u) << 7)), cmd, crc, kind };
+    dst[i] = { (uint8_t)(version | ((ones & 1u) << 7)), cmd, crc, kind };
   }
 }
+}  // namespace
 
 void check(uint8_t panel, const uint8_t *rx, uint16_t rx_len) {
   if (panel >= kPanels) return;

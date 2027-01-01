@@ -9,23 +9,17 @@
 // read in DEBUG_SERIAL builds.
 extern volatile bool g_dbg_on;
 
-// Define DEBUG_SERIAL to enable Serial.printf diagnostics. When undefined, all
+// Define DEBUG_SERIAL to enable the DBG_PRINTF diagnostics. When undefined, all
 // debug prints and their formatting are compiled out.
 //
-// Diagnostics share the single USB-CDC pipe with command responses, so each
-// line is prefixed with AC::constants::diag_line_sentinel (a byte larger than
-// any response length byte) — letting a host demux diagnostics from [length,
-// status, ...] response frames and never desync. The line is emitted only when
-// g_dbg_on is set AND the USB TX buffer has room for a whole line, so a slow or
-// absent reader can never block the control loop (drops the line instead).
+// Each print is one frame of the host link with request number 0
+// (FrameLink.h, kKindDebugText), so it cannot be mixed up with a reply. It is
+// sent only when g_dbg_on is set AND the USB buffers have room for all of it: a
+// slow or absent reader can never block the control loop, the line is dropped.
+// A newline at the end is not sent; text over debug_text_byte_count_max is cut.
 #ifdef DEBUG_SERIAL
-  #define DBG_PRINTF(...) do { \
-      if (g_dbg_on && \
-          Serial.availableForWrite() >= AC::constants::diag_line_byte_count_max) { \
-        Serial.write(AC::constants::diag_line_sentinel); \
-        Serial.printf("[%lu] ", millis()); \
-        Serial.printf(__VA_ARGS__); \
-      } } while (0)
+  void debugPrintf(const char *format, ...) __attribute__((format(printf, 1, 2)));  // BootDiag.h
+  #define DBG_PRINTF(...) do { if (g_dbg_on) debugPrintf(__VA_ARGS__); } while (0)
 #else
   #define DBG_PRINTF(...) ((void)0)
 #endif
@@ -44,26 +38,42 @@ constexpr uint8_t panel_pixel_count_per_col = 20;
 constexpr uint16_t panel_pixel_count
     = (uint16_t)panel_pixel_count_per_row * panel_pixel_count_per_col;  // 400
 
+// Board id: the board this firmware was BUILT for (the -DARENA_HW_* flag, and
+// -DARENA_10_10_V2), reported in GET_OPERATING_MODE (0x1E) byte 15. It is not
+// read from the hardware: a build flashed on the wrong board reports the
+// build's board. 0 is never sent (a host shows "board not reported"). Values
+// are wire protocol: add new boards at the end, never renumber.
+constexpr uint8_t board_id_10_10    = 1;   // arena_10-10 v1.1.7
+constexpr uint8_t board_id_10_10_v2 = 2;   // arena_10-10 v2 (USB-C power input, Qwiic jack)
+constexpr uint8_t board_id_10_14    = 3;   // arena_10-14
+constexpr uint8_t board_id_12_18    = 4;   // arena_12-18
+constexpr uint8_t board_id_2_10     = 5;   // G6_2x10: arena_10-10 board with 2 rows populated
+
 #if defined(ARENA_HW_10_10)
 constexpr uint8_t panel_count_per_frame_row = 4;   // G6_4x10 arena (arena_10-10)
 constexpr uint8_t panel_count_per_frame_col = 10;
 #ifdef ARENA_10_10_V2
 constexpr bool    qwiic_present = true;            // arena_10-10 v2: Qwiic/STEMMA QT jack on Wire1 (D16/D17), as on the 10-14
+constexpr uint8_t board_id = board_id_10_10_v2;
 #else
 constexpr bool    qwiic_present = false;           // no Qwiic/STEMMA QT jack on arena_10-10 v1.1.7
+constexpr uint8_t board_id = board_id_10_10;
 #endif
 #elif defined(ARENA_HW_10_14)
 constexpr uint8_t panel_count_per_frame_row = 4;   // G6_4x10 arena (arena_10-14)
 constexpr uint8_t panel_count_per_frame_col = 10;
 constexpr bool    qwiic_present = true;            // J2 Qwiic/STEMMA QT jack (arena_10-14), same pins as arena_12-18
+constexpr uint8_t board_id = board_id_10_14;
 #elif defined(ARENA_HW_12_18)
 constexpr uint8_t panel_count_per_frame_row = 4;   // G6_4x12 arena (arena_12-18)
 constexpr uint8_t panel_count_per_frame_col = 12;
 constexpr bool    qwiic_present = true;            // J2 Qwiic/STEMMA QT jack (arena_12-18 v1.0)
+constexpr uint8_t board_id = board_id_12_18;
 #elif defined(ARENA_HW_2_10)
 constexpr uint8_t panel_count_per_frame_row = 2;   // G6_2x10 arena — the CSHL course controllers
 constexpr uint8_t panel_count_per_frame_col = 10;
 constexpr bool    qwiic_present = false;           // no Qwiic/STEMMA QT jack on the 2x10 board
+constexpr uint8_t board_id = board_id_2_10;
 #else
 #error "Define ARENA_HW_10_10, ARENA_HW_10_14, ARENA_HW_12_18 or ARENA_HW_2_10 in build_flags (see platformio.ini)"
 #endif
@@ -71,7 +81,7 @@ constexpr bool    qwiic_present = false;           // no Qwiic/STEMMA QT jack on
 constexpr uint8_t panel_count_per_frame
     = panel_count_per_frame_row * panel_count_per_frame_col;
 
-// G6 v1 panel-block sizes (header + cmd + pixel data + duty_cycle).
+// G6 v1 panel-block sizes (header + cmd + pixel data + range byte).
 constexpr uint16_t panel_block_byte_count_gs2  = 53;
 constexpr uint16_t panel_block_byte_count_gs16 = 203;
 
@@ -201,31 +211,47 @@ constexpr uint32_t refresh_rate_gs2_default  = 1200;
 #endif
 
 // -----------------------------------------------------------------------------
-// Ethernet / TCP framing.
+// The metronome (src/Metronome.h): the one timer of the non-blocking builds.
+// Frames, panel sends and analog conversions all happen on its ticks. The
+// rate is this ONE build constant, 8 kHz, and this is the only place it is
+// set (fixed 2026-12-21; a 12 kHz build was tried on the bench and dropped:
+// 40 panels do not fit at 400 frames/s). It must be a whole number of ticks
+// per millisecond (checked in Metronome.h).
+// -----------------------------------------------------------------------------
+#ifdef METRONOME_HZ
+#error "-DMETRONOME_HZ is no longer read: the metronome rate is fixed (metronome_hz below)"
+#endif
+constexpr uint32_t metronome_hz = 8000;
+// Reply records of the mode and metronome commands (commands.h 0x1E, 0x95, 0x97).
+// Version 2 (2026-12-21): the two-mode table. In version 1, which was never
+// flashed on a controller, mode 1 was Dim and 2P imaging was 3: a host must
+// not read a version 1 record with the version 2 table.
+constexpr uint8_t  operating_mode_reply_version    = 2;
+constexpr uint8_t  operating_mode_reply_byte_count = 16;
+constexpr uint8_t  metronome_reply_version         = 1;
+constexpr uint8_t  metronome_reply_byte_count      = 52;
+constexpr uint8_t  analog_samples_reply_version    = 1;
+constexpr uint8_t  analog_samples_header_byte_count = 11;
+constexpr uint8_t  analog_sample_byte_count        = 7;
+constexpr uint8_t  analog_samples_max_per_reply    = 26;   // 11 + 26 x 7 = 193 bytes, under the 255-byte reply
+
+// -----------------------------------------------------------------------------
+// Host link (FrameLink.h): the largest N of each kind of frame. N counts the
+// opcode and what follows it, without the check sum.
 // -----------------------------------------------------------------------------
 
-constexpr uint16_t ethernet_server_port = 62222;
+constexpr uint16_t upload_chunk_byte_count_max = 4096;   // file bytes in one UPLOAD_CHUNK (0x89) and in one block read (0x8C)
+constexpr uint16_t command_byte_count_max       = 1 + frame_buf_byte_count_max;   // a 16-level stream frame of all panels
+constexpr uint8_t  short_command_byte_count_max = 255;   // every command but STREAM_FRAME and UPLOAD_CHUNK: what the length byte of the handlers' form holds (an Analog Out table of 124 points, an I2C write of 251 bytes)
+constexpr uint16_t reply_payload_byte_count_max = 12 + upload_chunk_byte_count_max;   // behind the status byte: a full block read
+static_assert(1 + 4 + upload_chunk_byte_count_max <= command_byte_count_max, "an upload chunk must fit the receive buffer");
 
-// G6 stream header = [0x32, len_lo, len_hi]; no analog_x / analog_y bytes
-// (per g6_03-controller.md § Stream-Frame for G6).
-constexpr uint8_t stream_header_byte_count = 3;
-
-// First byte of a binary command is the "remaining length"; the max legal value
-// for a length byte is 0x31 (50 trailing bytes — comfortably above any G6
-// non-stream command). 0x32 is the stream-command discriminator.
-constexpr uint8_t first_command_byte_max_value_binary = 0x32;
-
+// Every reply but the block read's stays below this: 3 + payload. The number
+// is the reply buffer of the link before 2026-12-31; the record sizes and page
+// lengths that hosts know come from it.
 constexpr uint16_t byte_count_per_response_max = 200;
 
-// DEBUG_SERIAL diagnostic line framing (firmware->host on the USB-CDC pipe).
-// Each diagnostic line is prefixed with diag_line_sentinel; because it exceeds
-// the largest possible response length byte (byte_count_per_response_max), a
-// host can split sentinel-prefixed diagnostic text from [length, status, ...]
-// response frames unambiguously. diag_line_byte_count_max bounds one line
-// (sentinel + "[millis] " + body + newline); DBG_PRINTF only writes when the
-// USB TX buffer has at least this much room.
-constexpr uint8_t diag_line_sentinel        = 0xFF;
-constexpr int     diag_line_byte_count_max  = 110;
+constexpr int debug_text_byte_count_max = 160;   // DBG_PRINTF: longest text of one frame
 
 // -----------------------------------------------------------------------------
 // Controller identity — get-controller-info (0xC2).
@@ -261,8 +287,8 @@ constexpr uint8_t feature_bit_qwiic_i2c       = 1;  // 0xB0/0xB1, only on builds
 constexpr uint8_t feature_bit_ai_sampler      = 2;  // 0x90/0x91 background analog-in sampling + logging (AinSampler.h)
 constexpr uint8_t feature_bit_panel_reply_check = 3;  // 0xD4/0xD5 panel reply check (PanelReply.h)
 constexpr uint8_t feature_bit_mode4_input     = 4;  // trial-params param[12]: Mode 4 loop input (Analog In 1, or 1 minus 2)
-constexpr uint8_t feature_bit_psram_duty      = 5;  // 0x3A takes [index u16, duty u8] (issue #40). Without this bit
-                                                    // the firmware accepts the same 3 bytes and IGNORES the duty.
+constexpr uint8_t feature_bit_psram_range     = 5;  // 0x3A takes [index u16, range u8] (issue #40). Without this bit
+                                                    // the firmware accepts the same 3 bytes and IGNORES the last one.
 constexpr uint8_t feature_bit_panel_diag      = 6;  // 0xD6 panel diagnostics query (one panel)
 constexpr uint8_t feature_bit_ai_cal_short_span = 7;  // 0xA6 commit takes a method byte: Analog Out loopback
                                                       // calibration over a short span (ai_cal_method_*)
@@ -272,22 +298,66 @@ constexpr uint8_t feature_bit_dio34_pwm       = 9;  // 0x92/0x93 PWM on Digital 
                                                     // whether THIS board has the ports
 constexpr uint8_t feature_bit_panel_bank_windows = 10;  // 0xDC/0xDD read and set the panels' bank-window table
                                                         // (panel firmware with commands 0x05/0x06)
+constexpr uint8_t feature_bit_panel_identity  = 11;  // 0xDE panel identity sweep (0xD0 action 2), 0xDC pages 1 and 2,
+                                                     // 0xDF Triggered table, 0xD9 panel label (panel commands 0x06 pages, 0x07, 0x08)
 constexpr uint8_t feature_bit_boot_scan_flag  = 12;  // 0xD0/0xD1 flags bit 0x20 reports the pending boot panel scan
-                                                    // (bit 11 is the panel identity sweep, on its own branch)
 constexpr uint8_t feature_bit_pattern_block_read = 13;  // 0x8C reads a pattern file, or a manifest file (idx 0xFF00, 0xFF01), in small framed blocks
+constexpr uint8_t feature_bit_range_byte      = 14;  // the last byte of every display command is a brightness range 0..G6::range_max
+                                                     // (G6PanelProtocol.h), never a duty: 0xFF takes an optional range, 0x08 param[11]
+                                                     // is 0 = stored / 1..7 = range 0..6, 0x88 has a flags byte, 0x32 and 0x3A refuse a
+                                                     // larger byte, 0xDF takes a trigger-edge flags byte, 0x30 turns every output off
+constexpr uint8_t feature_bit_modes_metronome = 15;  // operating modes 0x1D/0x1E (OperatingMode.h), metronome counters
+                                                     // 0x94/0x95, 1 kHz samples 0x97 (Metronome.h): non-blocking builds
+constexpr uint8_t feature_bit_power_input     = 16;  // this build has the power input: 0x9A/0x9B (PowerInput.h)
+constexpr uint8_t feature_bit_larger_pattern  = 17;  // an SD pattern with the build's columns and MORE rows than the active rows is
+                                                     // played: rows 1..active are sent, the others skipped (PatternFit.h); 0x88 still
+                                                     // reports the file's rows; a refusal for the size names both sizes
+constexpr uint8_t feature_bit_led_scan        = 18;  // LED scan 0xDA/0xDB (LedScan.h): the supply current of every LED, one at a
+                                                     // time. Only builds for a board with the supply current monitor (arena_10-10
+                                                     // v2). Without this bit both opcodes are unknown commands
+constexpr uint8_t feature_bit_panel_raw       = 19;  // 0xD7: one raw message to one panel, with an optional read
+constexpr uint8_t feature_bit_framed_link     = 20;  // host link in frames with a check sum and a request number (FrameLink.h), files in
+                                                     // chunks (0x87-0x8D), link counters 0x9C. A host that can read this bit speaks it
+#ifdef PERF_ASYNC_FRAME
+constexpr bool modes_metronome_present = true;
+#else
+constexpr bool modes_metronome_present = false;
+#endif
+#if defined(ARENA_HW_10_10) && defined(ARENA_10_10_V2) && !defined(POWER_INPUT_OFF)
+constexpr bool power_input_present = true;
+#else
+constexpr bool power_input_present = false;
+#endif
+// The flag is named for its bench origin; it compiles in the raw panel message
+// and, on a board with the supply current monitor, the LED scan (LedScan.h).
+#ifdef BENCH_PANEL_RAW
+constexpr bool panel_raw_present = true;
+#else
+constexpr bool panel_raw_present = false;
+#endif
+constexpr bool led_scan_present = panel_raw_present && power_input_present;   // = LED_SCAN_ENABLED (LedScan.h),
+                                                                               // tied by static_asserts in CommandProcessor.cpp
 constexpr uint32_t controller_feature_bitmap = (1u << feature_bit_panel_inventory) |
                                                (qwiic_present ? (1u << feature_bit_qwiic_i2c) : 0u) |
                                                (1u << feature_bit_ai_sampler) |
                                                (1u << feature_bit_mode4_input) |
                                                (1u << feature_bit_panel_reply_check) |
-                                               (1u << feature_bit_psram_duty) |
+                                               (1u << feature_bit_psram_range) |
                                                (1u << feature_bit_panel_diag) |
                                                (1u << feature_bit_ai_cal_short_span) |
                                                (1u << feature_bit_panel_tail) |
                                                (1u << feature_bit_dio34_pwm) |
                                                (1u << feature_bit_panel_bank_windows) |
+                                               (1u << feature_bit_panel_identity) |
                                                (1u << feature_bit_boot_scan_flag) |
-                                               (1u << feature_bit_pattern_block_read);
+                                               (1u << feature_bit_pattern_block_read) |
+                                               (1u << feature_bit_range_byte) |
+                                               (modes_metronome_present ? (1u << feature_bit_modes_metronome) : 0u) |
+                                               (power_input_present ? (1u << feature_bit_power_input) : 0u) |
+                                               (1u << feature_bit_larger_pattern) |
+                                               (led_scan_present ? (1u << feature_bit_led_scan) : 0u) |
+                                               (panel_raw_present ? (1u << feature_bit_panel_raw) : 0u) |
+                                               (1u << feature_bit_framed_link);
 
 // -----------------------------------------------------------------------------
 // SD pattern backend — Modes 2/3/4 load .pat files from the built-in SD slot.
@@ -302,9 +372,13 @@ constexpr char     manifest_txt_path[]              = "/MANIFEST.txt";
 // Panel firmware image for SPI in-system programming (g6_03 § Panel firmware
 // update). A single image is held at a time; the trailing 32-byte footer is
 // {magic[8], version[16], image_crc32(u32 LE), image_size(u32 LE)}.
+constexpr char     upload_temp_path[]               = "/upload.tmp";   // an upload (0x87-0x8D) until its commit
+constexpr char     upload_same_path[]               = "/upload.same";  // + a digit: a second name of a file's data, after a rename cut short
+constexpr char     replaced_suffix[]                = ".upload-old";   // the file it replaces, beside it, during the commit
 constexpr char     firmware_dir[]                   = "/firmware";
 constexpr char     firmware_path[]                  = "/firmware/panel.bin";
 constexpr uint8_t  firmware_footer_byte_count       = 32;
+constexpr uint8_t  pattern_info_flag_old_file       = 0x01;  // GET_PATTERN_INFO flags: the stored range byte is above G6::range_max
 constexpr uint16_t pattern_max_count                = 256;   // listing capacity
 constexpr uint8_t  pattern_name_byte_count          = 64;    // incl. NUL
 constexpr uint8_t  pattern_header_byte_count        = 18;
@@ -357,6 +431,9 @@ constexpr uint8_t do2_dir_pin  = 34;  // DO2 U3 direction (D34, Teensy pad 26)
 //   arena_10-10    J27          J29                 J28      (v1.1.7 and v2r1)
 //   arena_10-14    J29          J30                 J31      (v1.0)
 // Code and docs name the BNCs by their silkscreen label, not the designator.
+// Analog Out level that Stop (0x30) sets: the ONE place that says what "off"
+// means for Analog Out. 0 V, decided 2026-12-21: no off level per rig.
+constexpr uint16_t stop_analog_out_mv   = 0;
 constexpr uint8_t  mcp4725_i2c_addr     = 0x60;   // "Analog Out" DAC on Wire (A0 strapped to GND)
 constexpr uint8_t  mcp4725_cmd_write_dac_eeprom = 0x60;  // C2:C0 = 011, PD1:PD0 = 00 (same value as the address, different meaning)
 constexpr uint32_t mcp4725_eeprom_write_timeout_ms = 100;  // datasheet: 25 ms typical, 50 ms maximum
@@ -429,6 +506,70 @@ constexpr uint16_t ain_over_range_guard_counts = 32;  // "at an end" = within th
 constexpr int      ai_cal_eeprom_addr         = 64;
 constexpr int      ai_cal_eeprom_addr_b       = 128;
 constexpr uint8_t  ai_cal_record_version      = 2;      // "AIC2": two driven points
+// The record's adc_bits byte. Bits 0 to 6: the raw scale the points were
+// taken at (12). Bit 7: the points of Analog In 2 were taken on ADC2. The
+// metronome builds sample Analog In 2 on ADC2 (from 2026-12-22); every other
+// build, and every build before, reads it on ADC1. The two converters differ
+// by a few counts (bench, arena_10-10 v2, 2026-12-29: 0.6 to 1.3 counts, 3 to
+// 6 mV at the BNC), and the nominal scale is some 100 to 150 mV off. So a
+// build that loads a record whose Analog In 2 points were taken on the other
+// converter KEEPS them in force and marks them: 0xA7 flags bit 6, "repeat
+// the calibration of Analog In 2" (ai_cal_flag_ch2_repeat). The byte stays
+// as stored, in memory and through every save, for as long as those points
+// are in the record: a commit or a clear of Analog In 2 sets it to this
+// build's value, and so does a load that finds no valid Analog In 2 points.
+// A build from before this bit sees another raw scale in a record with the
+// bit set and drops the points of both inputs. On the wire (0xA7) the byte
+// is the raw scale alone; the SD mirror names the converter (ch2_converter).
+constexpr uint8_t  ai_cal_adc_bits_mask       = 0x7F;
+constexpr uint8_t  ai_cal_ch2_on_adc2_bit     = 0x80;
+#ifdef PERF_ASYNC_FRAME
+constexpr uint8_t  ai_cal_adc_tag             = adc_resolution_bits | ai_cal_ch2_on_adc2_bit;
+#else
+constexpr uint8_t  ai_cal_adc_tag             = adc_resolution_bits;
+#endif
+// What a build with tag `tag` does with the points of a stored record whose
+// byte is `stored`.
+enum : uint8_t { ai_cal_points_keep = 0, ai_cal_points_ch2_other_converter = 1, ai_cal_points_drop_all = 2 };
+constexpr uint8_t ai_cal_points_action(uint8_t stored, uint8_t tag) {
+  return (stored & ai_cal_adc_bits_mask) != (tag & ai_cal_adc_bits_mask) ? ai_cal_points_drop_all
+       : stored != tag                                                   ? ai_cal_points_ch2_other_converter
+                                                                         : ai_cal_points_keep;
+}
+// The Analog In 2 points in force were taken on the other converter: `byte`
+// is the record's byte in memory, `ch2_valid` whether that input has points.
+constexpr bool ai_cal_ch2_repeat(uint8_t byte, uint8_t tag, bool ch2_valid) {
+  return ch2_valid && ai_cal_points_action(byte, tag) == ai_cal_points_ch2_other_converter;
+}
+// The byte a save stores. `ch2_new`: this save commits or clears Analog In 2,
+// so its points are this build's own, or gone. A save for anything else (a
+// deadband, Analog In 1) must not turn old Analog In 2 points into points of
+// this build's converter: the mark would be lost and the offset would stay.
+constexpr uint8_t ai_cal_byte_to_save(uint8_t byte, uint8_t tag, bool ch2_valid, bool ch2_new) {
+  return (ch2_new || !ai_cal_ch2_repeat(byte, tag, ch2_valid)) ? tag : byte;
+}
+static_assert(ai_cal_points_action(12, 12) == ai_cal_points_keep &&
+              ai_cal_points_action(0x8C, 0x8C) == ai_cal_points_keep,
+              "a record of the same kind of build keeps its points");
+static_assert(ai_cal_points_action(12, 0x8C) == ai_cal_points_ch2_other_converter &&
+              ai_cal_points_action(0x8C, 12) == ai_cal_points_ch2_other_converter,
+              "Analog In 2 points taken on the other converter are told apart, in both directions");
+static_assert(ai_cal_ch2_repeat(12, 0x8C, true) && ai_cal_ch2_repeat(0x8C, 12, true) &&
+              !ai_cal_ch2_repeat(12, 0x8C, false) && !ai_cal_ch2_repeat(0x8C, 0x8C, true) &&
+              !ai_cal_ch2_repeat(12, 12, true),
+              "the mark needs valid Analog In 2 points from the other converter");
+static_assert(ai_cal_byte_to_save(12, 0x8C, true, false) == 12 &&       // deadband or Analog In 1: the mark stays
+              ai_cal_byte_to_save(12, 0x8C, true, true) == 0x8C &&      // Analog In 2 committed on this converter
+              ai_cal_byte_to_save(12, 0x8C, false, true) == 0x8C &&     // Analog In 2 cleared
+              ai_cal_byte_to_save(12, 0x8C, false, false) == 0x8C &&    // no Analog In 2 points: nothing to mark
+              ai_cal_byte_to_save(0x8C, 0x8C, true, false) == 0x8C &&
+              ai_cal_byte_to_save(0x8C, 12, true, false) == 0x8C,       // the other direction (a blocking build)
+              "a save keeps the stored converter of Analog In 2 points it did not replace");
+static_assert(ai_cal_points_action(10, 0x8C) == ai_cal_points_drop_all &&
+              ai_cal_points_action(0x8A, 12) == ai_cal_points_drop_all &&
+              ai_cal_points_action(10, 12) == ai_cal_points_drop_all,
+              "another raw scale drops the points of both inputs");
+static_assert((adc_resolution_bits & ai_cal_ch2_on_adc2_bit) == 0, "the raw scale must fit bits 0 to 6");
 // One calibration point = ai_cal_sample_count conversions spread evenly over
 // ai_cal_sample_window_us (200 ms = a whole number of 50 Hz and 60 Hz cycles).
 constexpr uint16_t ai_cal_sample_count        = 1024;
@@ -479,7 +620,9 @@ constexpr uint8_t  ai_cal_sample_reply_byte_count = 12;
 // [version][adc_bits][source][flags] then per channel (15 B)
 // [valid][raw_a x16 u16][mv_a i16][raw_b x16 u16][mv_b i16][deadband_mv u16][unix time u32].
 // flags: bit0 SD mirror written, bit1/bit2 ch1 point A/B held in RAM, bit3/bit4 ch2,
-// bit5 only one of the two EEPROM copies is good (set the deadband again to rewrite both).
+// bit5 only one of the two EEPROM copies is good (set the deadband again to rewrite both),
+// bit6 the Analog In 2 points in force were taken on the other converter than this build
+// samples that input with: repeat the calibration of Analog In 2 (3 to 6 mV off on the one board measured).
 constexpr uint8_t  ai_cal_reply_byte_count = 34;
 // GET_ANALOG_IN_CONFIG (0x91) reply, little-endian:
 // [ver][active_mask][sample_hz u16][log_hz u16][flags][samples u32][missed u32][log_lost u32][isr_max_us u16].
@@ -493,6 +636,9 @@ constexpr uint8_t  ai_cal_source_none   = 0;            // defaults (nothing sto
 constexpr uint8_t  ai_cal_source_eeprom = 1;
 constexpr uint8_t  ai_cal_flag_one_eeprom_copy = 0x20;  // one of the two EEPROM copies is not good
 constexpr uint8_t  ai_cal_flag_sd_mirror_ok = 0x01;     // the last EEPROM save also reached the SD
+constexpr uint8_t  ai_cal_flag_ch2_repeat   = 0x40;     // Analog In 2 points from the other converter: repeat its calibration
+static_assert((ai_cal_flag_ch2_repeat & (ai_cal_flag_one_eeprom_copy | ai_cal_flag_sd_mirror_ok | 0x1E)) == 0,
+              "0xA7 flags: bits 1 to 4 are the held points");
 
 // -----------------------------------------------------------------------------
 // Qwiic / STEMMA QT jack (J2 on arena_12-18 v1.0 and on arena_10-14, both
@@ -507,7 +653,7 @@ constexpr uint8_t  ai_cal_flag_sd_mirror_ok = 0x01;     // the last EEPROM save 
 constexpr uint8_t  qwiic_sda_pin              = 17;
 constexpr uint8_t  qwiic_scl_pin              = 16;
 // Build-time override for bench work on the bus speed, e.g.
-//   PLATFORMIO_BUILD_FLAGS=-DQWIIC_I2C_CLOCK_HZ=400000 pixi run deploy-12-18
+//   PLATFORMIO_BUILD_FLAGS=-DQWIIC_I2C_CLOCK_HZ=400000 pixi run deploy-10-10-v2
 // Every LAB-211/214 part supports 400 kHz; the default stays 100 kHz until the
 // long-cable / many-device case is measured (docs/development/qwiic-bench-*.md).
 #ifndef QWIIC_I2C_CLOCK_HZ
@@ -527,20 +673,33 @@ constexpr uint32_t qwiic_i2c_scan_budget_ms   = 500;
 // -----------------------------------------------------------------------------
 
 constexpr uint32_t error_display_hold_ms = 750;  // spec floor is 500 ms
+// Brightness range of the controller's error glyph (the panels' own glyphs
+// use 1). Open point of 2026-12-21, kept in this one place. In the 2P imaging
+// mode no glyph is shown at all: the arena goes dark on an error.
+constexpr uint8_t  error_glyph_range = 1;
+// Range of ALL_ON (0xFF) until a host names one ([02 FF range]): range 2, a
+// quarter of full (each range step halves the light). Range 0 (full) is for
+// a host that asks for it.
+constexpr uint8_t  all_on_range_default = 2;
 
 enum ControllerError : uint8_t {
   CE_NONE            = 0,
   CE_UNKNOWN_CMD     = 1,   // unrecognized opcode
-  CE_BAD_PAYLOAD_LEN = 2,   // framing length mismatch
+  CE_BAD_PAYLOAD_LEN = 2,   // 0x89: wrong offset, the payload names the expected one (u32)
   CE_BAD_PARAM       = 3,   // out-of-range pattern / frame index
   CE_SD_NOT_PRESENT  = 4,   // no SD card mounted
   CE_SD_FILE_ERROR   = 5,   // pattern file missing / unreadable
   CE_HEADER_CRC      = 6,   // pattern header CRC-8 mismatch / bad magic
-  CE_FRAME_CRC       = 7,   // per-frame CRC-16 mismatch / bad FR magic
-  CE_ARENA_MISMATCH       = 8,   // pattern geometry != this controller's arena
+  CE_FRAME_CRC       = 7,   // per-frame CRC-16 mismatch / bad FR magic; 0x8B: size or CRC-32 of the upload does not match
+  CE_ARENA_MISMATCH       = 8,   // the pattern does not fit this controller: other columns, fewer rows than it drives, or a bad panel mask (PatternFit.h)
   CE_MANIFEST_WRITE_ERROR = 9,   // MANIFEST.bin or MANIFEST.txt write failed
   CE_DISPLAY_ACTIVE       = 10,  // command refused: display is running; stop first
   CE_SD_FORMAT_ERROR      = 11,  // SD.format() failed (purge-memory, 0x8F)
+  CE_OLD_PATTERN          = 12,  // a frame holds a range byte above G6::range_max: a pattern file written
+                                 // for the retired duty byte (rewrite it, or start the trial with a range)
+  CE_NO_UPLOAD            = 13,  // 0x89 / 0x8B: no upload is open (begin again)
+                                 // 14 is not used (a state of the link of 2026-12-31 had it)
+  CE_UPLOAD_OPEN          = 15,  // refused, nothing changed: while an upload is open only Stop, 0x87-0x8D and reads run
 };
 
 // -----------------------------------------------------------------------------
@@ -548,6 +707,19 @@ enum ControllerError : uint8_t {
 // -----------------------------------------------------------------------------
 
 constexpr uint32_t microseconds_per_second = 1'000'000;
+// Open-loop pattern playback (metronome builds): how long before a frame
+// boundary the playback clock steps to the frame that is due at it. In that
+// time the main loop copies the frame it read ahead, patches it, writes the
+// frame-number output and hands the frame to the send: about 0.2 ms, half of
+// it the write of the Analog Out converter. The rest is for whatever the main
+// loop is busy with when the step is due (a host command, the power-input
+// poll: up to 0.14 ms seen on the bench, 2026-12-30; with a lead of 0.2 ms
+// frames were late, 0.3 ms held without the converter write). The
+// frame-number output on Analog Out leads the frame's first panel pair by
+// this time less about 0.05 ms (not measured at the output). A step that is
+// handed over after its boundary goes out one refresh period late.
+// Never more than half a refresh period (CommandProcessor::playbackLeadUs).
+constexpr uint32_t playback_lead_us = 500;
 constexpr uint32_t milliseconds_per_second = 1'000;
 constexpr uint32_t duration_tick_ms = 10;  // trial_params (0x08) Duration field unit
 

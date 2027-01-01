@@ -1,0 +1,25 @@
+stage 1 checks 2026-12-21 17:54:02 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 2 active rows, 20 panels, 10 pairs, metronome 8000 Hz, board id 2
+6.1 Range refusals (Standard)
+  pass  all-on at range 6 accepted: status 0, arena state ALL_ON
+  pass  [02 FF 07] refused, all-on stays at range 6: status 1 b'range must be 0 to 6 (0 = full, each step half): not sent', arena state ALL_ON, all-on range 6
+  pass  stream frame at range 6 accepted: status 0 b'', arena state STREAMING_FRAME
+  pass  stream frame with one block at range 7 refused, the frame before is still being sent: status 1 b'range must be 0 to 6 (0 = full, each step half): not sent', arena state STREAMING_FRAME, 80 frames sent in the 0.2 s after the refusal (which pixels they hold is not checked here)
+       telemetry: 2636 earlier records read and discarded {'frame': 2379, 'panel_temp': 160, 'sd_reads_ckpt': 1, 'cmd': 46, 'state_change': 7, 'sd_reads': 1, 'panel_status': 40, 'ring_overrun': 2}
+  pass  0x3A with range 7 refused with glyph 3: status 1 b'range must be 0 to 6 (0 = full, each step half): not sent', arena state ERROR_DISPLAY, glyph records (code, arg) [(3, 0)]
+6.2 Stop turns the outputs off; 0x00 leaves them (--outputs)
+       as found: {'ao_mv': 0, 'do1': 0, 'role1': 2, 'level1': 0, 'role': '02000100', 'pwm_running': False, 'mode34': 0, 'edges34': 0, 'level3': 1, 'dio34': '03000001010000', 'pwm': '010100000000e8030000100000000a00'}
+       set: {'ao_mv': 2499, 'do1': 1, 'role1': 2, 'level1': 1, 'role': '02010100', 'pwm_running': True, 'mode34': 1, 'edges34': 0, 'level3': 0, 'dio34': '03010000000000', 'pwm': '0107f4010000e8030000100000000a00'}
+  pass  read-backs show the outputs on: Analog Out 2499 mV, Digital IO 1 1 (pin level 1), PWM timer running True
+  pass  0x00 leaves the outputs: Analog Out 2499 mV, Digital IO 1 1, PWM timer running True
+       after Stop: {'ao_mv': 0, 'do1': 0, 'role1': 2, 'level1': 0, 'role': '02000100', 'pwm_running': False, 'mode34': 1, 'edges34': 0, 'level3': 0, 'dio34': '03010000000000', 'pwm': '010300000000e8030000180000000a00'}
+  pass  Stop: Analog Out 0 V, Digital IO 1 low, PWM off, Digital IO 3 low: status 0 b'Display has been stopped', Analog Out 0 mV, Digital IO 1 0 (pin level 0), PWM timer running False, Digital IO 3 level 0
+       put back: {'ao_mv': 0, 'do1': 0, 'role1': 2, 'level1': 0, 'role': '02000100', 'pwm_running': False, 'mode34': 0, 'edges34': 0, 'level3': 0, 'dio34': '03000000000000', 'pwm': '010100000000e8030000180000000a00'}
+  pass  the role of Digital IO 1 and the mode of Digital IO 3/4 are as found: role 2 (found 2), Digital IO 3/4 mode 0 edges 0 (found 0, 0)
+6.4 An error in 2P imaging leaves the arena dark; in Standard it shows the glyph
+       telemetry: 70 earlier records read and discarded {'state_change': 7, 'cmd': 42, 'error_glyph': 1, 'panel_temp': 20}
+  pass  Standard: trial with a pattern that does not exist: status 1 b'TRIAL_PARAMS: load failed', arena state ERROR_DISPLAY, glyph records (code, arg) [(3, 0)]
+       telemetry: 36 earlier records read and discarded {'cmd': 11, 'state_change': 3, 'sd_open': 1, 'error_glyph': 1, 'panel_temp': 20}
+  pass  2P imaging: trial with a pattern that does not exist: status 1 b'TRIAL_PARAMS: load failed', arena state ALL_OFF, glyph records (code, arg) [(3, 1)]
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 6
+ALL PASS

@@ -1,0 +1,22 @@
+files on the card, 2026-12-30 07:42:45:
+ 1 X001_conftest.pat               162538 B sha1 1de2c916d9b6
+ 2 X002_conftest.pat               162538 B sha1 1de2c916d9b6
+ 3 X003_conftest.pat               162538 B sha1 1de2c916d9b6
+ 4 X004_conftest.pat               162538 B sha1 1de2c916d9b6
+ 5 X005_conftest.pat               162538 B sha1 1de2c916d9b6
+ 6 X006_conftest.pat               162538 B sha1 db9cc02e78dd
+ 7 X007_conftest.pat               162538 B sha1 1de2c916d9b6
+ 8 X008_conftest.pat               162538 B sha1 db9cc02e78dd
+ 9 X009_conftest.pat               162538 B sha1 1de2c916d9b6
+10 X010_conftest.pat               162538 B sha1 1de2c916d9b6
+11 X011_conftest.pat               162538 B sha1 1de2c916d9b6
+12 X012_conftest.pat               162538 B sha1 1de2c916d9b6
+13 X013_conftest.pat               162538 B sha1 1de2c916d9b6
+14 X014_conftest.pat               162538 B sha1 1de2c916d9b6
+15 X015_conftest.pat               162538 B sha1 1de2c916d9b6
+16 X016_conftest.pat               162538 B sha1 1de2c916d9b6
+17 X017_conftest.pat               162538 B sha1 1de2c916d9b6
+18 X018_conftest.pat               162538 B sha1 1de2c916d9b6
+19 X019_conftest.pat               162538 B sha1 1de2c916d9b6
+20 X020_conftest.pat               162538 B sha1 1de2c916d9b6
+21 conftest.pat                    162538 B sha1 1de2c916d9b6

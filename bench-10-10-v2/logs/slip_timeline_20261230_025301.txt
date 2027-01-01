@@ -1,0 +1,65 @@
+slip timeline 2026-12-30 02:53:00 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+       telemetry: 1892 earlier records read and discarded {'frame': 1574, 'state_change': 12, 'sd_reads': 2, 'cmd': 36, 'panel_temp': 220, 'sd_open': 1, 'sd_layout': 1, 'panel_status': 40, 'boot': 1, 'panel_reply': 2, 'panel_reply_raw': 2, 'telemetry': 1}
+   43748 us      serviceOpenLoop: 612 us
+   44360 us      transmitOnRefresh: 99 us
+   44459 us      longest time outside the two: 16 us
+   44459 us        load: SD read: 469 us
+   44459 us        load: two patches: 138 us
+   44459 us        load: range check: 0 us
+   44459 us        load: analog out: 0 us
+   44459 us        load: after loadFrame: 0 us
+   44459 us        load: before loadFrame: 5 us
+   44459 us        hand-over: stall check: 1 us
+   44459 us        hand-over: copy: 23 us
+   44459 us        hand-over: expected replies: 75 us
+   44459 us        hand-over: before: 0 us
+   44459 us        hand-over: after: 0 us
+   44459 us        PATCH DISPLAY MODE (0.1 us): 264 us
+   44459 us        PATCH RANGE (0.1 us): 285 us
+   44459 us        BENCH bit count right after the SD read (0.1 us): 829 us
+   44459 us        frame buffer address high (decimal): 8193 us
+   44459 us        frame buffer address low (decimal): 13362 us
+   45000 us  FRAME  18 on the panels (record 18); sd read 467, request age 1247, superseded 0
+   46255 us      serviceOpenLoop: 606 us
+   46861 us      transmitOnRefresh: 98 us
+   46959 us      longest time outside the two: 16 us
+   46959 us        load: SD read: 468 us
+   46959 us        load: two patches: 138 us
+   46959 us        load: range check: 0 us
+   46959 us        load: analog out: 0 us
+   46959 us        load: after loadFrame: 0 us
+   46959 us        load: before loadFrame: 0 us
+   46959 us        hand-over: stall check: 0 us
+   46959 us        hand-over: copy: 22 us
+   46959 us        hand-over: expected replies: 75 us
+   46959 us        hand-over: before: 1 us
+   46959 us        hand-over: after: 0 us
+   46959 us        PATCH DISPLAY MODE (0.1 us): 264 us
+   46959 us        PATCH RANGE (0.1 us): 285 us
+   46959 us        BENCH bit count right after the SD read (0.1 us): 829 us
+   46959 us        frame buffer address high (decimal): 8193 us
+   46959 us        frame buffer address low (decimal): 13362 us
+   47500 us  FRAME  19 on the panels (record 19); sd read 466, request age 1245, superseded 0
+   48753 us      serviceOpenLoop: 983 us
+   49736 us      transmitOnRefresh: 98 us
+   49834 us      longest time outside the two: 16 us
+   49834 us        load: SD read: 843 us
+   49834 us        load: two patches: 138 us
+   49834 us        load: range check: 1 us
+   49834 us        load: analog out: 0 us
+   49834 us        load: after loadFrame: 0 us
+   49834 us        load: before loadFrame: 1 us
+   49834 us        hand-over: stall check: 0 us
+   49834 us        hand-over: copy: 23 us
+   49834 us        hand-over: expected replies: 75 us
+   49834 us        hand-over: before: 0 us
+   49834 us        hand-over: after: 0 us
+   49834 us        PATCH DISPLAY MODE (0.1 us): 264 us
+   49834 us        PATCH RANGE (0.1 us): 287 us
+   49834 us        BENCH bit count right after the SD read (0.1 us): 829 us
+   49834 us        frame buffer address high (decimal): 8193 us
+   49834 us        frame buffer address low (decimal): 13362 us
+   50000 us  FRAME   0 on the panels (record 20); sd read 843, request age 1246, superseded 0
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 0
+ALL PASS

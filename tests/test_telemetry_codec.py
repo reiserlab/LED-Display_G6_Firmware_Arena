@@ -106,8 +106,10 @@ def test_frame_v2_record_carries_request_age_and_flags():
     f = r.fields
     assert f["req_age_us"] == 91_200, "u32: a 30–90 ms card stall must be representable (u16 clips at 65 ms)"
     assert f["superseded"] == 3 and f["flags"] == 3
-    assert f["sd_read"] is True and f["contiguous"] is True
+    assert f["sd_read"] is True and f["contiguous"] is True and f["read_ahead"] is False
     assert "extra" not in f
+    (r2,) = _block(_frame(8, 153, 36, 1_150, 771, req_age_us=1_245, superseded=0, flags=0x07))
+    assert r2.fields["read_ahead"] is True and r2.fields["sd_read"] is True
 
 
 def test_frame_longer_than_v2_keeps_the_tail_raw():

@@ -1,6 +1,7 @@
 """Panel display mode tests — SET_PANEL_DISPLAY_MODE_CMD (0x1B) / GET (0x1C).
 
-  T1  default_is_persist          : GET before any SET returns 1 (persist)
+  T1  default_is_persist          : SET 1 then GET returns 1 (the boot default itself
+                                    depends on the build: tests/test_modes_metronome.py)
   T2  set_and_get_roundtrip       : SET 0..3 all accepted; GET echoes the value
   T3  set_invalid_mode_rejected   : SET 4 / 255 return status=1
   T4  mode_persists_across_cmds   : mode survives an unrelated command round-trip
@@ -10,7 +11,6 @@ analyser; these tests cover the protocol layer only.
 
 Run:
     pixi run test-serial
-    pixi run test-tcp -- --ip 10.0.0.x
 """
 
 import pytest
@@ -35,10 +35,12 @@ def _get_mode(transport) -> int:
 
 
 @pytest.fixture(autouse=True)
-def restore_persist(transport):
-    """Restore default (persist=1) after each test."""
+def restore_mode(transport):
+    """Put back the panel display mode found before each test (persist on the
+    blocking builds, the operating mode's on the metronome builds)."""
+    before = _get_mode(transport)
     yield
-    transport.command(SET_PANEL_DISPLAY_MODE_CMD, bytes([1]))
+    transport.command(SET_PANEL_DISPLAY_MODE_CMD, bytes([before]))
 
 
 # ── T1: default ───────────────────────────────────────────────────────────────

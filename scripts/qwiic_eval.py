@@ -243,7 +243,6 @@ def mode_live(sampler, args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port")
-    ap.add_argument("--ip")
     ap.add_argument("--seconds", type=float, default=10.0, help="capture length per phase (default 10; live: 0 = until Ctrl-C)")
     ap.add_argument("--ab", action="store_true", help="two-phase A/B comparison")
     ap.add_argument("--live", action="store_true", help="in-place dashboard")

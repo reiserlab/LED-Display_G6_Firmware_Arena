@@ -68,8 +68,9 @@
 //   - A new duty takes effect at once (the level is corrected for the new
 //     value in the running period). A new period restarts the period.
 //   - PWM stops, and both duties return to 0, when the pair goes back to
-//     inputs (mode 0) and at a reset. STOP_DISPLAY and ALL_OFF do not touch
-//     it.
+//     inputs (mode 0), at a reset, and at Stop (STOP_DISPLAY 0x30), which
+//     turns every output off: both ports go LOW, static levels included.
+//     ALL_OFF (0x00) blanks the display only and does not touch them.
 //   - HOST TIMEOUT. A duty set with SET_DIO34_PWM (any value above 0,
 //     1000 included) is dropped to 0 when the controller has received no
 //     command from any host, on USB or Ethernet, for the timeout:
@@ -153,6 +154,10 @@ struct PwmState {
   uint8_t  timeouts;  // drops since boot, saturating at 255
 };
 PwmState pwm();
+
+// Stop: both ports LOW and PWM off (duty 0 on both). The pair stays in
+// output mode. Nothing happens while the ports are inputs.
+void outputsOff();
 
 // Returns nullptr on success, or a short error text. Mode 1 only. Everything
 // is checked first and then applied in ONE step, so a new period never runs

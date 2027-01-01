@@ -40,10 +40,10 @@ FLAG_SD_FASTPATH = 0x20  # contiguous O(1) seeks + same-index read skip + FRAME 
 FLAG_SD_DIAG = 0x40  # SET_SD_DIAG 0xCE + STATE kind 14 — hosts gate 0xCE on this
 FLAG_DIO34 = 0x80  # SET_DIO34 0xAE / GET_DIO34 0xAF + STATE kind 15 dio_edge — hosts gate 0xAE/0xAF on this
 
-# Arena geometry compiled into this branch (constants.h
-# panel_count_per_frame_row / _col): G6_2x10.
-EXPECTED_ROWS = 2
-EXPECTED_COLS = 10
+# Arena geometries a build can have (constants.h panel_count_per_frame_row / _col). The test
+# does not know which ARENA_HW_* build is flashed: GET_ACTIVE_ROWS (0xD2) says it, and the build
+# record (0xCB) reports the rows the controller DRIVES (the active rows), not the build's.
+GEOMETRIES = {(2, 10), (4, 10), (4, 12)}
 
 CAP_HEALTH = 0x80  # GET_CONTROLLER_INFO capability bit 7 (gates 0xCA and 0xCB)
 
@@ -67,8 +67,10 @@ def read_firmware_version(transport) -> FirmwareVersion:
 def test_firmware_version_reply_shape(transport):
     v = read_firmware_version(transport)
     assert v.ver == FW_VERSION_VER
-    assert v.rows == EXPECTED_ROWS
-    assert v.cols == EXPECTED_COLS
+    st, _, rows, _ = transport.command(0xD2)   # GET_ACTIVE_ROWS: [active rows, rows of this build, cols, source]
+    assert st == 0 and len(rows) == 4, "GET_ACTIVE_ROWS (0xD2) did not answer with its 4 bytes"
+    assert (rows[1], rows[2]) in GEOMETRIES, f"this build is {rows[1]} x {rows[2]} panels"
+    assert (v.rows, v.cols) == (rows[0], rows[2]), "the build record reports the active rows and the columns"
     assert 0 <= v.flags <= (FLAG_DIRTY | FLAG_DEBUG | FLAG_TELEMETRY | FLAG_CRASHREPORT | FLAG_FREERUN_REFRESH | FLAG_SD_FASTPATH | FLAG_SD_DIAG | FLAG_DIO34), f"undefined flag bits set: {v.flags:#04x}"
     assert v.flags & FLAG_TELEMETRY, "this build compiles in the telemetry ring; bit2 must be set"
     assert v.flags & FLAG_CRASHREPORT, "this build has GET_CRASHREPORT + GET_HEALTH v2; bit3 must be set"

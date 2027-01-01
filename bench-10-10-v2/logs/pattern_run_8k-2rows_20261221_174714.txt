@@ -1,0 +1,11 @@
+pattern run 8k-2rows 2026-12-21 17:37:13 port /dev/cu.usbmodem208523401, 600 s
+pattern 10 X009_conftest.pat: 20 frames, 2 x 10 panels, stored range 6; 10 pairs, metronome 8000 Hz, 20 ticks per frame
+ran 600.0 s, 23997 polls (40.0 per second), 599980 samples, 0 lost by the poller
+counters at the start: MetronomeCounters(version=1, sending=True, supply_sampled=True, analog_paused=False, metronome_hz=8000, ticks_per_frame=20, pairs=10, ticks_lost=0, ticks=5865887, frames=1, late_slots=0, skipped_slots=0, skipped_frames=0, conversions=10, conv_skipped=0, conv_missed=0, samples=733235, samples_held=0, isr_max_us=4, last_frame_us=2090)
+counters at the end:   MetronomeCounters(version=1, sending=True, supply_sampled=True, analog_paused=False, metronome_hz=8000, ticks_per_frame=20, pairs=10, ticks_lost=0, ticks=10665934, frames=240003, late_slots=0, skipped_slots=0, skipped_frames=0, conversions=4800057, conv_skipped=0, conv_missed=0, samples=1333241, samples_held=0, isr_max_us=4, last_frame_us=2340)
+frames 240002 (400.00 per second), late slots 0, skipped slots 0, skipped frames 0, ticks lost 0, conversions missed 0, skipped 0, samples held 0 of 1333241, longest tick interrupt 4 us, last frame 2340 us
+ai1: mean 152.9 mV, sd 30.16 mV, peak to peak 115 mV, held 0.000 %, clipped 0.000 %
+ai2: mean 146.9 mV, sd 24.26 mV, peak to peak 129 mV, held 0.000 %, clipped 0.000 %
+supply: mean 1085 mA, sd 6.9 mA
+health at the end: arena state 3, uptime 1338.5 s, loop max 1235048 us, sd read max 637 us, sd errors 0
+all limits met

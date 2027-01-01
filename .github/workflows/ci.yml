@@ -1,0 +1,75 @@
+# CI (LAB-389): what every pull request must pass before review.
+#
+#   host    the command check (firmware opcodes and feature bits against
+#           tests/commands.py) and the tests that need no controller
+#   build   the firmware for the two boards (platformio.ini)
+#
+# Nothing here talks to hardware. The same steps run on a desk:
+#   pixi run check-commands
+#   pixi run test-host
+#   pixi run build-10-10-v2   (and build-10-14)
+# tests/test_build_matrix.py pins the board list below against platformio.ini.
+#
+# The built .hex files are not kept: a pull request is built at GitHub's merge
+# commit, which is in no branch, so its build record would name a commit nobody
+# can find. Flash from a checkout.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces its older run. Every other run has a
+# group of its own (a shared group would drop a waiting run when a third push
+# arrives), so every commit of main keeps its own result.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  host:
+    name: Command check and host tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: prefix-dev/setup-pixi@v0.11.4
+        with:
+          pixi-version: v0.83.0
+          locked: true
+          cache: true
+      - name: Command check
+        run: pixi run check-commands
+      - name: Host tests
+        run: pixi run test-host
+
+  build:
+    name: Build ${{ matrix.board }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [10-10-v2, 10-14]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: prefix-dev/setup-pixi@v0.11.4
+        with:
+          pixi-version: v0.83.0
+          locked: true
+          cache: true
+      # The Teensy platform and toolchain PlatformIO downloads. The key holds
+      # scripts/patch_usb_strings.py because that script edits the cached
+      # framework in place. The libraries (lib_deps) are fetched on every run.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: platformio-${{ runner.os }}-${{ hashFiles('platformio.ini', 'scripts/patch_usb_strings.py') }}
+      - name: Build
+        run: pixi run build-${{ matrix.board }}

@@ -16,7 +16,6 @@ Run:
     pixi run test-serial              # T1-T4 (T5 skipped without --pat)
     pixi run test-serial -- -s        # same + throughput numbers in stdout
     pixi run test-serial -- --pat /path/to/arena.pat   # also runs T5
-    pixi run test-tcp    -- --ip 10.0.0.x --pat /path/to/arena.pat
 """
 
 import hashlib
@@ -29,9 +28,10 @@ from .commands import (
     ALL_OFF_CMD,
     ALL_ON_CMD,
     PURGE_MEMORY_CMD,
-    SET_PATTERN_FILE_CMD,
     STOP_DISPLAY_CMD,
     TRIAL_PARAMS_CMD,
+    UPLOAD_BEGIN_CMD,
+    UPLOAD_COMMIT_CMD,
 )
 
 # ── error codes (ControllerError enum, src/constants.h) ──────────────────────
@@ -116,7 +116,7 @@ def test_large_roundtrip(transport, uploaded_idx):
 # ── T4: concurrency guard ─────────────────────────────────────────────────────
 
 def test_upload_blocked_while_display_active(transport):
-    """SET_PATTERN_FILE must be rejected (CE_DISPLAY_ACTIVE=10) in any non-ALL_OFF state."""
+    """An upload must be refused (CE_DISPLAY_ACTIVE=10) in any non-ALL_OFF state."""
     # Put display into ALL_ON — no SD required.
     st_on, _, _, _ = transport.command(ALL_ON_CMD)
     assert st_on == 0
@@ -126,13 +126,13 @@ def test_upload_blocked_while_display_active(transport):
     assert st == CE_DISPLAY_ACTIVE, (
         f"Expected CE_DISPLAY_ACTIVE ({CE_DISPLAY_ACTIVE}), got status={st}"
     )
-    assert echo == SET_PATTERN_FILE_CMD
+    assert echo == UPLOAD_BEGIN_CMD
 
     # Stop display; upload must now succeed.
     transport.command(STOP_DISPLAY_CMD)
     st2, echo2, _, _ = transport.upload_file(0, bytes(64), timeout=10.0)
     assert st2 == 0, f"upload failed after stop: status={st2}"
-    assert echo2 == SET_PATTERN_FILE_CMD
+    assert echo2 == UPLOAD_COMMIT_CMD
 
 
 # ── T5: SD playback — command level (visual check still manual) ───────────────

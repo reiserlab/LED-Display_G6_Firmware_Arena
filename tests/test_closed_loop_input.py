@@ -29,10 +29,10 @@ INPUT_AIN1, INPUT_DIFF = 0, 1
 OPEN_INPUTS = os.environ.get("CLOSED_LOOP_OPEN_INPUTS") == "1"
 
 
-def trial(transport, pat, gain, loop_input=None, duty=0):
+def trial(transport, pat, gain, loop_input=None, range_param=0):
     params = bytes([4]) + struct.pack("<HhHhH", pat, 0, 0, gain, 0)
     if loop_input is not None:
-        params += bytes([duty, loop_input])
+        params += bytes([range_param, loop_input])
     return transport.command(TRIAL_PARAMS_CMD, params)
 
 

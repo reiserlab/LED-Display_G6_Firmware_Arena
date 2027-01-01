@@ -1,0 +1,364 @@
+diff --git a/src/Health.cpp b/src/Health.cpp
+index 86f9f3d..b9ef795 100644
+--- a/src/Health.cpp
++++ b/src/Health.cpp
+@@ -530,9 +530,30 @@ void clear() {
+   }
+ }
+ 
++#ifdef CONV_PROBE
++volatile ProbeIsr probe_isr[4];
++volatile uint8_t probe_isr_n = 0;
++namespace {
++inline void probeEnter(uint8_t id) {
++  if (id == ISR_REFRESH) return;          // runs inside the PIT wrapper
++  const uint8_t n = (uint8_t)(probe_isr_n + 1);
++  probe_isr_n = n;
++  probe_isr[n & 3].enter_cyc = ARM_DWT_CYCCNT;
++  probe_isr[n & 3].exit_cyc = 0;
++  probe_isr[n & 3].id = id;
++}
++inline void probeExit(uint8_t id) {
++  if (id == ISR_REFRESH) return;
++  probe_isr[probe_isr_n & 3].exit_cyc = ARM_DWT_CYCCNT;
++}
++}  // namespace
++#endif
+ uint8_t isrEnter(uint8_t id) {
+   uint32_t pm = readPrimask();
+-  __disable_irq();                      // whole update + seal masked (E1): SDHC at 96 preempts these hooks
++  __disable_irq();
++#ifdef CONV_PROBE
++  probeEnter(id);
++#endif                      // whole update + seal masked (E1): SDHC at 96 preempts these hooks
+   uint8_t prev   = isr->isr_last;
+   isr->isr_last  = id;
+   isr->isr_count = isr->isr_count + 1;
+@@ -546,6 +567,9 @@ uint8_t isrEnter(uint8_t id) {
+ void isrExit(uint8_t prev) {
+   uint32_t pm = readPrimask();
+   __disable_irq();
++#ifdef CONV_PROBE
++  probeExit(isr->isr_last);
++#endif
+   isr->isr_last = prev;                 // restore, don't clear: the PIT trampoline's marker survives the callback
+   sealIsr();
+   loadIsrExit();
+@@ -566,6 +590,9 @@ void isrExit(uint8_t prev) {
+ uint8_t isrEnterLite(uint8_t id) {
+   uint32_t pm = readPrimask();
+   __disable_irq();
++#ifdef CONV_PROBE
++  probeEnter(id);
++#endif
+   uint8_t  prev  = isr->isr_last;
+   uint32_t w0    = (uint32_t)prev | ((uint32_t)isr->wdog_fired << 8) | ((uint32_t)isr->wdog_prev_isr << 16) | ((uint32_t)isr->pad_ << 24);
+   uint32_t w1    = (uint32_t)id   | ((uint32_t)isr->wdog_fired << 8) | ((uint32_t)isr->wdog_prev_isr << 16) | ((uint32_t)isr->pad_ << 24);
+@@ -589,6 +616,9 @@ uint8_t isrEnterLite(uint8_t id) {
+ void isrExitLite(uint8_t prev) {
+   uint32_t pm = readPrimask();
+   __disable_irq();
++#ifdef CONV_PROBE
++  probeExit(isr->isr_last);
++#endif
+   uint32_t hi = ((uint32_t)isr->wdog_fired << 8) | ((uint32_t)isr->wdog_prev_isr << 16) | ((uint32_t)isr->pad_ << 24);
+   uint32_t w0 = (uint32_t)isr->isr_last | hi;
+   uint32_t w1 = (uint32_t)prev          | hi;
+diff --git a/src/Health.h b/src/Health.h
+index b297d88..d5b4dbd 100644
+--- a/src/Health.h
++++ b/src/Health.h
+@@ -261,6 +261,11 @@ void clear();
+ // seal + flush run under a PRIMASK critical section; returns the previous id,
+ // which isrExit restores (nesting-safe — a callback inside the wrapped
+ // pit_isr must not clobber the PIT trampoline's marker).
++#ifdef CONV_PROBE   // temporary timing probe (bench, 2026-12-30): not for a commit
++struct ProbeIsr { uint32_t enter_cyc, exit_cyc; uint8_t id; };
++extern volatile ProbeIsr probe_isr[4];   // [probe_isr_n & 3] is the newest
++extern volatile uint8_t probe_isr_n;
++#endif
+ uint8_t isrEnter(uint8_t id);
+ void    isrExit(uint8_t prev);
+ // Cheap variant for high-rate wrapped vectors (USB, SDHC): byte store + count +
+diff --git a/src/Metronome.cpp b/src/Metronome.cpp
+index 63d414a..edfcfd8 100644
+--- a/src/Metronome.cpp
++++ b/src/Metronome.cpp
+@@ -7,6 +7,9 @@
+ #include "Health.h"
+ #include "PowerInput.h"
+ #include "SpiManager.h"
++#ifdef CONV_PROBE
++#include "Telemetry.h"
++#endif
+ 
+ // The core's pin -> ADC channel table (cores/teensy4/analog.c): the input
+ // number on ADC1; bit 7 set means "ADC2 only". The two analog-in pins (D14,
+@@ -69,6 +72,49 @@ volatile uint32_t ticks_lost_ = 0;
+ volatile uint32_t ticks_ = 0, conversions_ = 0, conv_skipped_ = 0, conv_missed_ = 0, samples_held_ = 0;
+ volatile uint16_t isr_max_us_ = 0;
+ 
++#ifdef CONV_PROBE   // temporary timing probe (bench, 2026-12-30): not for a commit
++struct ProbeEv {
++  uint32_t t_us, base_cyc;
++  uint16_t elapsed_us, tick_late_us;
++  uint8_t reason, where;
++  Health::ProbeIsr isr[4];                 // newest first
++};
++ProbeEv probe_ring_[32];
++volatile uint8_t probe_head_ = 0, probe_tail_ = 0;
++volatile uint16_t probe_hist_done_[64];    // pair end, us after the tick was due: 70 + bin
++volatile uint16_t probe_hist_late_[32];    // tick interrupt start, us after it was due
++volatile uint16_t probe_reason_[8];
++uint16_t probe_conv_min_ = 0xFFFF, probe_conv_max_ = 0;   // one conversion, 0.1 us
++volatile uint32_t probe_late_cyc_ = 0;     // this tick's lateness
++uint32_t probe_cycles_per_us_ = 600, probe_cycles_per_tick_ = 75000;
++volatile uint32_t probe_due_cyc_ = 0;
++// reason: 0 a blocking transfer has the bus, 1 a pair longer than a tick,
++// 2 the pair ended with less than the budget left, 3 the pair ended after the tick was due
++FASTRUN void probeSkip(uint8_t reason, uint32_t elapsed_cyc) {
++  if (probe_reason_[reason & 7] < 0xFFFF) probe_reason_[reason & 7] = probe_reason_[reason & 7] + 1;
++  const uint8_t h = probe_head_;
++  const uint8_t nx = (uint8_t)((h + 1) & 31);
++  if (nx == probe_tail_) return;           // full: counted only
++  ProbeEv &e = probe_ring_[h];
++  e.t_us = micros();
++  e.base_cyc = probe_due_cyc_ - probe_cycles_per_tick_;
++  const uint32_t us = elapsed_cyc / probe_cycles_per_us_;
++  e.elapsed_us = (uint16_t)(us > 0xFFFF ? 0xFFFF : us);
++  const uint32_t late = probe_late_cyc_ / probe_cycles_per_us_;
++  e.tick_late_us = (uint16_t)(late > 0xFFFF ? 0xFFFF : late);
++  e.reason = reason;
++  e.where = probe_where;
++  const uint8_t n = Health::probe_isr_n;
++  for (uint8_t k = 0; k < 4; ++k) {
++    const volatile Health::ProbeIsr &p = Health::probe_isr[(uint8_t)(n - k) & 3];
++    e.isr[k].enter_cyc = p.enter_cyc;
++    e.isr[k].exit_cyc = p.exit_cyc;
++    e.isr[k].id = p.id;
++  }
++  probe_head_ = nx;
++}
++#endif
++
+ MsAvg::Window win_(ain_over_range_guard_counts,
+                    (uint16_t)(adc_full_scale_counts - ain_over_range_guard_counts));
+ DMAMEM MsAvg::Sample store_buf_[kStoreSamples];
+@@ -106,7 +152,13 @@ FASTRUN void startConversion() {
+   bool slow = false;
+   const uint8_t mask = wanted(&slow);
+   if (mask == 0) return;                      // nothing to convert: not a skipped conversion
+-  if (bus_busy_) { conv_skipped_ = conv_skipped_ + 1; return; }
++  if (bus_busy_) {
++    conv_skipped_ = conv_skipped_ + 1;
++#ifdef CONV_PROBE
++    probeSkip(0, ARM_DWT_CYCCNT - probe_due_cyc_);
++#endif
++    return;
++  }
+   if (slow) {
+     ADC2_HC0 = kSupplyAdc2Channel;
+   } else {
+@@ -193,6 +245,16 @@ FASTRUN void tickISR() {
+       due_cyc_ += lost * cycles_per_tick_;
+     }
+   }
++#ifdef CONV_PROBE
++  {
++    probe_due_cyc_ = due_cyc_;
++    const uint32_t lc = c0 - due_cyc_;
++    probe_late_cyc_ = lc;
++    const uint32_t lu = lc / cycles_per_us_;
++    const uint32_t b = lu > 31 ? 31 : lu;
++    if (probe_hist_late_[b] < 0xFFFF) probe_hist_late_[b] = probe_hist_late_[b] + 1;
++  }
++#endif
+   collect();
+   // Which slot of which window this tick's conversion is. It is collected at
+   // the next tick, so the conversion of a millisecond's last tick is the
+@@ -212,7 +274,12 @@ FASTRUN void tickISR() {
+     // A pair is on the wire: this tick's conversion waits for pairDone(). If
+     // the tick before already waited (a pair longer than a tick), that one
+     // was not taken.
+-    if (deferred_ && wanted()) conv_skipped_ = conv_skipped_ + 1;
++    if (deferred_ && wanted()) {
++      conv_skipped_ = conv_skipped_ + 1;
++#ifdef CONV_PROBE
++      probeSkip(1, ARM_DWT_CYCCNT - due_cyc_);
++#endif
++    }
+     deferred_ = true;
+   }
+   uint8_t t = (uint8_t)(tick_in_ms_ + 1);
+@@ -269,6 +336,24 @@ bool begin() {
+   cycles_rem_ = F_CPU_ACTUAL % kHz;
+   cycles_per_us_ = F_CPU_ACTUAL / 1000000u;
+   adc_budget_cycles_ = cycles_per_us_ * kAdcBudgetUs;
++#ifdef CONV_PROBE
++  probe_cycles_per_us_ = cycles_per_us_;
++  probe_cycles_per_tick_ = cycles_per_tick_;
++  if (inputs_ok_) {
++    for (uint8_t i = 0; i < 32; ++i) {       // how long one conversion of the two inputs takes
++      const uint32_t t0 = ARM_DWT_CYCCNT;
++      ADC1_HC0 = adc_ch_[0];
++      ADC2_HC0 = adc_ch_[1];
++      while (!(ADC1_HS & ADC_HS_COCO0) || !(ADC2_HS & ADC_HS_COCO0)) {
++        if (ARM_DWT_CYCCNT - t0 > 600000u) break;
++      }
++      const uint32_t d = (ARM_DWT_CYCCNT - t0) / (cycles_per_us_ / 10u);
++      (void)ADC1_R0; (void)ADC2_R0;
++      if (d < probe_conv_min_) probe_conv_min_ = (uint16_t)d;
++      if (d > probe_conv_max_ && d < 0xFFFF) probe_conv_max_ = (uint16_t)d;
++    }
++  }
++#endif
+   // A float period: the timer takes the exact count (24 MHz / kHz) from it,
+   // also for a rate whose period is not a whole number of microseconds.
+   if (!timer_.begin(tickISR, 1000000.0f / (float)kHz)) {
+@@ -304,13 +389,65 @@ FASTRUN void pairDone() {
+   // Time left until the next tick is DUE (not until one period after this
+   // tick's interrupt started, which may have been late).
+   const uint32_t elapsed = ARM_DWT_CYCCNT - (due_valid_ ? due_cyc_ : tick_cyc_);
++#ifdef CONV_PROBE
++  {
++    const uint32_t u = elapsed / cycles_per_us_;
++    const uint32_t b = u < 70 ? 0 : (u - 70 > 63 ? 63 : u - 70);
++    if (probe_hist_done_[b] < 0xFFFF) probe_hist_done_[b] = probe_hist_done_[b] + 1;
++  }
++#endif
+   if (elapsed < cycles_per_tick_ && cycles_per_tick_ - elapsed >= adc_budget_cycles_) {
++#ifdef CONV_PROBE
++    if (elapsed >= 96u * cycles_per_us_) probeSkip(4, elapsed);   // a late pair end, the conversion still starts
++#endif
+     startConversion();
+   } else if (wanted()) {
+     conv_skipped_ = conv_skipped_ + 1;
++#ifdef CONV_PROBE
++    probeSkip(elapsed < cycles_per_tick_ ? 2 : 3, elapsed);
++#endif
+   }
+ }
+ 
++#ifdef CONV_PROBE
++// Main loop: the events and, every 5 s, the two histograms, as telemetry STATE records.
++void probeService() {
++  auto c16 = [](uint32_t v) { return (uint16_t)(v > 0xFFFF ? 0xFFFF : v); };
++  while (probe_tail_ != probe_head_) {
++    const ProbeEv e = probe_ring_[probe_tail_];
++    probe_tail_ = (uint8_t)((probe_tail_ + 1) & 31);
++    Telemetry::stateAt(e.t_us, 251, e.reason, e.elapsed_us);
++    Telemetry::stateAt(e.t_us, 252, e.where, e.tick_late_us);
++    for (uint8_t k = 0; k < 4; ++k) {
++      const uint8_t code = (uint8_t)((k << 4) | (e.isr[k].id & 15));
++      Telemetry::stateAt(e.t_us, 253, code, c16((e.isr[k].enter_cyc - e.base_cyc) / probe_cycles_per_us_));
++      Telemetry::stateAt(e.t_us, 254, code,
++                         e.isr[k].exit_cyc ? c16((e.isr[k].exit_cyc - e.isr[k].enter_cyc) / probe_cycles_per_us_) : 0xFFFF);
++    }
++  }
++  static uint32_t last_ms = 0;
++  const uint32_t now_ms = millis();
++  if (now_ms - last_ms < 5000) return;
++  last_ms = now_ms;
++  uint16_t done[64], late[32], reason[8];
++  noInterrupts();
++  for (uint8_t i = 0; i < 64; ++i) { done[i] = probe_hist_done_[i]; probe_hist_done_[i] = 0; }
++  for (uint8_t i = 0; i < 32; ++i) { late[i] = probe_hist_late_[i]; probe_hist_late_[i] = 0; }
++  for (uint8_t i = 0; i < 8; ++i) { reason[i] = probe_reason_[i]; probe_reason_[i] = 0; }
++  interrupts();
++  const uint32_t t = micros();
++  for (uint8_t i = 0; i < 64; ++i) if (done[i]) Telemetry::stateAt(t, 250, i, done[i]);
++  for (uint8_t i = 0; i < 32; ++i) if (late[i]) Telemetry::stateAt(t, 249, i, late[i]);
++  for (uint8_t i = 0; i < 8; ++i) if (reason[i]) Telemetry::stateAt(t, 248, i, reason[i]);
++  Telemetry::stateAt(t, 247, 0, probe_conv_min_);
++  Telemetry::stateAt(t, 247, 1, probe_conv_max_);
++}
++#endif
++
++#ifdef CONV_PROBE
++volatile uint8_t probe_where = 0;
++#endif
++
+ void busBusy(bool on) {
+   noInterrupts();
+   bus_busy_ = on;
+diff --git a/src/Metronome.h b/src/Metronome.h
+index 4808944..c9d05cf 100644
+--- a/src/Metronome.h
++++ b/src/Metronome.h
+@@ -96,6 +96,10 @@ enum : uint8_t {
+ bool begin();
+ uint8_t beginError();
+ bool running();
++#ifdef CONV_PROBE
++void probeService();
++extern volatile uint8_t probe_where;   // which main-loop step runs (main.cpp)
++#endif
+ 
+ // From the SPI pair-done interrupt: the wire is free for the rest of the tick.
+ void pairDone();
+diff --git a/src/main.cpp b/src/main.cpp
+index a79eb86..c981fde 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -211,7 +211,15 @@ void setup() {
+ // U3.DIR after begin() had made D35 an output, leaving D35 driving the EINT
+ // net against U3 (boot contention). applyDioRole tri-states D35 first.
+ 
++#ifdef CONV_PROBE
++#define PW(n) (Metronome::probe_where = (n))
++#else
++#define PW(n) ((void)0)
++#endif
+ void loop() {
++#ifdef CONV_PROBE
++  Metronome::probeService();
++#endif
+   Health::loopTick();         // 0.  loop-iteration timing + count (GET_HEALTH 0xCA, #50)
+   // Must run BEFORE net.serviceTcp(): net_'s client_ is a single reused slot,
+   // so if the client owning an active 0x84/0x85/0x8A transfer disconnected,
+@@ -220,28 +228,28 @@ void loop() {
+   // to see the OLD (dead) connection state (PR #27 review point 5).
+   cmdProc.serviceDisconnects();
+   // net.serviceTcp();           // 1a. Accept TCP client, read and parse commands
+-  serial.serviceUsb();        // 1b. Read and parse commands from USB CDC
++  PW(1); serial.serviceUsb();        // 1b. Read and parse commands from USB CDC
+   Health::loadMark(Health::LOAD_INPUT);      // CPU load sections (Health.h): a mark ENDS its section
+-  cmdProc.processCommand();   // 2.  Handle one parsed command per source
++  PW(2); cmdProc.processCommand();   // 2.  Handle one parsed command per source
+   Health::loadMark(Health::LOAD_COMMANDS);
+-  cmdProc.serviceDisplay();   // 3.  Re-transmit current frame at refresh rate
++  PW(3); cmdProc.serviceDisplay();   // 3.  Re-transmit current frame at refresh rate
+   Health::loadMark(Health::LOAD_DISPLAY);
+-  cmdProc.serviceAnalogIn();  // 3.  Logged analog-in samples -> telemetry ring; one compare when idle
+-  PowerInput::service();      // 3.  eFuse PG / IMON, USB-C PD polling (arena_10-10 v2); a few compares on other boards
+-  DioPair::service();         // 3.  Digital IO 3/4 input edges -> telemetry ring; one compare when idle
+-  PanelReply::service();      // 3.  Panel reply check: at most one telemetry record pair per second
+-  Telemetry::service();       // 3a. Telemetry ring: heap guard + synthetic producer (T1); one compare when idle
+-  cmdProc.serviceDownload();  // 3b. Stream one 0x84 download chunk, if one is in flight
+-  cmdProc.serviceUpload();    // 3c. Stream one 0x85 upload chunk, if one is in flight
+-  cmdProc.serviceArchive();   // 3d. Stream one 0x8A archive step, if one is in flight
+-  cmdProc.serviceI2c();       // 3d2. Qwiic I2C bridge: timeouts, deferred 0xB0/0xB1 reply
+-  cmdProc.serviceLateBootBlank(); // 3e. Late boot blank + presence scan (once, retried once), after the panels' PE window
+-  cmdProc.serviceLedScan();   // 3g. Bench LED scan step (arena_10-10 v2 bench builds); nothing otherwise
+-  cmdProc.serviceInventory(); // 3f. Fingerprint one panel, if a sweep is pending and the display is idle
+-  cmdProc.serviceIdentity();  // 3h. Read one page of one panel's identity, if a sweep is pending and the display is idle
++  PW(4); cmdProc.serviceAnalogIn();  // 3.  Logged analog-in samples -> telemetry ring; one compare when idle
++  PW(5); PowerInput::service();      // 3.  eFuse PG / IMON, USB-C PD polling (arena_10-10 v2); a few compares on other boards
++  PW(6); DioPair::service();         // 3.  Digital IO 3/4 input edges -> telemetry ring; one compare when idle
++  PW(7); PanelReply::service();      // 3.  Panel reply check: at most one telemetry record pair per second
++  PW(8); Telemetry::service();       // 3a. Telemetry ring: heap guard + synthetic producer (T1); one compare when idle
++  PW(9); cmdProc.serviceDownload();  // 3b. Stream one 0x84 download chunk, if one is in flight
++  PW(10); cmdProc.serviceUpload();    // 3c. Stream one 0x85 upload chunk, if one is in flight
++  PW(11); cmdProc.serviceArchive();   // 3d. Stream one 0x8A archive step, if one is in flight
++  PW(12); cmdProc.serviceI2c();       // 3d2. Qwiic I2C bridge: timeouts, deferred 0xB0/0xB1 reply
++  PW(13); cmdProc.serviceLateBootBlank(); // 3e. Late boot blank + presence scan (once, retried once), after the panels' PE window
++  PW(14); cmdProc.serviceLedScan();   // 3g. Bench LED scan step (arena_10-10 v2 bench builds); nothing otherwise
++  PW(15); cmdProc.serviceInventory(); // 3f. Fingerprint one panel, if a sweep is pending and the display is idle
++  PW(16); cmdProc.serviceIdentity();  // 3h. Read one page of one panel's identity, if a sweep is pending and the display is idle
+   Health::loadMark(Health::LOAD_BACKGROUND);
+   // net.flushResponses();       // 4a. Send queued responses over TCP
+-  serial.flushResponses();    // 4b. Send queued responses over USB CDC
++  PW(17); serial.flushResponses();    // 4b. Send queued responses over USB CDC
+ 
+ #ifdef DEBUG_SERIAL
+   if (!ipPrinted && Serial && net.ipAddress()[0] != '\0') {

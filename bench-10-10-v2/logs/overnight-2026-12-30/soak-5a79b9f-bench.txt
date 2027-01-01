@@ -1,0 +1,63 @@
+soak 5a79b9f-bench, 110 min, seed 31 2026-12-30 03:13:55 port /dev/cu.usbmodem208523401
+found: mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, 4 active rows, 40 panels, 20 pairs, metronome 8000 Hz, board id 2
+pattern 1 X001_conftest.pat: {'frames': 20, 'rows': 4, 'cols': 10, 'stored': 5, 'flags': 0}; csv bench-10-10-v2/logs/overnight_soak_5a79b9f-bench_20261230_031355.csv
+closed-loop deadband 20 mV (Analog In 1's, used for either loop input)
+03:15:31 25 trials, 0 failed checks; allon 2 (0 bad), closed 11 (0 bad), mode 1 (0 bad), open 5 (0 bad), show 4 (0 bad), stream 2 (0 bad)
+  panel replies since the start: {'checked': 1516920, 'match': 758460, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 758460}
+03:21:47 50 trials, 0 failed checks; allon 5 (0 bad), closed 15 (0 bad), mode 3 (0 bad), open 14 (0 bad), show 9 (0 bad), stream 4 (0 bad)
+  panel replies since the start: {'checked': 7512960, 'match': 3756480, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 3756480}
+03:23:24 75 trials, 0 failed checks; allon 6 (0 bad), closed 28 (0 bad), mode 6 (0 bad), open 18 (0 bad), show 11 (0 bad), stream 6 (0 bad)
+  panel replies since the start: {'checked': 9053240, 'match': 4526620, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 4526620}
+03:29:37 100 trials, 0 failed checks; allon 8 (0 bad), closed 35 (0 bad), mode 8 (0 bad), open 26 (0 bad), show 14 (0 bad), stream 9 (0 bad)
+  panel replies since the start: {'checked': 15001840, 'match': 7500920, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 7500920}
+03:35:34 125 trials, 0 failed checks; allon 10 (0 bad), closed 39 (0 bad), mode 12 (0 bad), open 33 (0 bad), show 17 (0 bad), stream 14 (0 bad)
+  panel replies since the start: {'checked': 20694080, 'match': 10347040, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 10347040}
+03:37:14 150 trials, 0 failed checks; allon 12 (0 bad), closed 45 (0 bad), mode 15 (0 bad), open 44 (0 bad), show 19 (0 bad), stream 15 (0 bad)
+  panel replies since the start: {'checked': 22281440, 'match': 11140720, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 11140720}
+03:44:02 175 trials, 0 failed checks; allon 15 (0 bad), closed 49 (0 bad), mode 16 (0 bad), open 53 (0 bad), show 21 (0 bad), stream 21 (0 bad)
+  panel replies since the start: {'checked': 28790040, 'match': 14395020, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 14395020}
+03:44:57 200 trials, 0 failed checks; allon 22 (0 bad), closed 52 (0 bad), mode 18 (0 bad), open 60 (0 bad), show 23 (0 bad), stream 25 (0 bad)
+  panel replies since the start: {'checked': 29650040, 'match': 14825020, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 14825020}
+03:51:31 225 trials, 0 failed checks; allon 24 (0 bad), closed 61 (0 bad), mode 18 (0 bad), open 67 (0 bad), show 27 (0 bad), stream 28 (0 bad)
+  panel replies since the start: {'checked': 35934914, 'match': 17967458, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 17967456}
+03:57:37 250 trials, 0 failed checks; allon 34 (0 bad), closed 63 (0 bad), mode 20 (0 bad), open 75 (0 bad), show 28 (0 bad), stream 30 (0 bad)
+  panel replies since the start: {'checked': 41795160, 'match': 20897580, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 20897580}
+03:59:11 275 trials, 0 failed checks; allon 37 (0 bad), closed 67 (0 bad), mode 21 (0 bad), open 84 (0 bad), show 30 (0 bad), stream 36 (0 bad)
+  panel replies since the start: {'checked': 43288320, 'match': 21644160, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 21644160}
+04:05:18 300 trials, 0 failed checks; allon 38 (0 bad), closed 71 (0 bad), mode 24 (0 bad), open 97 (0 bad), show 33 (0 bad), stream 37 (0 bad)
+  panel replies since the start: {'checked': 49163760, 'match': 24581880, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 24581880}
+04:11:28 325 trials, 0 failed checks; allon 41 (0 bad), closed 77 (0 bad), mode 28 (0 bad), open 101 (0 bad), show 35 (0 bad), stream 43 (0 bad)
+  panel replies since the start: {'checked': 55064560, 'match': 27532280, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 27532280}
+04:13:02 350 trials, 0 failed checks; allon 44 (0 bad), closed 83 (0 bad), mode 28 (0 bad), open 111 (0 bad), show 39 (0 bad), stream 45 (0 bad)
+  panel replies since the start: {'checked': 56548880, 'match': 28274440, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 28274440}
+04:19:11 375 trials, 0 failed checks; allon 49 (0 bad), closed 90 (0 bad), mode 28 (0 bad), open 119 (0 bad), show 40 (0 bad), stream 49 (0 bad)
+  panel replies since the start: {'checked': 62441120, 'match': 31220560, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 31220560}
+04:20:40 400 trials, 0 failed checks; allon 55 (0 bad), closed 96 (0 bad), mode 29 (0 bad), open 122 (0 bad), show 47 (0 bad), stream 51 (0 bad)
+  panel replies since the start: {'checked': 63854640, 'match': 31927320, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 31927320}
+04:26:53 425 trials, 0 failed checks; allon 56 (0 bad), closed 101 (0 bad), mode 30 (0 bad), open 131 (0 bad), show 52 (0 bad), stream 55 (0 bad)
+  panel replies since the start: {'checked': 69803440, 'match': 34901720, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 34901720}
+04:32:40 450 trials, 0 failed checks; allon 60 (0 bad), closed 107 (0 bad), mode 33 (0 bad), open 138 (0 bad), show 56 (0 bad), stream 56 (0 bad)
+  panel replies since the start: {'checked': 75343600, 'match': 37671800, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 37671800}
+04:33:55 475 trials, 0 failed checks; allon 64 (0 bad), closed 111 (0 bad), mode 35 (0 bad), open 147 (0 bad), show 58 (0 bad), stream 60 (0 bad)
+  panel replies since the start: {'checked': 76523880, 'match': 38261940, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 38261940}
+04:39:55 500 trials, 0 failed checks; allon 65 (0 bad), closed 116 (0 bad), mode 37 (0 bad), open 160 (0 bad), show 60 (0 bad), stream 62 (0 bad)
+  panel replies since the start: {'checked': 82271200, 'match': 41135600, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 41135600}
+04:46:15 525 trials, 0 failed checks; allon 70 (0 bad), closed 124 (0 bad), mode 38 (0 bad), open 168 (0 bad), show 61 (0 bad), stream 64 (0 bad)
+  panel replies since the start: {'checked': 88331502, 'match': 44165752, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 44165750}
+04:47:57 550 trials, 0 failed checks; allon 74 (0 bad), closed 128 (0 bad), mode 38 (0 bad), open 175 (0 bad), show 65 (0 bad), stream 70 (0 bad)
+  panel replies since the start: {'checked': 89945480, 'match': 44972740, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 44972740}
+04:54:05 575 trials, 0 failed checks; allon 79 (0 bad), closed 140 (0 bad), mode 40 (0 bad), open 180 (0 bad), show 65 (0 bad), stream 71 (0 bad)
+  panel replies since the start: {'checked': 95829338, 'match': 47914670, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 47914668}
+04:55:23 600 trials, 0 failed checks; allon 81 (0 bad), closed 144 (0 bad), mode 40 (0 bad), open 194 (0 bad), show 68 (0 bad), stream 73 (0 bad)
+  panel replies since the start: {'checked': 97057160, 'match': 48528580, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 48528580}
+05:01:25 625 trials, 0 failed checks; allon 84 (0 bad), closed 150 (0 bad), mode 41 (0 bad), open 203 (0 bad), show 72 (0 bad), stream 75 (0 bad)
+  panel replies since the start: {'checked': 102829280, 'match': 51414640, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 51414640}
+  panel replies since the start: {'checked': 107895680, 'match': 53947840, 'empty': 0, 'none': 0, 'mismatch': 0, 'absent': 53947840}
+pattern movement checked in 206 of 206 open trials (not checked: the reads came too far apart to count the frames, or the input sat at the deadband's edge)
+  pass  movement checked in at least half of the open trials
+pattern movement checked in 156 of 156 closed trials (not checked: the reads came too far apart to count the frames, or the input sat at the deadband's edge)
+  pass  movement checked in at least half of the closed trials
+641 trials in 112.8 min; allon 86 (0 bad), closed 156 (0 bad), mode 44 (0 bad), open 206 (0 bad), show 73 (0 bad), stream 76 (0 bad)
+left: Stop sent, mode 0 (selected 0), panel display mode 0, 400 frames/s, display running False, all-on range 6
+ALL PASS
+wrote bench-10-10-v2/logs/overnight_soak_5a79b9f-bench_20261230_050642.txt

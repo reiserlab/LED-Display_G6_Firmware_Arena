@@ -109,7 +109,8 @@ const char *pdStart(uint16_t max_ma);
 // Back to the power-up state (Rd only, no PD answers). Refused, unless
 // forced, once the source has sent its capabilities: a source in a PD session
 // that gets no acknowledge may reset the link and cut VBUS. Returns nullptr or
-// a message.
+// a message. When the chip did not take it (I2C error), the state is
+// kPdBusError and service() tries again until it does.
 const char *pdStop(bool force);
 
 // Request source object `position` (1-based) at `ma`. Only fixed supplies of
@@ -146,8 +147,9 @@ uint8_t window(uint8_t *out);
 // Returns the length, 0 if the chip is absent or the read failed.
 uint8_t registers(uint8_t *out);
 
-// Bench trace: the first kTraceMax events after the last pdStart(). out[0] =
-// count, then 6 bytes each (see PowerInput.cpp). Needs kTraceBytesMax.
+// Bench trace: the first kTraceMax - 1 events after the last pdStart(); a last
+// entry then counts the later ones. out[0] = count of entries, then 6 bytes
+// each (see PowerInput.cpp). Needs kTraceBytesMax.
 constexpr uint8_t kTraceMax = 30;
 constexpr uint8_t kTraceBytesMax = 1 + kTraceMax * 6;
 uint8_t traceDump(uint8_t *out);

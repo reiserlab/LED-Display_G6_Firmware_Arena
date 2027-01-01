@@ -1,8 +1,9 @@
 #pragma once
-// LED hold-current scan, run by the arena itself. BENCH ONLY, provisional:
-// builds with -DBENCH_PANEL_RAW on the arena_10-10 v2 (it needs the IMON
-// current monitor, src/PowerInput.h) and panels with the single-LED hold
-// command (panel firmware "-led" images, HOLD_SINGLE_LED 0x04).
+// LED hold-current scan, run by the arena itself (0xDA / 0xDB, feature bit
+// 18). In the build for the arena_10-10 v2: it needs the IMON current monitor
+// (src/PowerInput.h), which the other boards do not have, and panels with the
+// single-LED hold command (panel firmware "-led" images, HOLD_SINGLE_LED
+// 0x04). The compile switch is -DBENCH_PANEL_RAW, named for its bench origin.
 //
 // Every LED of panels first..last, one at a time. Per LED:
 // send HOLD (the panel lights that one LED for hold x 10 ms and then goes dark

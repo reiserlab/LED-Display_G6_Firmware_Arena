@@ -1,0 +1,75 @@
+the index names 20 files, all present in the backup folder
+files on the card before:
+ 1 X001_conftest.pat               162538 B sha1 db9cc02e78dd
+ 2 X001_soak.pat                   162538 B sha1 db9cc02e78dd
+ 3 X002_conftest.pat               162538 B sha1 db9cc02e78dd
+ 4 X003_conftest.pat               162538 B sha1 db9cc02e78dd
+ 5 X004_conftest.pat               162538 B sha1 db9cc02e78dd
+ 6 X005_conftest.pat               162538 B sha1 db9cc02e78dd
+ 7 X006_conftest.pat               162538 B sha1 db9cc02e78dd
+ 8 X007_conftest.pat               162538 B sha1 db9cc02e78dd
+ 9 X008_conftest.pat               162538 B sha1 db9cc02e78dd
+10 X009_conftest.pat                81338 B sha1 c37898752b7f
+11 X010_conftest.pat                81338 B sha1 562af04c4c62
+12 X011_conftest.pat               162538 B sha1 1de2c916d9b6
+13 X012_conftest.pat               162538 B sha1 1de2c916d9b6
+14 X013_conftest.pat               162538 B sha1 1de2c916d9b6
+15 X014_conftest.pat               162538 B sha1 1de2c916d9b6
+16 conftest.pat                    162538 B sha1 db9cc02e78dd
+17 gh16_concurrent.pat            8132018 B sha1 5db99a3773c5
+18 gh16_guard.pat                   81338 B sha1 562af04c4c62
+19 gh16_stall.pat                 8132018 B sha1 5db99a3773c5
+20 gh16_throttle.pat               813218 B sha1 9a4832c9a196
+21 pr27_archive.pat                 81338 B sha1 562af04c4c62
+22 pr27_concurrent.pat              81338 B sha1 562af04c4c62
+23 pr27_stall.pat                   81338 B sha1 562af04c4c62
+24 soak.pat                        162538 B sha1 db9cc02e78dd
+25 zz_overnight_range5.pat         162538 B sha1 1de2c916d9b6
+kept         X001_conftest.pat (same content)
+kept         X001_soak.pat (same content)
+kept         X002_conftest.pat (same content)
+kept         X003_conftest.pat (same content)
+kept         X004_conftest.pat (same content)
+kept         X005_conftest.pat (same content)
+kept         X006_conftest.pat (same content)
+kept         X007_conftest.pat (same content)
+kept         X008_conftest.pat (same content)
+kept         X009_conftest.pat (same content)
+kept         X010_conftest.pat (same content)
+kept         conftest.pat (same content)
+kept         gh16_concurrent.pat (same content)
+kept         gh16_guard.pat (same content)
+kept         gh16_stall.pat (same content)
+kept         gh16_throttle.pat (same content)
+kept         pr27_archive.pat (same content)
+kept         pr27_concurrent.pat (same content)
+kept         pr27_stall.pat (same content)
+kept         soak.pat (same content)
+deleted      X011_conftest.pat (not in the index)
+deleted      X012_conftest.pat (not in the index)
+deleted      X013_conftest.pat (not in the index)
+deleted      X014_conftest.pat (not in the index)
+files on the card after:
+ 1 X001_conftest.pat               162538 B sha1 db9cc02e78dd
+ 2 X001_soak.pat                   162538 B sha1 db9cc02e78dd
+ 3 X002_conftest.pat               162538 B sha1 db9cc02e78dd
+ 4 X003_conftest.pat               162538 B sha1 db9cc02e78dd
+ 5 X004_conftest.pat               162538 B sha1 db9cc02e78dd
+ 6 X005_conftest.pat               162538 B sha1 db9cc02e78dd
+ 7 X006_conftest.pat               162538 B sha1 db9cc02e78dd
+ 8 X007_conftest.pat               162538 B sha1 db9cc02e78dd
+ 9 X008_conftest.pat               162538 B sha1 db9cc02e78dd
+10 X009_conftest.pat                81338 B sha1 c37898752b7f
+11 X010_conftest.pat                81338 B sha1 562af04c4c62
+12 conftest.pat                    162538 B sha1 db9cc02e78dd
+13 gh16_concurrent.pat            8132018 B sha1 5db99a3773c5
+14 gh16_guard.pat                   81338 B sha1 562af04c4c62
+15 gh16_stall.pat                 8132018 B sha1 5db99a3773c5
+16 gh16_throttle.pat               813218 B sha1 9a4832c9a196
+17 pr27_archive.pat                 81338 B sha1 562af04c4c62
+18 pr27_concurrent.pat              81338 B sha1 562af04c4c62
+19 pr27_stall.pat                   81338 B sha1 562af04c4c62
+20 soak.pat                        162538 B sha1 db9cc02e78dd
+21 zz_overnight_range5.pat         162538 B sha1 1de2c916d9b6
+20 of 20 files match the index; kept by name: ['zz_overnight_range5.pat']; other files not in the index: none
+RESTORED

@@ -6,6 +6,7 @@
 #include "constants.h"
 #include "ArenaConfig.h"
 #include "G6PanelProtocol.h"
+#include "SpreadSchedule.h"
 
 class SpiManager {
  public:
@@ -15,31 +16,93 @@ class SpiManager {
   // layout is identical to the streamed payload: [4-byte prefix][panel_count_per_frame
   // panel blocks in row-major panel order], with each block already including the
   // panel-protocol header byte (parity-correct), cmd byte, pixel data, and
-  // duty_cycle. block_byte_count selects GS2 (53) vs GS16 (203).
+  // the range byte. block_byte_count selects GS2 (53) vs GS16 (203).
   void transferFrame(const uint8_t *frame_buf, uint16_t block_byte_count);
 
-  // Non-blocking frame send (perf/frame-path experiment). Copies the frame
-  // into the SPI manager's own buffer and returns at once; the panel sets are
-  // then chained from the DMA-complete interrupts of the two buses, so the
-  // main loop is free (SD read of the next frame, commands) while the frame
-  // goes out. Returns false, and sends nothing, while the previous frame is
-  // still on the wire or the block size is unknown. The caller may reuse or
-  // overwrite `frame_buf` as soon as this returns.
-  // Every blocking transfer (transferFrame, transferSinglePanel) and every
-  // clock change first waits for a frame in flight to finish.
-  // A frame that cannot finish (a bus refuses a transfer, or a completion
-  // never arrives) is a fault: the frame stays in flight, the next
-  // startFrame() after async_stall_ms or the next waitFrameDone() stops the
-  // main loop, and the watchdog resets the controller. A blocking transfer
-  // that never completes ends the same way.
+  // Spread send on the metronome (non-blocking builds; SpreadSchedule.h,
+  // Metronome.h). The metronome's tick interrupt sends each frame's panel
+  // pairs on evenly spaced ticks, from a buffer this class owns. The main
+  // loop only hands over the NEXT frame:
+  //   submitFrame()   copies the frame into the second buffer and returns at
+  //                   once. At the next frame boundary the interrupt takes it
+  //                   (the two buffers change places); until then a newer
+  //                   submit replaces it (`replaced` = an untaken frame was
+  //                   overwritten). With nothing new submitted the frame on
+  //                   display is sent again, every frame period, as before.
+  //                   `tag` is the caller's number for this frame content.
+  //                   `before` receives, read in the same masked step that
+  //                   takes the staging buffer back, what takePresented()
+  //                   would have returned: so the caller can account for the
+  //                   frame it handed over last before it forgets it.
+  //   stagedPending() a submitted frame still waits for its frame boundary.
+  //   takePresented() true once after the first pair of a submitted frame
+  //                   went on the wire, with that time, the frame's tag
+  //                   and the length of the frame sent before it. A frame
+  //                   still waiting for its frame boundary at a Stop or a
+  //                   disarm never goes out and never reports.
+  // armRefreshTimer(hz) sets the frame period (it must be a whole number of
+  // ticks, at least one per panel pair: false otherwise) and lets frames
+  // start; disarmRefreshTimer() lets no further frame start, forgets the
+  // frames held and sends the rest of the frame in flight at once, one pair
+  // per tick; abortFrame() (Stop) does the same and returns when that frame
+  // has ended. Frames are whole: one that started is
+  // sent to its last pair, so the panel reply accounting counts whole frames.
+  // The frame clock starts at the tick where the first frame after an arm is
+  // ready, not up to a frame period later.
+  // The frame-start output (out_debug_framescan pins) rises at a frame's
+  // first slot and falls when its last pair was sent.
+  // holdSend(true) keeps new pairs off the wire and returns when none is on
+  // it: for the blocking transfers below, which bracket themselves with it,
+  // and for changes to state the send interrupts read. Pairs held back go out
+  // late and are counted (late slots).
+  // A pair that cannot finish (a bus refuses a transfer, or a completion
+  // never arrives) is a fault: the pair stays "on the wire" and no further
+  // pair is sent. checkStall(), called on every main-loop pass, stops the
+  // main loop once a pair has been on the wire for pair_stall_ms, and the
+  // watchdog resets the controller; waitFrameDone(), holdSend() and
+  // abortFrame() stop there too. A blocking transfer that never completes
+  // ends the same way.
+  struct Presented {
+    bool     any     = false;
+    uint32_t t_us    = 0;   // first pair on the wire
+    uint32_t tag     = 0;
+    uint32_t prev_us = 0;   // length of the frame sent before it (first slot to last pair), read at t_us
+  };
 #ifdef PERF_ASYNC_FRAME
-  bool startFrame(const uint8_t *frame_buf, uint16_t block_byte_count);
+  // True once after a disarm or a Stop dropped a frame that was still waiting
+  // for its frame boundary: that frame never goes out.
+  bool takeDroppedStaged() { const bool d = dropped_staged_; dropped_staged_ = false; return d; }
+  // frame_buf is the caller's own buffer (stream prefix, then the panel
+  // blocks) and must not change while this runs: the blocks are copied, and
+  // the replies the panels must give are computed from the same bytes after
+  // the copy. Keep it in cached memory (not DMAMEM, see spread_buf_).
+  bool submitFrame(const uint8_t *frame_buf, uint16_t block_byte_count, uint32_t tag,
+                   bool *replaced = nullptr, Presented *before = nullptr);
+  bool stagedPending() const { return staged_ready_; }
+  bool takePresented(Presented &out);
+  void checkStall();
+  void abortFrame();
+  void holdSend(bool on);
   bool frameInFlight() const { return async_busy_; }
   void waitFrameDone();
   uint32_t lastAsyncFrameUs() const { return async_last_us_; }
+  static bool metroTick();   // the metronome's tick interrupt; true = a pair is on the wire
+  struct SpreadStats {
+    Spread::Counters c;
+    uint16_t ticks_per_frame;
+    uint8_t  pairs;           // panel pairs per frame, for the active rows
+    bool     sending;         // frames may start
+    uint16_t last_frame_us;   // first slot to last pair sent, last finished frame
+  };
+  SpreadStats spreadStats();
+  void clearSpreadCounters();
+  static uint8_t pairsFor(uint8_t panels);   // panel pairs (chip selects) of the first `panels` panels
 #else
   bool frameInFlight() const { return false; }
   void waitFrameDone() {}
+  void holdSend(bool) {}
+  void checkStall() {}
+  bool takeDroppedStaged() { return false; }
 #endif
 
   // Single-panel ISP transaction (g6-program-panel / 0xC8). Asserts ONLY the
@@ -90,8 +153,8 @@ class SpiManager {
     framescan_pin_b_ = pin_b;
   }
 
-  volatile bool refreshFlag = false;
-  volatile uint32_t isr_count_ = 0;  // refresh ISRs since boot (debug counter)
+  volatile bool refreshFlag = false;   // blocking builds only: the refresh timer fired
+  volatile uint32_t isr_count_ = 0;  // refresh ticks (blocking builds) / frames started (metronome builds) since boot
 
  private:
   SPIClass *region_spi_[AC::constants::region_count_per_frame] = { &SPI, &SPI1 };
@@ -120,38 +183,76 @@ class SpiManager {
   uint8_t  cipo_realign_bits_ = AC::constants::cipo_realign_left_bits;
 #endif
 
-  IntervalTimer refreshTimer_;
+#ifndef PERF_ASYNC_FRAME
+  IntervalTimer refreshTimer_;   // blocking builds: the refresh timer. Metronome builds have one timer (Metronome.h)
+  static void refreshISR();
+#endif
 
   static SpiManager *instance_;
-  static void refreshISR();
 
   // DMA completion for parallel SPI transfers.
   EventResponder dmaEvent_;
   static volatile bool dmaComplete_;
   static void dmaISR(EventResponderRef event);
 
-  // Non-blocking frame send state (startFrame). Written by startFrame() only
-  // while !async_busy_, then by the DMA-complete interrupts until the frame ends.
-  // The two DMA-complete interrupts have the same priority (the core's
-  // default), so one never interrupts the other; the count below relies on it.
+  // Spread-send state. The metronome's tick interrupt and the two DMA-complete
+  // interrupts have the same priority (the core's default), so one never
+  // interrupts another: the fields they share need no lock among them.
 #ifdef PERF_ASYNC_FRAME
-  static constexpr uint32_t async_stall_ms = 250;   // longest frame (40 panels, 1 MHz) is about 35 ms
+  static constexpr uint32_t async_stall_ms = 250;   // breadcrumb for the watchdog report while a wait does not end
+  static constexpr uint32_t pair_stall_ms  = 100;   // one pair takes 0.1 ms at 25 MHz, under 2 ms at 1 MHz
+  uint32_t stall_ticks_ = 0, stall_ms_ = 0;         // checkStall(): the tick count last seen and when it last moved
+  bool     stall_seen_  = false;
+  void waitPairDone();
   EventResponder asyncEvent_[AC::constants::region_count_per_frame];
   static void asyncBusISR(EventResponderRef event);
-  void asyncStartNextSet();   // from startFrame() and from the interrupt
   void asyncEndSet();         // release the chip select, end the bus transactions
-  uint8_t  async_buf_[AC::constants::frame_buf_byte_count_max];
-  volatile bool    async_busy_    = false;
+  // Interrupt side (tick and DMA-complete interrupts, same priority).
+  bool spreadTick();
+  void spreadBeginFrame();
+  void spreadStartPair(uint8_t set);
+  void spreadEndFrame();
+  Spread::Scheduler sched_;
+  uint8_t  pair_set_[AC::panel_set_count];  // panel sets of the frame in flight, in send order
+  uint8_t  active_idx_     = 0;            // which of the two buffers is being sent
+  uint8_t  active_pairs_   = 0;
+  volatile bool    async_busy_    = false; // a frame is in flight (first slot to last pair sent)
   volatile bool    async_fault_   = false; // a bus refused its transfer: the frame never completes
+  volatile bool    pair_on_wire_  = false;
   bool     async_check_    = false;        // panel reply check on for the frame in flight (PanelReply.h)
   volatile uint8_t async_pending_ = 0;     // buses still clocking the current set
-  uint8_t  async_set_      = 0;            // panel-set index being sent / next to try
+  uint8_t  async_set_      = 0;            // panel-set index on the wire
   uint8_t  async_cs_       = 0;            // chip select of the set on the wire
-  uint8_t  async_panels_   = 0;            // active panels, latched at frame start
+  uint8_t  async_panels_   = 0;            // active panels of the frame in flight
   uint16_t async_blk_      = 0;
   uint32_t async_t0_       = 0;            // micros() at frame start
-  uint32_t async_t0_ms_    = 0;            // millis() at frame start, for the stall check
+  volatile uint32_t pair_t0_ms_ = 0;       // millis() when the pair on the wire started, for the stall check
+  bool     present_pending_ = false;       // interrupt side: the frame in flight was handed over and its first pair has not started
+  uint32_t active_tag_     = 0;            // interrupt side: tag of the frame in flight
   volatile uint32_t async_last_us_ = 0;    // duration of the last completed frame
+  // Shared between the main loop and the interrupts; the main loop masks
+  // interrupts where it changes more than one of them.
+  volatile bool    want_frames_   = false; // armed: frames may start
+  volatile bool    active_valid_  = false; // the active buffer holds a frame that may be sent again
+  volatile bool    staged_ready_  = false; // the other buffer holds the next frame
+  volatile bool    spread_abort_  = false; // Stop: finish the frame in flight now (taken by the next tick)
+  volatile bool    bus_hold_      = false; // no new pair on the wire (holdSend)
+  volatile bool    spread_cfg_pending_ = false;  // a new frame period waits for the send to be idle
+  volatile uint16_t spread_cfg_tpf_ = 0;
+  uint8_t  hold_depth_     = 0;            // main loop only
+  bool     dropped_staged_ = false;        // main loop only (takeDroppedStaged)
+  // The staged frame's description: written by submitFrame() while
+  // staged_ready_ is false, read by the tick interrupt only once it is true.
+  // Volatile so that the stores stay ahead of the staged_ready_ store.
+  volatile uint8_t  staged_panels_ = 0;
+  volatile uint8_t  staged_pairs_  = 0;
+  volatile uint16_t staged_blk_    = 0;
+  volatile bool     staged_check_  = false;
+  volatile uint32_t staged_tag_    = 0;
+  volatile uint32_t presented_tag_ = 0;    // tag of that frame
+  volatile uint32_t presented_us_ = 0;     // first pair on the wire, last submitted frame that went out
+  volatile uint32_t presented_prev_us_ = 0; // length of the frame sent before that one
+  volatile uint8_t  presented_n_  = 0;     // submitted frames that started since takePresented()
 #endif
 
   void beginPanelSetTransaction();

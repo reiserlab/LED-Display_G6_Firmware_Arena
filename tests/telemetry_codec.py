@@ -57,6 +57,7 @@ SD_SLOW_PHASE_NAMES = {0: "unknown", 1: "seek", 2: "body", 3: "tail"}   # sd_slo
 SD_SLOW_ERROR_FLAG = 0x80
 FRAME_FLAG_SD_READ = 0x01
 FRAME_FLAG_CONTIGUOUS = 0x02
+FRAME_FLAG_READ_AHEAD = 0x04   # open-loop playback read the frame ahead of time: sd_load_us is not part of req_age_us
 STATE_KIND_NAMES = {
     ST_BOOT: "boot",
     ST_STATE_CHANGE: "state_change",
@@ -191,7 +192,8 @@ def _decode_payload(rtype: int, body: bytes) -> dict[str, Any]:
             req_age_us, superseded, flags = struct.unpack_from("<IBB", body, 10)
             d.update({"req_age_us": req_age_us, "superseded": superseded, "flags": flags,
                       "sd_read": bool(flags & FRAME_FLAG_SD_READ),
-                      "contiguous": bool(flags & FRAME_FLAG_CONTIGUOUS)})
+                      "contiguous": bool(flags & FRAME_FLAG_CONTIGUOUS),
+                      "read_ahead": bool(flags & FRAME_FLAG_READ_AHEAD)})
         if len(body) > 16:
             d["extra"] = body[16:].hex()
         return d
@@ -232,6 +234,7 @@ def _decode_payload(rtype: int, body: bytes) -> dict[str, Any]:
             d["exfat"] = bool(code & 2)
             d["legacy_seek"] = bool(code & 4)       # SET_SD_DIAG bit0 was in force at this open (A/B arm)
             d["no_same_index_skip"] = bool(code & 8)  # SET_SD_DIAG bit1 in force
+            d["rows_skipped"] = bool(code & 16)       # the file has more panel rows than the controller sends (feature bit 17)
             d["sectors_per_cluster"] = arg
         if kind == ST_SD_SLOW_CTX:
             d["card_error_code"] = code
@@ -294,7 +297,7 @@ def _decode_payload(rtype: int, body: bytes) -> dict[str, Any]:
         if kind == ST_TELEMETRY and code == 0xCE:
             d["sd_diag_flags"] = arg                 # timeline marker: SET_SD_DIAG arm switch
         elif kind == ST_TELEMETRY and code == 0xED:
-            d["usb_resync_first_byte"] = arg         # USB serial input dropped to resynchronize
+            d["usb_dropped_bytes"] = arg             # USB serial input that was no frame (before the frames: its first byte)
         elif kind == ST_TELEMETRY:
             d["events"] = bool(code & SET_FLAG_EVENTS)
             d["synthetic"] = bool(code & SET_FLAG_SYNTHETIC)
