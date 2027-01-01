@@ -3,13 +3,13 @@ GET_PANEL_BANK_WINDOWS 0xDC pages 1 and 2, GET_PANEL_IDENTITY 0xDE, SET_PANEL_TR
 SET_PANEL_INFO 0xD9 (src/PanelIdentity.h; 0xC2 feature bit 11).
 
 The codec tests need nothing. The refusal tests need only a controller: nothing reaches a panel.
-The panel tests need panels whose firmware has the paged 0x06 query and the commands 0x07 / 0x08
-(panel PR 41 or later); a panel on older firmware shows an error glyph when it gets them. Name them:
+The panel tests need panels with the firmware release g6-panel-v0.9.0 or later (panel types). Name them:
 
     G6_ID_PANEL=3      one panel, 1-based: page reads, a session Triggered table, the sweep
     G6_ID_ALL=1        every responding panel runs that firmware: the sweep must read all of them in full
     G6_ID_STORE=1      also store and erase a Triggered table and a label on G6_ID_PANEL. This
-                       writes the panel's flash; the tests put the panel back as it was.
+                       writes the panel's flash; the tests put the panel back as it was. The
+                       label test erases the label for a moment: the panel then has no type.
 
 Every test that changes a panel restores what it found. The display is lit only with a dim frame
 (gray level 1), never all-on. One limit of the panel protocol: a panel that runs the derived
@@ -29,6 +29,7 @@ from . import panel_bank_codec as bank
 from . import panel_identity_codec as ident
 from .commands import (
     FEATURE_PANEL_IDENTITY,
+    FEATURE_RANGE_BYTE,
     GET_ACTIVE_ROWS_CMD,
     GET_CONTROLLER_INFO_CMD,
     GET_PANEL_BANK_WINDOWS_CMD,
@@ -49,15 +50,19 @@ INVENTORY_FP_IN_PROGRESS = 0x04
 INVENTORY_STATUS_PRESENT = 2   # per-panel status: 2 present, 3 match, 4 differs, 5 no reference (0, 1 = not there)
 ACTION_SCAN_IDENTITY = 2
 GOOD = (2000, 2500, 3000, 3500)
-LABEL = (5, 0x00C0FFEE, 9850)   # type, serial, days since 2000-01-01
+LABEL = (205, 0x00C0FFEE, 9850)   # type, serial, days since 2000-01-01
 
 
 # ---- codec: no hardware -----------------------------------------------------
 
 def test_config_checksum_known_value():
-    """The v0.5 table with its derived Triggered table, as panel PR 41 reports it (bench 2026-12-20)."""
-    assert ident.config_checksum(1, (7700, 9900, 16100, 11300), True, (2567, 3300, 5367, 3767)) == 0x5790
-    assert ident.config_checksum(1, (3200, 4500, 10200, 29900), True, (1067, 1500, 3400, 9967)) == 0x3D29
+    """The tables of three types with their derived Triggered tables: values from the release notes of g6-panel-v0.9.0."""
+    assert ident.config_checksum(1, (7700, 9900, 16100, 11300), True, (2567, 3300, 5367, 3767), 0, ident.DEAD_NS[205]) == 0x7BB8
+    assert ident.config_checksum(1, (3200, 4500, 10200, 29900), True, (1067, 1500, 3400, 9967), 0, ident.DEAD_NS[204]) == 0x082A
+    assert ident.config_checksum(0, (4200, 5500, 12700, 22500), True, (1400, 1833, 4233, 7500), 0, ident.DEAD_NS[103]) == 0xDB55
+    # A table that is set, with either edge (computed by a second implementation, not read from a panel).
+    assert ident.config_checksum(1, (7700, 9900, 16100, 11300), False, GOOD, 0, ident.DEAD_NS[205]) == 0x3967
+    assert ident.config_checksum(1, (7700, 9900, 16100, 11300), False, GOOD, ident.TRIG_EDGE_RISING, ident.DEAD_NS[205]) == 0x18A3
     assert ident.crc16_ccitt_false(b"123456789") == 0x29B1
 
 
@@ -73,10 +78,18 @@ def test_parse_pages():
     t = ident.parse_trig_page(derived)
     assert t.derived and t.stored_ns is None and t.active_ns == (2567, 3300, 5367, 3767)
     assert (t.active_edge, t.stored_edge) == (0, None)
-    info = bytes.fromhex("03 03 b3ea0a711f247dd4 0500 d2040000 7a26 9057")
+    info = bytes.fromhex("03 0f b3ea0a711f247dd4 cd00 d2040000 7a26 b87b")
     i = ident.parse_identity_page(info)
-    assert i.chip_id.hex() == "b3ea0a711f247dd4" and i.label == (5, 1234, 9850) and i.config == 0x5790
-    assert ident.parse_identity_page(bytes.fromhex("03 01 b3ea0a711f247dd4 0000 00000000 0000 9057")).label is None
+    assert i.chip_id.hex() == "b3ea0a711f247dd4" and i.label == (205, 1234, 9850) and i.config == 0x7BB8
+    assert i.type_known and i.dead_ns == (39, 25, 26, 13)
+    none = ident.parse_identity_page(bytes.fromhex("03 09 b3ea0a711f247dd4 0000 00000000 0000 b87b"))
+    assert none.label is None and not none.type_known and none.dead_ns == (0, 0, 0, 0)
+    unknown = ident.parse_identity_page(bytes.fromhex("03 0b b3ea0a711f247dd4 0500 d2040000 7a26 b87b"))
+    assert unknown.label == (5, 1234, 9850) and not unknown.type_known and unknown.dead_ns == (0, 0, 0, 0)
+    for page in ("03 03 b3ea0a711f247dd4 cd00 d2040000 7a26 9057",    # firmware from before the types
+                 "03 0f b3ea0a711f247dd4 0500 d2040000 7a26 b87b"):   # a type that only the panel knows
+        with pytest.raises(ValueError):
+            ident.parse_identity_page(bytes.fromhex(page)).dead_ns
     with pytest.raises(ValueError):
         ident.parse_trig_page(info)
     with pytest.raises(ValueError):   # stored marker against the flags
@@ -89,7 +102,7 @@ def test_builders_and_summary():
     assert ident.build_set_trig(3, 5, 1, GOOD, edge=1) == bytes.fromhex("03 05 01 d007 c409 b80b ac0d 01")
     with pytest.raises(ValueError):
         ident.build_set_trig(3, 5, 1, GOOD, edge=2)
-    assert ident.build_set_info(3, 3, 1, (5, 1234, 9850)) == bytes.fromhex("03 03 01 0500 d2040000 7a26")
+    assert ident.build_set_info(3, 3, 1, (205, 1234, 9850)) == bytes.fromhex("03 03 01 cd00 d2040000 7a26")
     s = ident.parse_summary(bytes([1, 1, 20, 20, 3, 0, 0x10, 0x27, 0, 0]))
     assert s.done and not s.active and (s.count, s.full, s.sweep_id, s.age_ms) == (20, 20, 3, 10000)
     r = ident.parse_record(bytes([0x0F, 3]) + bytes(60))
@@ -106,6 +119,8 @@ def stopped(transport):
     assert st == 0
     if not controller_features(info) & (1 << FEATURE_PANEL_IDENTITY):
         pytest.skip("this firmware has no panel identity commands (0xC2 feature bit 11)")
+    if not controller_features(info) & (1 << FEATURE_RANGE_BYTE):
+        pytest.skip("this firmware has no trigger edge in 0xDF (0xC2 feature bit 14)")
     transport.command(STOP_DISPLAY_CMD)
     _wait_idle(transport)
     yield transport
@@ -163,8 +178,21 @@ def _trig(transport, panel):
 def _info(transport, panel):
     status, i = ident.parse_get(_page(transport, panel, ident.PAGE_IDENTITY))
     assert status == 0 and isinstance(i, ident.Identity), f"panel {panel}: {i}"
+    assert i.flags & ident.INFO_FLAG_TYPE_TABLE, f"panel {panel}: its firmware is older than g6-panel-v0.9.0: {i}"
     assert not i.flags & ident.INFO_FLAG_STORE_FAILED, f"panel {panel} reports a failed store: {i}"
     return i
+
+
+def _checksum(std, trig, info):
+    """What the panel must report for these tables and its type."""
+    return ident.config_checksum(std.active_mode, std.active_ns, trig.derived, trig.active_ns, trig.active_edge, info.dead_ns)
+
+
+def _need_type(transport, panel):
+    info = _info(transport, panel)
+    if not info.type_known:
+        pytest.skip(f"panel {panel} has no known type (label {info.label}): it takes no table")
+    return info
 
 
 def _set(transport, opcode, args):
@@ -200,8 +228,8 @@ def _restore_trig(transport, panel, before):
     else:
         r = _set_trig(transport, panel, bank.ACTION_ERASE)
     assert r.all_ok, r.failed()
-    if not before.derived and before.active_ns != before.stored_ns:
-        r = _set_trig(transport, panel, bank.ACTION_APPLY, before.active_ns)
+    if not before.derived and (before.active_ns, before.active_edge) != (before.stored_ns, before.stored_edge):
+        r = _set_trig(transport, panel, bank.ACTION_APPLY, before.active_ns, before.active_edge)
         assert r.all_ok, r.failed()
     assert _trig(transport, panel) == before
 
@@ -209,7 +237,7 @@ def _restore_trig(transport, panel, before):
 def _one_panel():
     panel = os.environ.get("G6_ID_PANEL")
     if not panel:
-        pytest.skip("set G6_ID_PANEL to the 1-based position of a panel with the paged query (panel PR 41)")
+        pytest.skip("set G6_ID_PANEL to the 1-based position of a panel with g6-panel-v0.9.0 or later")
     return int(panel)
 
 
@@ -243,6 +271,9 @@ def test_refused_while_the_display_runs(stopped):
         assert (st, echo) == (CE_DISPLAY_ACTIVE, opcode), f"0x{opcode:02X}: {st} {bytes(msg)!r}"
     # The stored sweep is still readable while the display runs: it causes no panel traffic.
     assert stopped.command(GET_PANEL_IDENTITY_CMD)[0] == 0
+    # A panel without a known type answers the frame with PE06. For those 3 s a sweep does not find it.
+    stopped.command(STOP_DISPLAY_CMD)
+    time.sleep(3.2)
 
 
 @pytest.mark.parametrize("opcode,payload,expect", [
@@ -308,7 +339,7 @@ def test_one_panel_pages(stopped):
     assert all(w <= bank.WINDOW_MAX_NS for w in trig.active_ns) and sum(trig.active_ns) <= bank.WINDOW_TOTAL_MAX_NS
     if trig.derived:
         assert trig.active_ns == tuple(int(w / 3 + 0.5) for w in std.active_ns), "derived is standard / 3"
-    assert info.config == ident.config_checksum(std.active_mode, std.active_ns, trig.derived, trig.active_ns)
+    assert info.config == _checksum(std, trig, info)
     # An explicit page 0 is the two-byte request's reply.
     st, _, two, _ = stopped.command(GET_PANEL_BANK_WINDOWS_CMD, bytes([panel]))
     assert st == 0 and bytes(two) == _page(stopped, panel, ident.PAGE_STANDARD)
@@ -316,7 +347,8 @@ def test_one_panel_pages(stopped):
 
 def test_one_panel_session_table_and_restore(stopped):
     panel = _one_panel()
-    std, before, info = _std(stopped, panel), _trig(stopped, panel), _info(stopped, panel)
+    info = _need_type(stopped, panel)
+    std, before = _std(stopped, panel), _trig(stopped, panel)
     assert not (before.derived and before.stored_valid), f"derived with a stored table: {before}"
     other = GOOD if before.active_ns != GOOD else (2100, 2600, 3100, 3600)
     try:
@@ -327,8 +359,13 @@ def test_one_panel_session_table_and_restore(stopped):
         assert now.stored_ns == before.stored_ns, "a session set changed the stored table"
         assert _std(stopped, panel) == std, "a Triggered set changed the standard table"
         now_info = _info(stopped, panel)
-        assert now_info.config == ident.config_checksum(std.active_mode, std.active_ns, False, other)
+        assert now_info.config == _checksum(std, now, now_info)
         assert now_info.config != info.config and now_info.chip_id == info.chip_id
+        r = _set_trig(stopped, panel, bank.ACTION_APPLY, other, edge=ident.TRIG_EDGE_RISING)
+        assert r.all_ok, r.failed()
+        now, rising = _trig(stopped, panel), _info(stopped, panel)
+        assert now.active_edge == ident.TRIG_EDGE_RISING and now.active_ns == other and not now.derived
+        assert rising.config == _checksum(std, now, rising) != now_info.config
         zero = _set_trig(stopped, panel, bank.ACTION_APPLY, (0, 0, 0, 0))   # all banks dark is a valid table
         assert zero.all_ok and _trig(stopped, panel).active_ns == (0, 0, 0, 0)
     finally:
@@ -341,6 +378,7 @@ def test_one_panel_store_and_erase(stopped):
     panel = _one_panel()
     if os.environ.get("G6_ID_STORE") != "1":
         pytest.skip("set G6_ID_STORE=1 to store and erase on the panel (writes its flash)")
+    _need_type(stopped, panel)
     before = _trig(stopped, panel)
     other = GOOD if before.stored_ns != GOOD else (2100, 2600, 3100, 3600)
     try:
@@ -362,24 +400,42 @@ def test_one_panel_label_store_and_erase(stopped):
     panel = _one_panel()
     if os.environ.get("G6_ID_STORE") != "1":
         pytest.skip("set G6_ID_STORE=1 to store and erase on the panel (writes its flash)")
-    before = _info(stopped, panel)
-    label = LABEL if before.label != LABEL else (6, 0x00BADA55, 9851)
+    before, std, trig = _info(stopped, panel), _std(stopped, panel), _trig(stopped, panel)
+    # Without a type a panel runs no table of its own; else the stored one, if there is one.
+    own_std, own_trig = before.type_known and std.stored_valid, before.type_known and trig.stored_valid
+    if not (std.flags & (bank.FLAG_MATCH_STORED if own_std else bank.FLAG_MATCH_DEFAULT)
+            and (trig.flags & ident.TRIG_FLAG_MATCH_STORED if own_trig else trig.derived)):
+        pytest.skip(f"panel {panel} runs a table that it has not stored: it would lose it with its type")
+    # The type says which LEDs the panel has, so it stays. 900 is safe on every panel.
+    label = (before.label[0] if before.type_known else 900,) + LABEL[1:]
+    if before.label == label:
+        label = (label[0], 0x00BADA55, 9851)
     try:
         r = _set_info(stopped, panel, bank.ACTION_STORE, label)
         assert r.all_ok, r.failed()
         now = _info(stopped, panel)
-        assert now.label == label and now.chip_id == before.chip_id and now.config == before.config
+        assert now.label == label and now.chip_id == before.chip_id and now.type_known
+        if before.type_known:
+            assert now.config == before.config and (_std(stopped, panel), _trig(stopped, panel)) == (std, trig)
+        assert now.config == _checksum(_std(stopped, panel), _trig(stopped, panel), now)
         r = _set_info(stopped, panel, bank.ACTION_ERASE)
         assert r.all_ok, r.failed()
-        assert _info(stopped, panel).label is None
-    finally:
+        now, now_std, now_trig = _info(stopped, panel), _std(stopped, panel), _trig(stopped, panel)
+        assert now.label is None and not now.type_known
+        assert now_std.active_mode == 1 and now_std.active_ns == (8000,) * 4
+        assert now_trig.derived and now_trig.active_ns == (2667,) * 4 and now_trig.active_edge == 0
+        # What is stored waits for a type.
+        assert (now_std.stored_ns, now_trig.stored_ns) == (std.stored_ns, trig.stored_ns)
+        assert now.config == _checksum(now_std, now_trig, now)
+    finally:                # checked in here: a panel that is left without its label shows no frame
         stopped.command(STOP_DISPLAY_CMD)
         if before.label is not None:
             r = _set_info(stopped, panel, bank.ACTION_STORE, before.label)
         else:
             r = _set_info(stopped, panel, bank.ACTION_ERASE)
-    assert r.all_ok, r.failed()
-    assert _info(stopped, panel) == before
+        assert r.all_ok, f"panel {panel}, chip {before.chip_id.hex()}: PUT ITS LABEL BACK BY HAND: {before.label}"
+        assert (_info(stopped, panel), _std(stopped, panel), _trig(stopped, panel)) == (before, std, trig), \
+            f"panel {panel}, chip {before.chip_id.hex()} is not as it was. Its label was {before.label}"
 
 
 # ---- the sweep ---------------------------------------------------------------
@@ -398,7 +454,7 @@ def test_sweep_matches_live_pages(stopped):
 
 def test_sweep_reads_every_panel(stopped):
     if os.environ.get("G6_ID_ALL") != "1":
-        pytest.skip("set G6_ID_ALL=1 when every responding panel has the paged query (panel PR 41)")
+        pytest.skip("set G6_ID_ALL=1 when every responding panel has g6-panel-v0.9.0 or later")
     s = _sweep(stopped)
     records = {p: _record(stopped, p) for p in range(1, s.count + 1)}
     asked = {p: r for p, r in records.items() if r.state & ident.STATE_ASKED}
@@ -426,7 +482,7 @@ def test_sweep_reads_every_panel(stopped):
         info = ident.parse_identity_page(r.pages[2])
         std = bank.parse_get(b"\x00" + r.pages[0])
         trig = ident.parse_trig_page(r.pages[1])
-        assert info.config == ident.config_checksum(std.active_mode, std.active_ns, trig.derived, trig.active_ns), \
+        assert info.config == _checksum(std, trig, info), \
             f"panel {p}: checksum {info.config:04X} is not that of its tables"
         chips.setdefault(info.chip_id, []).append(p)
     shared = {c.hex(): ps for c, ps in chips.items() if len(ps) > 1}

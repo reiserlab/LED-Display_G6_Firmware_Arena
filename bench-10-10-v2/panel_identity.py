@@ -7,6 +7,9 @@
   ... std  <first> <last> session|store|erase [mode w0 w1 w2 w3] standard table (0xDD), ns
   ... label <panel> store <type> <serial> [days] | label <first> <last> erase
 
+The type of a label says which LEDs the panel has: 103, 204, 205, 900 (tests/panel_identity_codec.py, DEAD_NS). With
+another type, or without a label, a panel shows PE06 and no frame. Needs panel firmware g6-panel-v0.9.0 or later.
+
 Display must be stopped. Opcodes: 0xD0 action 2, 0xDC, 0xDD, 0xDE, 0xDF, 0xD9.
 """
 import os
@@ -15,20 +18,12 @@ import sys
 import time
 
 sys.path.insert(0, ".")
+from tests.panel_identity_codec import config_checksum, parse_identity_page  # noqa: E402
 from tests.transport import SerialTransport  # noqa: E402
 
 SCAN, GET_PAGE, SET_STD, GET_ID, SET_TRIG, SET_INFO = 0xD0, 0xDC, 0xDD, 0xDE, 0xDF, 0xD9
 ACTIONS = {"session": 0, "store": 1, "erase": 2}
 RESULT = ["ok", "no valid reply", "not as requested", "store/erase failed", "bad status or old firmware", "not applied"]
-
-
-def crc16(data):
-    c = 0xFFFF
-    for b in data:
-        c ^= b << 8
-        for _ in range(8):
-            c = ((c << 1) ^ 0x1021) & 0xFFFF if c & 0x8000 else (c << 1) & 0xFFFF
-    return c
 
 
 def cmd(t, op, payload=b"", timeout=5.0):
@@ -51,9 +46,13 @@ def decode(state, p0, p1, p2):
     if state & 4:
         typ, serial, date, cfg = struct.unpack_from("<HIHH", p2, 10)
         d.update(chip=p2[2:10].hex().upper(), label=(typ, serial, date) if p2[1] & 2 else None, cfg=cfg)
-    if state & 3 == 3:   # the host's own checksum of what the panel reported
-        d["cfg_host"] = crc16(bytes([d["mode"]]) + struct.pack("<4H", *d["std"])
-                              + bytes([0 if p1[1] & 8 else 1]) + struct.pack("<4H", *d["trig"]))
+    if state & 7 == 7:   # the host's own checksum of what the panel reported
+        info = parse_identity_page(p2)
+        d["note"] = "" if info.type_known else "  NO KNOWN TYPE: shows PE06, no frame"
+        try:
+            d["cfg_host"] = config_checksum(d["mode"], d["std"], bool(p1[1] & 8), d["trig"], p1[2], info.dead_ns)
+        except ValueError as e:
+            d["note"] = f"  no host checksum: {e}"
     return d
 
 
@@ -87,7 +86,7 @@ def show(t, save):
         print(f"  panel {panel:2d}: id {d.get('chip', '-'):16s} cfg {cfg or '-':4s}"
               f"{'' if cfg == cfg_host or not cfg_host else ' (host computes %s)' % cfg_host}"
               f" mode {d.get('mode', '-')} std {fmt(d.get('std'))} trig {fmt(d.get('trig'))} ({d.get('trig_kind', '-')})"
-              f"{'' if d['state'] & 7 == 7 else '  INCOMPLETE state 0x%02X' % d['state']}")
+              f"{'' if d['state'] & 7 == 7 else '  INCOMPLETE state 0x%02X' % d['state']}{d.get('note', '')}")
         lines.append(f"{panel},{d.get('chip', '')},{lab[0]},{lab[1]},{lab[2]},{cfg},{cfg_host},"
                      f"{d.get('mode', '')},{fmt(d.get('std'))},{fmt(d.get('std_stored'))},{fmt(d.get('trig'))},"
                      f"{d.get('trig_kind', '')},0x{d['state']:02X}")
